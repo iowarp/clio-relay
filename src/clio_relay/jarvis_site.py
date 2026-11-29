@@ -24,7 +24,7 @@ from typing import Any, NamedTuple, cast
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
-JARVIS_PIN = "c225e3fc93ad2f82fe5fe5c51c52842de7636605"
+JARVIS_PIN = "2a9ed063f4396beef95ddac69bd7062c37b4d3c0"
 """The jarvis-cd commit relay installs on a site (jarvis-cd ``main``)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"

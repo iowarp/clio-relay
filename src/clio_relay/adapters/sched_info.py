@@ -298,6 +298,7 @@ def site_facts(document: dict[str, Any] | None) -> dict[str, Any]:
         "account",
         "in_allocation",
         "observed_at",
+        "installed",
     )
     facts: dict[str, Any] = {key: document.get(key) for key in keys if key in document}
     facts["site_skills"] = document.get("site_skills") or []
