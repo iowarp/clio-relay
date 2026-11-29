@@ -487,6 +487,15 @@ class RelayService:
             return []
         return [ask for ask in self.operation_asks(record) if ask.state == "pending"]
 
+    def this_round(self, record: OperationRecord) -> list[Ask]:
+        """Return the asks to put to the person now: every sign-in, else the first question.
+
+        Each answer reaches :meth:`advance` before the next question is put, so a
+        decline ends the call there and the person is not asked the rest.
+        """
+        pending = self.outstanding(record)
+        return [ask for ask in pending if ask.kind == "url"] or pending[:1]
+
     def answer(
         self,
         ask_id: str,

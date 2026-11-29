@@ -259,6 +259,8 @@ def test_an_answer_through_one_task_moves_every_task_holding_the_question(
             )
             side = RelayService(relay_paths)
             (choice,) = _choices(side)
+            # Each task's own install approval is its first round; the shared choice follows.
+            _approve_own(side, first.task_id)
             _approve_own(side, second.task_id)
             parked = await first.status()
             assert parked.status == "input_required"

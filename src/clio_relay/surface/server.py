@@ -99,6 +99,7 @@ TASK_TTL_MS = 7 * 24 * 3600 * 1000
 TASK_POLL_INTERVAL_MS = 2000
 TASK_TOOLS = frozenset({"run", "serve", "install"})
 _NOT_A_START = ("cancel", "resume", "service", "stop")
+_INLINE_ROUNDS = 16
 
 _TASK_VERSIONS = frozenset(MODERN_PROTOCOL_VERSIONS)
 _text = text
@@ -219,7 +220,7 @@ class RelayTasksExtension(ServerExtension):
                 **fields,
                 input_requests={
                     ask.ask_id: elicit_document(ask, reads_meta=reads_meta)
-                    for ask in self.service.outstanding(record)
+                    for ask in self.service.this_round(record)
                 },
             )
         if record.state.final or fields["status"] == "completed":
@@ -318,14 +319,18 @@ class RelayServer:
     async def _ask_inline(self, ctx: Context, record: OperationRecord) -> OperationRecord:
         modes = elicitation_modes(ctx)
         asked: set[str] = set()
-        for _ in range(3):  # an answer can raise a new question, e.g. JARVIS's plan changed
+        # One question a round, so a decline ends the call before the next is put. An
+        # answer can also raise a new question, e.g. JARVIS's plan changed.
+        for _ in range(_INLINE_ROUNDS):
             answered: list[Ask] = []
-            for ask in self.service.outstanding(record):
+            for ask in self.service.this_round(record):
                 if ask_mode(ask) not in modes or ask.ask_id in asked:
                     break
                 asked.add(ask.ask_id)
                 said = await elicit_inline(ctx, ask)
                 answered.append(answer_response(self.service, ask.ask_id, said, by="elicitation"))
+                if answered[-1].state != "accepted":
+                    break
             if not answered:
                 return record
             record = await advance_holders(self.service, record.operation_id, answered)
@@ -366,7 +371,7 @@ class RelayServer:
         self, ctx: Context, record: OperationRecord, wait_s: float
     ) -> ToolResult | InputRequiredToolResult:
         if record.state == OperationState.AWAITING_INPUT:
-            outstanding = self.service.outstanding(record)
+            outstanding = self.service.this_round(record)
             if outstanding and modern(ctx):
                 modes = elicitation_modes(ctx)
                 if all(ask_mode(ask) in modes for ask in outstanding):

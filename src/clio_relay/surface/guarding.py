@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, charge_steps
+from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, charge_steps, explain_approval
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.spec import Layout, PackageRef
 from clio_relay.sites.models import SiteEntry
@@ -163,6 +163,15 @@ def approval_message(
     )
 
 
+def _review_title(binding: dict[str, Any], site: SiteEntry) -> str:
+    """Head a review's choice with what it reviews, such as ``Review lammps 1.2 on Ares``."""
+    listed = binding.get("packages")
+    if isinstance(listed, list):
+        return f"Review {len(cast(list[Any], listed))} packages on {site.title}"
+    named = " ".join(str(binding[key]) for key in ("package", "version") if binding.get(key))
+    return f"Review {named or 'the package'} on {site.title}"
+
+
 async def review_asks(
     service: RelayService, site: SiteEntry, record: OperationRecord, decision: GuardDecision
 ) -> list[Ask]:
@@ -172,11 +181,13 @@ async def review_asks(
     (``kind: "package_review"``, ``package``, ``version``, ``package_hash`` and
     ``source``). The ask binds it to the site and the spec the person sees, so
     ``advance`` checks it like any approval. JARVIS is set up on the site before
-    any review: the review content comes from the site's root.
+    any review: the review content comes from the site's root. Each answer says what
+    it does, as the spend ask's does.
     """
     reviews: list[dict[str, Any]] = decision.data.get("asks", [])
-    return [
-        await service.ask_provider.approve(
+    asks: list[Ask] = []
+    for review in reviews:
+        ask = await service.ask_provider.approve(
             site=site,
             operation_id=record.operation_id,
             message=review["message"],
@@ -187,5 +198,12 @@ async def review_asks(
             },
             plain=False,
         )
-        for review in reviews
-    ]
+        explain_approval(
+            ask,
+            title=_review_title(review["binding"], site),
+            yes="Relay runs what was reviewed.",
+            no="Nothing runs and nothing is spent.",
+        )
+        service.asks.put(ask.ask_id, ask)
+        asks.append(ask)
+    return asks
