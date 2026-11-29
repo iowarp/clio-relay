@@ -593,7 +593,8 @@ class RelayService:
             if ask.ask_id in relayed or (ask.ask_id in kept and ask.state != "pending"):
                 continue
             if ask.state in ("declined", "cancelled"):
-                return self.finish(
+                # The questions after a decline were never put; none stays open.
+                ended = self.finish(
                     operation_id,
                     OperationState.CANCELLED,
                     declined(
@@ -603,6 +604,7 @@ class RelayService:
                         operation_id=operation_id,
                     ),
                 )
+                return self.withdraw(ended, by="decline")
             if ask.state == "pending":
                 if ask.kind == "url" and await self._signed_in_elsewhere(ask, record):
                     continue
@@ -957,11 +959,16 @@ class RelayService:
         Once it ends, any ask still pending on it is withdrawn, so no page or
         ``asks list`` keeps offering a question about a cancelled operation.
         """
-        record = await self._cancel(operation_id)
+        return self.withdraw(await self._cancel(operation_id), by="cancel")
+
+    def withdraw(self, record: OperationRecord, *, by: str) -> OperationRecord:
+        """Withdraw the asks still pending on ``record`` once it has ended."""
         if record.state.final:
-            for ask in installing.withdrawable(self, self.operation_asks(record), operation_id):
+            for ask in installing.withdrawable(
+                self, self.operation_asks(record), record.operation_id
+            ):
                 if ask.state == "pending":
-                    self.answer(ask.ask_id, "cancel", by="cancel")
+                    self.answer(ask.ask_id, "cancel", by=by)
         return record
 
     async def _cancel(self, operation_id: str) -> OperationRecord:

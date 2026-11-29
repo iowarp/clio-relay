@@ -256,7 +256,7 @@ async def test_a_declined_review_ends_the_call_before_the_spend_ask(
     assert isinstance(view, dict)
     assert view["state"] == "cancelled"
     assert view["declined"]["ask_id"] == asks["review"].ask_id
-    assert asks["spend"].answered_by is None
+    assert (asks["spend"].state, asks["spend"].answered_by) == ("cancelled", "decline")
     assert guards[-1].prepared == []
 
 
