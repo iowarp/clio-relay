@@ -356,7 +356,7 @@ wheels = [
 
 [[package]]
 name = "clio-relay"
-version = "2.0.0a74"
+version = "2.0.0a75"
 source = { editable = "." }
 dependencies = [
     { name = "aioquic" },
@@ -446,7 +446,7 @@ provides-extras = ["tapis", "globus", "iri", "testing"]
 [package.metadata.requires-dev]
 dev = [
     { name = "hatchling", specifier = "==1.31.0" },
-    { name = "jarvis-cd", url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.28/jarvis_cd-1.9.28-py3-none-any.whl" },
+    { name = "jarvis-cd", url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.29/jarvis_cd-1.9.29-py3-none-any.whl" },
     { name = "pip-audit", specifier = ">=2.10.0" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },
@@ -979,8 +979,8 @@ wheels = [
 
 [[package]]
 name = "jarvis-cd"
-version = "1.9.28"
-source = { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.28/jarvis_cd-1.9.28-py3-none-any.whl" }
+version = "1.9.29"
+source = { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.29/jarvis_cd-1.9.29-py3-none-any.whl" }
 dependencies = [
     { name = "pandas" },
     { name = "podman-compose" },
@@ -989,7 +989,7 @@ dependencies = [
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.28/jarvis_cd-1.9.28-py3-none-any.whl", hash = "sha256:12273f161b3cca911ec02c9c8a6ddf02e6621cbb76ce5e97301785c521dc3709" },
+    { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.29/jarvis_cd-1.9.29-py3-none-any.whl", hash = "sha256:cf874a54d144a8f561e65c005a68a5114c7b718c5b474e58e401d76671fbdb8d" },
 ]
 
 [package.metadata]
