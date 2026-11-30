@@ -138,27 +138,57 @@ class PartitionInfo(BaseModel):
     ``limits_source`` names the scheduler command and native field each known
     limit came from, and the error when the read failed. All three are None
     or empty when the site's scheduler was not read through JARVIS or sinfo.
+
+    The node figures (``nodes``, ``allocated``, ``idle``, ``other``, the
+    per-node shape, ``gpus_per_node`` and ``heterogeneous``) are JARVIS's
+    ``total_nodes``, ``allocated_nodes``, ``idle_nodes``, ``other_nodes``,
+    ``cpus_per_node``, ``sockets_per_node``, ``cores_per_socket``,
+    ``threads_per_core``, ``physical_cores_per_node``, ``memory_mb_per_node``,
+    ``gpus_per_node`` and ``heterogeneous``. One JARVIS could not read is None
+    and its JARVIS key is in ``nodes_unknown``, never 0. ``nodes_scope`` says
+    what the counts cover: ``partition`` (the queue's own nodes), ``scheduler``
+    (the queue maps to no node set, so they are every node the scheduler
+    lists), or None (the node read failed, or JARVIS did not say).
+    ``nodes_source`` names the command and native field each known figure came
+    from, and the error when the read failed.
     """
 
     name: str
     default: bool = False
-    nodes: int = 0
+    nodes: int | None = Field(default=None, description="total nodes; null when unknown")
     cpus_per_node: int | None = None
     sockets: int | None = None
     cores_per_socket: int | None = None
     threads_per_core: int | None = None
     physical_cores: int | None = Field(default=None, description="sockets x cores per socket")
-    heterogeneous: bool = Field(
-        default=False, description="its nodes differ; the per-node figures are the smallest"
+    heterogeneous: bool | None = Field(
+        default=False,
+        description="its nodes differ; the per-node figures are the smallest. Null when unknown",
     )
     memory_mb: int | None = None
+    gpus_per_node: int | None = Field(
+        default=None, description="GPUs per node; 0 is none, null is unknown"
+    )
     max_time: str | None = None
     max_time_s: int | None = None
     min_nodes: int | None = Field(default=None, description="the fewest nodes one job may ask for")
     max_nodes: int | None = Field(default=None, description="the most nodes one job may ask for")
-    allocated: int = 0
-    idle: int = 0
-    other: int = Field(default=0, description="down, drained or otherwise not usable")
+    allocated: int | None = None
+    idle: int | None = None
+    other: int | None = Field(
+        default=None, description="down, drained or otherwise not usable; null when unknown"
+    )
+    nodes_scope: str | None = Field(
+        default=None,
+        description=(
+            "what the node counts cover: partition (this queue's nodes), scheduler (every "
+            "node the scheduler lists; the queue maps to no node set) or null (not read)"
+        ),
+    )
+    nodes_unknown: list[str] | None = Field(
+        default=None, description="JARVIS's node keys it could not read: null, never 0"
+    )
+    nodes_source: dict[str, Any] | None = None
     gres: list[str] = Field(default_factory=list[str])
     features: list[str] = Field(default_factory=list[str])
     state: str | None = Field(

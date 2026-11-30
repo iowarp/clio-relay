@@ -359,6 +359,59 @@ def test_describe_passes_jarvis_queue_limits_through_unchanged() -> None:
     assert sched_facts(document)["providers_queues_readable"] == ["slurm", "pbs", "lsf", "flux"]
 
 
+def test_describe_keeps_jarvis_node_state_and_never_reads_unknown_as_zero() -> None:
+    from clio_relay.adapters.base import SiteInfo
+    from clio_relay.guard import limits
+
+    source: dict[str, object] = {"provider": "pbs", "command": "pbsnodes -a -F json"}
+    document = {
+        "schema_version": SCHED_SCHEMA,
+        "partitions": [
+            {
+                "partition": "prod",
+                "default": True,
+                "total_nodes": 560,
+                "allocated_nodes": 471,
+                "idle_nodes": 59,
+                "other_nodes": 30,
+                "cpus_per_node": 64,
+                "memory_mb_per_node": 524288,
+                "gpus_per_node": 4,
+                "heterogeneous": None,
+                "nodes_scope": "scheduler",
+                "nodes_unknown": ["heterogeneous"],
+                "nodes_source": source,
+            },
+            {
+                "partition": "broken",
+                "total_nodes": None,
+                "idle_nodes": None,
+                "nodes_scope": None,
+                "nodes_unknown": ["total_nodes", "idle_nodes"],
+            },
+        ],
+    }
+    prod, broken = sched_partitions(document)
+    assert (prod.nodes, prod.idle, prod.gpus_per_node) == (560, 59, 4)
+    assert (prod.nodes_scope, prod.nodes_source, prod.heterogeneous) == ("scheduler", source, None)
+    assert (broken.nodes, broken.idle, broken.allocated, broken.nodes_scope) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert limits.facts(prod)["gpus_per_node"] == 4
+    assert limits.facts(broken)["nodes_unknown"] == ["total_nodes", "idle_nodes"]
+    site = SiteInfo(adapter="ssh", partitions=[prod, broken])
+    big = JobSpec.model_validate({"executable": "a.out", "resources": {"node_count": 600}})
+    refused = limits.check(big, site)
+    assert refused is not None and "the scheduler has 560" in refused[1]
+    unread = big.model_copy(
+        update={"attributes": big.attributes.model_copy(update={"queue_name": "broken"})}
+    )
+    assert limits.check(unread, site) is None
+
+
 def test_describe_reports_compute_cores_from_jarvis_never_the_login_host() -> None:
     from clio_relay.adapters import sched_info
 
@@ -424,6 +477,9 @@ def test_a_clean_site_reads_its_partitions_from_sinfo() -> None:
     assert (gpu["total_nodes"], gpu["idle_nodes"], gpu["other_nodes"]) == (3, 1, 1)
     assert gpu["heterogeneous"] is True and gpu["physical_cores_per_node"] == 16
     assert gpu["gres"] == "gpu:a100:4"
+    assert (gpu["gpus_per_node"], compute["gpus_per_node"]) == (4, 0)
+    assert compute["nodes_scope"] == "partition" and compute["nodes_unknown"] == []
+    assert compute["nodes_source"]["fields"]["gpus_per_node"] == "%G"
     parsed = {item.name: item for item in sched_partitions({"partitions": list(listed.values())})}
     compute_row = parsed["compute"]
     assert (compute_row.nodes, compute_row.idle, compute_row.physical_cores) == (22, 5, 20)

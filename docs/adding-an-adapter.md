@@ -310,9 +310,11 @@ tool's check takes the same path: exit 0 means the software is all there, and
 relay completes the operation without launching anything.
 
 An adapter whose site runs JARVIS fills `SiteInfo.partitions` (a
-`PartitionInfo` per partition: nodes, CPUs per node, memory, max time and idle
-or allocated counts) and `SiteInfo.mpi` from `jarvis sched info +json`, with
-`clio_relay.adapters.sched_info`. Relay reads no scheduler or MPI facts
+`PartitionInfo` per partition: nodes, CPUs, memory and GPUs per node, max time,
+idle, allocated and other counts, and what the counts cover in `nodes_scope`)
+and `SiteInfo.mpi` from `jarvis sched info +json`, with
+`clio_relay.adapters.sched_info`. A node fact JARVIS could not read stays
+`null` and in `nodes_unknown`, never `0`. Relay reads no scheduler or MPI facts
 itself. The guard sizes jobs against the partitions, and a site that reports
 none is not checked. `Charge.with_layout(spec)` adds the
 layout (threads, memory, each step's nodes, the job's `sizing`) to a price.

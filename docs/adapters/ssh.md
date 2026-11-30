@@ -324,10 +324,26 @@ jarvis-cd's own Python dependencies; relay installs no requirements of its own.
 
 `describe(site=...)` shows JARVIS's view of the scheduler: relay runs `jarvis
 sched info +json`, a light read that is safe on a login host, and fills
-`info.partitions` (nodes, CPUs and memory per node, the time limit, idle and
-allocated counts, and each node's sockets, cores per socket, threads per core
-and physical cores) and `info.mpi` (the MPIs an install would offer and whether
-the person must choose) from it. `info.facts.sched` holds the provider, the
+`info.partitions` (nodes, CPUs, memory and GPUs per node, the time limit, idle,
+allocated and other counts, and each node's sockets, cores per socket, threads
+per core and physical cores) and `info.mpi` (the MPIs an install would offer
+and whether the person must choose) from it. These node facts are JARVIS's own,
+on every scheduler: one JARVIS could not read is `null` and its JARVIS key is
+in `nodes_unknown`, never `0`. `nodes_scope` says what the counts cover:
+`partition` (the queue's own nodes), `scheduler` (the queue maps to no node
+set, such as a PBS routing queue, so the counts are the whole machine's) or
+`null` (the node read failed). `nodes_source` names the command and native
+field each figure came from, and the error when the read failed. For example,
+a PBS routing queue:
+
+```json
+{"name": "prod", "nodes": 560, "allocated": 471, "idle": 59, "other": 30,
+ "cpus_per_node": 64, "memory_mb": 524288, "gpus_per_node": 4,
+ "nodes_scope": "scheduler", "nodes_unknown": ["sockets_per_node", "..."],
+ "nodes_source": {"provider": "pbs", "command": "pbsnodes -a -F json", "fields": {"...": "..."}}}
+```
+
+`info.facts.sched` holds the provider, the
 account, the site skills and JARVIS's `issues`. `info.facts.compute_cores`
 gives each partition's compute cores with their `source`: `sinfo`, else the
 smallest node in the resource graph's `cpu` section (`resource_graph.cpu`),
