@@ -692,10 +692,11 @@ class RelayServer:
             """Register a JARVIS repository the person wrote with the site's JARVIS root,
             then list the site's packages. Copy the repository's directory, laid out
             <name>/<name>/<package>/pkg.py, into the site's user space with files first,
-            and give that site path. add runs jarvis repo add there (force replaces a
-            repository of that name) and nothing else: a guarded site reviews each
-            package by its digest before its first run there. To list what a site's root
-            holds, use packages_read, which only reads."""
+            and give that site path. add installs the Python requirements its
+            pyproject.toml declares into the site's JARVIS (wheels only), then runs
+            jarvis repo add there (force replaces a repository of that name): a guarded
+            site reviews each package by its digest before its first run there. To list
+            what a site's root holds, use packages_read, which only reads."""
             try:
                 result = await packages_op(relay.service, site, add=path, force=force)
             except Refusal as refusal:

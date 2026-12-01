@@ -176,7 +176,7 @@ same way.
 
 Each site has one JARVIS root of relay's, `<site home>/jarvis`, and every
 JARVIS call relay makes there runs with `JARVIS_ROOT` set to it. Your own
-`~/.ppi-jarvis` is never touched. Setting a site up takes three steps, which
+`~/.ppi-jarvis` is never touched. Setting a site up takes four steps, which
 relay runs as one script after you approve them:
 
 1. jarvis-cd at relay's pinned commit, installed with `uv tool install`. Relay
@@ -187,6 +187,9 @@ relay runs as one script after you approve them:
    packages are never listed or run.
 3. clio-jarvis, cloned into the root at relay's pinned ref (`jarvis repo add`,
    or `jarvis repo update` when the clone is at another commit).
+4. The Python requirements of every repository in the root (below), installed
+   into jarvis-cd's venv. A new jarvis-cd pin makes a new venv, so this step
+   provides your repositories' requirements again too.
 
 The setup is the `install` tool's: a `run`, `serve` or `install` on a site that
 is not set up, or is at other pins, refuses and names that step, and
@@ -212,9 +215,19 @@ site, then register it:
 {"op": "add", "site": "my-site", "path": "~/my_repo"}
 ```
 
-The `packages` tool runs `jarvis repo add <path>` in the root (`force: true`
-replaces a repository of that name) and lists the site's packages again. A
-repository needs nothing beyond jarvis-cd's own Python dependencies. See
+The `packages` tool first provides the repository's Python requirements, then
+runs `jarvis repo add <path>` in the root (`force: true` replaces a repository
+of that name) and lists the site's packages again. A repository that imports
+anything beyond jarvis-cd's own dependencies (clio-jarvis's shared `_contract/`
+needs `pyyaml` and `jsonschema`) declares it in a `pyproject.toml` at its top,
+under `[project].dependencies`. Relay installs those into the Python JARVIS
+runs, the one its `ppl check` and the job's START both use, with
+`uv pip install --no-build` (wheels only; jarvis-cd itself is left out, so a
+repository cannot replace relay's pin). When the site's `jarvis` setting names
+another JARVIS, relay installs nothing there: it checks the requirements in that
+program's Python and refuses the add naming what is missing. A package that
+still imports a module its JARVIS lacks fails `ppl check` with
+`package_dependency_missing`, before any job runs. See
 [guarded sites](guarded-sites.md#running-a-package) for how a guarded site
 reviews a package before it runs.
 

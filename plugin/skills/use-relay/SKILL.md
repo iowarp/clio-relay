@@ -202,10 +202,15 @@ digest it finds there. Do not look for relay's files or build an archive.
   into the person's space on the site with `files`, then call
   `packages(op="add", site=..., path=<that path on the site>)`. Give
   `force: true` to replace a repository of that name after an edit. Never
-  push a person's package to a git repository to get it onto a site. The
-  repository may need nothing beyond jarvis-cd's own Python dependencies.
+  push a person's package to a git repository to get it onto a site. A
+  repository that imports anything beyond jarvis-cd's own Python dependencies
+  (the shared `_contract/` helpers need `pyyaml` and `jsonschema`) declares it
+  in a `pyproject.toml` at its top, under `[project].dependencies`.
 
-Adding runs nothing: on a guarded site the person still reviews each package,
+Adding builds nothing: it installs those requirements as wheels into the site's
+JARVIS, the Python that both its check and the job's START use. A package that
+imports a module its JARVIS lacks fails the check (`package_dependency_missing`)
+before any job runs. On a guarded site the person still reviews each package,
 by its digest, before its first run there. The digest covers the package's
 files as they sit on the site, so an edited package is reviewed again. A job's
 packages that are not reviewed yet come as one review, so one yes covers a

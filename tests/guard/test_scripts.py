@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -437,6 +438,47 @@ def test_the_site_listing_reads_the_root_with_the_digest_relay_reviews(tmp_path:
     assert parse_packages(_packages(tmp_path, "list").stdout) == Unset(site_pin(), "an older setup")
     (root / "relay.pin").unlink()
     assert parse_packages(_packages(tmp_path, "list").stdout) == Unset(want=site_pin(), at="")
+
+
+def test_adding_a_repository_checks_its_requirements_in_a_named_jarvis(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plain = _jarvis(tmp_path)
+    # A site-named JARVIS whose Python, by its shebang, is this one.
+    named = _program(
+        tmp_path / "bin",
+        "jarvis-named",
+        f"#!{sys.executable}\nimport subprocess, sys\n"
+        f"sys.exit(subprocess.call([{str(plain)!r}, *sys.argv[1:]]))\n",
+    )
+    mine = make_repo(tmp_path / "user", repo="mine", packages=("solver",))
+    project = mine / "pyproject.toml"
+    project.write_text(
+        '[project]\nname = "mine"\ndependencies = ["jarvis-cd>=999", "no-such-relay-dist>=1"]\n'
+    )
+
+    def add() -> subprocess.CompletedProcess[str]:
+        argv = ["/bin/sh", "-c", PACKAGES_SCRIPT, "clio-relay-packages", "add"]
+        return subprocess.run(
+            [*argv, str(tmp_path / "site"), site_pin(), str(named), str(mine)],
+            env=_env(tmp_path, tmp_path / "bin"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    refused = add()
+    assert refused.returncode == 1
+    assert "lacks the Python requirements of mine: no-such-relay-dist>=1" in refused.stderr
+    # jarvis-cd is relay's pin, never a repository's requirement.
+    assert "jarvis-cd" not in refused.stderr
+    log = tmp_path / "jarvis.log"
+    assert not log.exists() or f"repo add {mine.resolve()}" not in log.read_text()
+    assert str(mine.resolve()) not in (root / "repos.yaml").read_text()
+
+    project.write_text('[project]\nname = "mine"\ndependencies = ["jarvis-cd>=999"]\n')
+    added = add()
+    assert added.returncode == 0, added.stderr
+    assert f"repo add {mine.resolve()}" in log.read_text()
 
 
 def test_the_site_script_checks_its_arguments_and_the_layout(tmp_path: Path) -> None:

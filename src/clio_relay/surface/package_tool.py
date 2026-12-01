@@ -6,8 +6,10 @@ the site's root holds for it. The listing runs on the site, through the adapter
 wrote reaches the site with ``files``: the agent copies its directory, laid out
 ``<name>/<name>/<package>/pkg.py``, into the site's user space, then ``add``
 registers it with ``jarvis repo add <path>`` (``force`` replaces one of the same
-name). Adding runs nothing and asks nobody: on a guarded site the person reviews
-each package, by its digest, before its first run there.
+name). Adding builds nothing and asks nobody: it installs the repository's declared
+Python requirements (``pyproject.toml``) as wheels into relay's JARVIS, where both
+``ppl check`` and START import them, and on a guarded site the person reviews each
+package, by its digest, before its first run there.
 """
 
 from __future__ import annotations
