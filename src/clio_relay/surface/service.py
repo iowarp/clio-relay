@@ -530,12 +530,15 @@ class RelayService:
 
         The spec is prepared as start_run or start_serve prepared it, site cores
         included, so the same request digests the same; the form without site
-        cores also matches, for a site described differently since.
+        cores also matches, for a site described differently since. A spec that
+        digests as recorded is the same request without being prepared again:
+        an install that only sets up the site's JARVIS root records the spec as
+        given, since its packages cannot be listed until the root is at the pin.
         """
         if site is None and spec is None:
             return
         changed = site is not None and site != record.site
-        if spec is not None and not changed:
+        if spec is not None and not changed and spec.digest() != record.spec_digest:
             entry = self.site(record.site)
             if isinstance(spec, ServiceSpec):
                 forms = [self.prepare_service(entry, spec), await self.prepared_serve(entry, spec)]
