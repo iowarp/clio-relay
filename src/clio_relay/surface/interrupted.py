@@ -180,7 +180,7 @@ def _wait_or_fail(
         operation_id,
         OperationState.FAILED,
         Refusal(
-            RefusalReason.SUBMIT_FAILED,
+            RefusalReason.INSTALL_FAILED,
             "the install was interrupted before its job started; run the job again",
         ),
     )

@@ -199,7 +199,7 @@ def test_the_still_missing_refusal_keeps_jarvis_s_subject_and_question() -> None
     keys = jarvis_report.missing_keys(report)
     assert keys == ["container:pkg:docker.io/library/alpine:3.20"]
     refusal = jarvis_report.still_missing(report, keys, site="Ares")
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.data["kind"] == jarvis_report.STILL_MISSING
     assert refusal.data["issues"] == [issue]
     assert refusal.message == (
@@ -514,7 +514,7 @@ def test_the_check_exit_is_the_install_report_or_a_typed_refusal() -> None:
     assert jarvis_exits.checked(f"noise\n{line}\n")["satisfied"] is True
     with pytest.raises(Refusal) as unreadable:
         jarvis_exits.checked("no report")
-    assert unreadable.value.reason == RefusalReason.SUBMIT_FAILED
+    assert unreadable.value.reason == RefusalReason.INSTALL_FAILED
     missing = line.replace("true", "false")
     with pytest.raises(Refusal) as needed:
         jarvis_exits.refuse(3, missing, "", spec=SPEC, site="fx", install_walltime_s=3600)

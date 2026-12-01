@@ -434,7 +434,7 @@ async def start_install(
         return service.finish(
             operation_id,
             OperationState.FAILED,
-            Refusal(RefusalReason.SUBMIT_FAILED, f"starting the install failed: {exc}"),
+            Refusal(RefusalReason.INSTALL_FAILED, f"starting the install failed: {exc}"),
         )
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)

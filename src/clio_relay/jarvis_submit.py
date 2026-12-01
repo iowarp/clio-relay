@@ -1348,7 +1348,7 @@ def setup_result(exit_code: int | None, output: str, *, site: str) -> str:
                     return path
     tail = "\n".join(output.strip().splitlines()[-10:]) or "no output"
     raise Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         f"relay could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: {tail}",
         missing="jarvis",
         exit_code=exit_code,

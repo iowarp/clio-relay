@@ -255,7 +255,7 @@ def still_missing(report: Mapping[str, Any], repeated: Iterable[str], *, site: s
     if isinstance(detail, str) and detail:
         message = then(message, detail)
     return Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         message,
         kind=STILL_MISSING,
         subject=subject,
@@ -695,7 +695,7 @@ def check_unrecorded(issues: list[dict[str, Any]], *, site: str) -> Refusal:
     if isinstance(hint, str) and hint:
         message = f"{message}. {hint}"
     return Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         message,
         issues=issues,
         record=first.get("record"),
@@ -723,7 +723,7 @@ def install_blocked(issues: list[dict[str, Any]], *, site: str) -> Refusal:
     """The refusal when JARVIS raises an issue no answer settles: its issues and words, whole."""
     message = "\n".join(line for line in map(words, issues) if line)
     return Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         message or f"JARVIS raised {len(issues)} issue(s) on {site} that no answer settles",
         issues=issues,
         needs=NEEDS_INSTALL,

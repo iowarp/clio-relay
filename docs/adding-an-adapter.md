@@ -135,7 +135,8 @@ fits:
 | `invalid_spec`, `invalid_arguments` | The job or the call asks for something the facility cannot do |
 | `path_not_found`, `path_exists` | Files; see [files](files.md) |
 | `input_missing` | A job input names a digest relay does not hold |
-| `submit_failed` | The facility rejected a job |
+| `submit_failed` | The facility rejected a job, or submitting it failed |
+| `install_failed` | Setting up, checking or building the job's software failed, in an install job or on the host that checked it (often the login host, with no job submitted) |
 
 Put what helps in the refusal's data: `Refusal(reason, message, url=...)`.
 Anything else that goes wrong is a bug, and relay reports it as one.

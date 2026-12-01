@@ -399,13 +399,12 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             return result
         self._refuse_jarvis_exit(result, spec)
         if result.exit_code != 0:
-            what = "jarvis ppl install +check" if mode == "check" else "jarvis ppl submit"
-            raise Refusal(
-                RefusalReason.SUBMIT_FAILED,
-                f"{what} refused the job: "
-                f"{jarvis_exits.failure_text(result.stdout, result.stderr)[-500:] or 'no output'}",
-                scheduler="jarvis",
-                exit_code=result.exit_code,
+            raise jarvis_exits.step_failed(
+                result.exit_code,
+                result.stdout,
+                jarvis_exits.failure_text(result.stdout, result.stderr),
+                site=self.context.title,
+                install=mode == "check",
             )
         return result
 
@@ -448,13 +447,20 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         found, out = jarvis_submit.parse_handle(result.stdout), result.stdout
         if here := jarvis_exits.without_job(self.name, result.exit_code, out, found, "supervised"):
             return here
-        if result.exit_code != 0 or found is None:
+        if result.exit_code != 0:
+            raise jarvis_exits.step_failed(
+                result.exit_code,
+                out,
+                result.stderr.strip() or out,
+                site=self.context.title,
+                install=True,
+            )
+        if found is None:
             raise Refusal(
                 RefusalReason.SUBMIT_FAILED,
-                "jarvis ppl install refused the install job: "
-                f"{(result.stderr.strip() or result.stdout.strip())[-500:] or 'no output'}",
+                "jarvis ppl install +submit printed no install job handle: "
+                f"{jarvis_exits.tail(out) or 'no output'}",
                 scheduler="jarvis",
-                exit_code=result.exit_code,
             )
         handle = self._jarvis_handle(found, job_dir, operation_id)
         handle.data["install"] = True

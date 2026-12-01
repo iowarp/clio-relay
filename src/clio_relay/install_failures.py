@@ -156,7 +156,7 @@ def failed(
     """The refusal for a submit whose ``ppl install`` JARVIS reports failed (:func:`outcome`)."""
     message, data = outcome(issues, output=output, named=named, exit_code=exit_code)
     return Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         message,
         exit_code=exit_code,
         retry=False,

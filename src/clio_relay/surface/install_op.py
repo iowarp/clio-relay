@@ -125,7 +125,7 @@ async def check(
         return service.finish(
             operation_id,
             OperationState.FAILED,
-            Refusal(RefusalReason.SUBMIT_FAILED, f"checking the install failed: {exc}"),
+            Refusal(RefusalReason.INSTALL_FAILED, f"checking the install failed: {exc}"),
         )
     names = jarvis_submit.package_names(spec.steps())
     message = f"the software of {_label(spec)} is installed on {site.title}; nothing ran"
