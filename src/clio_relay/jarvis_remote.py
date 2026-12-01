@@ -165,11 +165,8 @@ def submitted(
         jarvis_exits.refuse(
             rc, output, error, spec=spec, site=site, install_walltime_s=install_walltime_s
         )
-        raise Refusal(
-            RefusalReason.SUBMIT_FAILED,
-            f"{site} refused the job: {jarvis_exits.failure_text(output, error) or 'no output'}",
-            scheduler="jarvis",
-            exit_code=int(rc) if rc and rc.lstrip("-").isdigit() else None,
+        raise jarvis_exits.step_failed(
+            rc, output, jarvis_exits.failure_text(output, error), site=site, install=False
         )
     if mode == "check":
         return jarvis_exits.checked(output)
@@ -326,12 +323,14 @@ def installed(
     base["install"] = True
     if here := jarvis_exits.without_job(adapter, rc, output, printed, login_mode, base):
         return here
-    if rc != "0" or printed is None:
+    if rc != "0":
+        raise jarvis_exits.step_failed(rc, output, output, site=site, install=True)
+    if printed is None:
         raise Refusal(
             RefusalReason.SUBMIT_FAILED,
-            f"{site} refused the install job: {output[-500:] or 'no output'}",
+            "jarvis ppl install +submit printed no install job handle: "
+            f"{jarvis_exits.tail(output) or 'no output'}",
             scheduler="jarvis",
-            exit_code=int(rc) if rc and rc.lstrip("-").isdigit() else None,
         )
     native, jarvis_data = jarvis_submit.handle_data(
         printed,

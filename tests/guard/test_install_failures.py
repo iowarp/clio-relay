@@ -71,7 +71,7 @@ def _report(*issues: dict[str, Any], failures: list[str] | None = None) -> str:
 
 def test_a_failure_is_passed_whole_in_jarvis_s_words() -> None:
     refusal = install_failures.refusal(_report(BUILD))
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.message == BUILD["message"]
     assert refusal.data["failures"] == [BUILD]
     assert refusal.data["exit_code"] == 6
@@ -105,7 +105,7 @@ def test_every_failure_is_listed_one_line_each() -> None:
 
 def test_exit_6_with_no_record_passes_what_jarvis_printed() -> None:
     refusal = install_failures.refusal("Error: something\n")
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.message == "Error: something"
     assert refusal.data["failures"] == []
 

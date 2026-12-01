@@ -127,6 +127,12 @@ if [ -n "$install_env" ]; then
   export JARVIS_INSTALL_ENV_DIR="$install_env"
 fi
 esc() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+# Each JARVIS step starts with a clio-relay.step.v1 line naming it and this host, so a
+# failure says which step failed and where (jarvis_exits.step_failed).
+step() {
+  printf '{"schema_version":"clio-relay.step.v1","step":"%s","host":"%s"}\n' "$1" \
+    "$(esc "$(uname -n 2>/dev/null)")"
+}
 refuse() {
   printf '{"missing":"jarvis","reason":"adapter_unavailable","tried":"%s"%s}\n' "$(esc "$1")" "$2" \
     > "$job/relay.refusal.json"
@@ -191,6 +197,7 @@ printf '{"schema_version":"clio-relay.shared.v1","path":"%s"}\n' \
 [ -f "$answers" ] && export JARVIS_INSTALL_ANSWERS="$answers"
 light() {
   rc=0
+  step check
   out=$("$found" ppl install yaml "$pipeline" +check +json) || rc=$?
   [ "$mode" = check ] || [ "$rc" -ne 0 ] || return 0
   printf '%s\n' "$out"
@@ -226,6 +233,7 @@ login_build() {
   # JARVIS builds on this host under its own limits (ppl install --answers): relay starts
   # it detached and returns at once, sets no limits, and the person's cancel stops it.
   lb="$job/relay.login-build" report=$1
+  step login_build
   pid=$(cat "$lb/pid" 2>/dev/null) || pid=
   if [ -z "$pid" ] || [ -s "$lb/exit_code" ] || ! kill -0 "$pid" 2>/dev/null; then
     rm -rf "$lb"
@@ -294,6 +302,7 @@ if [ "$mode" = recheck ] || [ "$mode" = install ]; then
   # host, and under the site's login_limited choice checks here within its limits. Its
   # report says where the rest goes (route): a job, its build here, or nowhere.
   rc=0
+  step check
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" +check +json) || rc=$?
   where=$(route "$out" "$rc")
   [ "$where" != login ] || login_build "$out"
@@ -335,6 +344,7 @@ if [ "$mode" = install ] || [ "$mode" = recheck ]; then
     n=$((n + 1)); execution=$base-$n
   done
   check=; [ "$mode" = install ] || check=+check
+  step install_submit
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" $check \
     +submit --execution-id "$execution" +json) || rc=$?
   saved=relay.install.json
@@ -342,6 +352,7 @@ else
   # JARVIS checks the pipeline's coupling and rules; relay keeps its answer, and the
   # connector starts on the first host of the service it names.
   crc=0
+  step pipeline_check
   "$found" ppl check yaml "$pipeline" +json > "$job/relay.check.json.tmp" || crc=$?
   mv -f "$job/relay.check.json.tmp" "$job/relay.check.json"
   if [ "$crc" -ne 0 ]; then
@@ -373,6 +384,7 @@ print(f if isinstance(f, int) and not isinstance(f, bool) else 0)' \
       ;;
   esac
   [ ! -f "$job/relay.plan.json" ] || cat "$job/relay.plan.json"
+  step submit
   out=$(JARVIS_INSTALL_ON_LOAD=check "$found" ppl submit "$pipeline" \
     --execution-id "$execution" ${sealed:+--plan_sha256 "$sealed"} +json) || rc=$?
   saved=relay.submission.json
@@ -421,7 +433,11 @@ directory is now another) to ``relay.shared`` and prints it as a
 ``clio-relay.shared.v1`` line, so relay names outputs there
 (:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
-resource graph selects. Then it hands the pipeline to JARVIS:
+resource graph selects. Before each JARVIS step it prints a ``clio-relay.step.v1``
+line with the ``step`` (``check``, ``login_build``, ``install_submit``,
+``pipeline_check`` or ``submit``) and this ``host``, so a failure names the step
+it stopped at (:func:`~clio_relay.jarvis_exits.step_failed`). Then it hands the
+pipeline to JARVIS:
 
 - ``submit`` first runs the light ``ppl install +check`` and stops as below
   unless it says the software is all there. Then it runs ``ppl check +json``

@@ -373,8 +373,10 @@ issue points to, or the resource graph job to collect them again), record it
 with `rg net set` once they confirm, and call the same `run` again. Every
 later job on the site uses it.
 
-When an install job fails, the run fails `submit_failed` with
-`refusal.data.needs: "jarvis ppl install"`. Its message ends with the last part
+When an install fails, in its install job or on the login host, the run fails
+`install_failed` with `refusal.data.needs: "jarvis ppl install"`. When JARVIS's
+check or build failed on a host before any job, the message names that step and
+host and says no job was submitted. Its message ends with the last part
 of the install log, and `refusal.data.install_log` is the whole log on the site:
 read it with `files_read(op="read")`. Find the cause, fix it in the place that owns
 it (a package parameter, the person's answer to a JARVIS question, the site's

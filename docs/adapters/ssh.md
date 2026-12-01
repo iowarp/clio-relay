@@ -239,7 +239,7 @@ per failure (in its install report, and in `install/issues.jsonl` for an
 install job): the stage, host, command and exit code, a preview of the output,
 `output_path` (the whole output on the site, for `files`) and the logs
 involved. Relay asks nothing about it and adds no words. When the login-host
-check or submit exits 6, the run fails `submit_failed` with JARVIS's own line for
+check or submit exits 6, the run fails `install_failed` with JARVIS's own line for
 each failure as the message and the records whole in `failures`. When an install
 job exits 6, the operation ends `failed` as a failed run job does: the same
 message, the job's `exit_code`, and in its `result` the records whole in
