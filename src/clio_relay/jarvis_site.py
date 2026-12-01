@@ -273,6 +273,15 @@ relay_requirements() (
   env UV_PYTHON_INSTALL_DIR="$home/uv-python" "$uv" pip install --python "$py" --no-build \
     "$@" </dev/null >&2
 )
+relay_provide() (
+  steps=$1 home=$2 program=$3 named=$4
+  for step in $(printf '%s' "$steps" | tr , ' '); do
+    repo=${step%%.*}
+    repo_paths | grep -E "/$repo\$" | tail -n 1
+  done | sort -u | while IFS= read -r dir; do
+    relay_requirements "$home" "$dir" "$program" "$named" || exit 1
+  done
+)
 """
 """A repository's Python requirements, in the Python JARVIS runs (``ppl check`` and START alike).
 
@@ -287,9 +296,10 @@ missing, it installs them into jarvis-cd's uv tool venv under ``HOME``
 site's ``jarvis`` setting names, it installs nothing and exits 1 naming what is
 missing. ``relay_python`` finds that Python: the venv, else the program's shebang.
 
-The site script runs ``relay_requirements`` for each step's repository once the
-step's reviewed digest, which covers its ``pyproject.toml``, holds; setup runs it
-only for clio-jarvis at its pinned ref. Adding a repository installs nothing.
+The site script runs ``relay_provide STEPS HOME PROGRAM NAMED``, ``relay_requirements``
+for each step's repository (``repo_paths``), once the steps' reviewed digests, which
+cover their ``pyproject.toml``, hold; setup runs ``relay_requirements`` only for
+clio-jarvis at its pinned ref. Adding a repository installs nothing.
 """
 
 SETUP_SCRIPT = (
