@@ -1216,7 +1216,8 @@ def artifact_outputs(snapshot: Mapping[str, Any], *, execution: str) -> list[Out
 
 
 def refusal_document(text: str) -> dict[str, Any]:
-    """Return the last ``jarvis.refusal.v1`` or failed ``jarvis.pipeline-check.v1`` in ``text``.
+    """Return the last ``jarvis.refusal.v1``, failed ``jarvis.pipeline-check.v1`` or
+    refusing plan (``jarvis.submit-plan.v1`` with ``exit_code`` 5) in ``text``.
 
     A document may be on one line or pretty-printed over several; each starts a line.
     """
@@ -1229,8 +1230,11 @@ def refusal_document(text: str) -> dict[str, Any]:
         if not isinstance(found, dict):
             continue
         document = cast(dict[str, Any], found)
-        if document.get("schema_version") in (REFUSAL_SCHEMA, CHECK_SCHEMA) or (
-            document.get("refused") is True or document.get("ok") is False
+        if (
+            document.get("schema_version") in (REFUSAL_SCHEMA, CHECK_SCHEMA)
+            or document.get("refused") is True
+            or document.get("ok") is False
+            or (document.get("would_submit") is False and document.get("exit_code") == EXIT_REFUSED)
         ):
             return document
     return {}
@@ -1270,6 +1274,23 @@ def jarvis_refused(text: str, *, site: str, what: str = "the pipeline") -> Refus
         kinds=sorted({str(item.get("kind")) for item in issues if item.get("kind")}),
         exit_code=EXIT_REFUSED,
         retry=False,
+    )
+
+
+def refused_plan(exit_code: object, text: str, *, site: str) -> None:
+    """Raise JARVIS's refusal when a site script's ``plan`` mode exited 5.
+
+    JARVIS's check, or the package's own ``check_config``, found the job's spec
+    invalid, so the agent gets the package's words before anyone is asked.
+    """
+    if str(exit_code) == str(EXIT_REFUSED):
+        raise jarvis_refused(text, site=site, what="the job")
+
+
+def refuses(refusal: Refusal) -> bool:
+    """Say whether ``refusal`` is JARVIS's own refusal of a spec (:func:`jarvis_refused`)."""
+    return refusal.reason == RefusalReason.INVALID_SPEC and (
+        refusal.data.get("exit_code") == EXIT_REFUSED
     )
 
 

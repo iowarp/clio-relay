@@ -813,6 +813,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     async def install_check(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any]:
         return cast(dict[str, Any], await self._submit("/install-check", spec, operation_id))
 
+    async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
+        return cast(dict[str, Any] | None, await self._submit("/plan", spec, operation_id))
+
     async def _submit(
         self, route: str, spec: JobSpec, operation_id: str, *, stage: bool = True, **extra: Any
     ) -> Any:

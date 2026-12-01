@@ -623,7 +623,7 @@ class RelayService:
             return self.finish(operation_id, OperationState.CANCELLED, reuse)
         if installing.pending(record):
             return await self._install(operation_id)
-        return await self.submit(operation_id)
+        return await confirm_card.proceed(self, operation_id)
 
     async def _install(self, operation_id: str) -> OperationRecord:
         """Start the install the answered asks approved, once, behind ``submitting``."""

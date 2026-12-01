@@ -326,7 +326,7 @@ plan() {
   if grep -qF '"schema_version":"jarvis.submit-plan.v1"' "$job/relay.plan.json.tmp"; then
     tail -n 1 "$job/relay.plan.json.tmp" > "$job/relay.plan.json"
   else
-    rm -f "$job/relay.plan.json"
+    rm -f "$job/relay.plan.json"; tail -n 1 "$job/relay.plan.json.tmp" >&2
   fi
   rm -f "$job/relay.plan.json.tmp"
 }

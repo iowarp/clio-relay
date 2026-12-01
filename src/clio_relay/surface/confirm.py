@@ -6,12 +6,14 @@ own side effects (:data:`~clio_relay.surface.job_card.CONFIRM_META` in the tool'
 Relay then puts exactly one typed ask to the person before anything happens,
 whatever the site's spend rule or guard says:
 
-- a submit's card folds the package reviews, the charge and the choice about
-  the site's running services into one approve ask, with the job's planned
-  snapshot in ``_meta`` (:func:`operation_asks`). A package run's card shows
-  JARVIS's own plan of the job, and the yes binds the submit to it
-  (:mod:`~clio_relay.surface.plan_card`). A sign-in stays its own URL ask, and
-  JARVIS's install questions come later, from JARVIS;
+- a submit's card folds the charge and the choice about the site's running
+  services into one approve ask, with the job's planned snapshot in ``_meta``
+  (:func:`operation_asks`). A package run's card shows JARVIS's own plan of the
+  job, and the yes binds the submit to it (:mod:`~clio_relay.surface.plan_card`).
+  A package not yet reviewed is reviewed first, on its own ask, as JARVIS may
+  load it only then: JARVIS checks the spec after that yes, and a spec it refuses
+  goes back to the agent before the card (:func:`after_reviews`). A sign-in stays
+  its own URL ask, and JARVIS's install questions come later, from JARVIS;
 - an ``exec`` asks for that exact argv, once (:func:`exec_confirm`);
 - a cancel or stop asks for that operation, once (:func:`cancel_confirm`),
   except a pilot's cancel: the run's card says it ends when its rate settles,
@@ -26,7 +28,7 @@ ask as before.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp import Context
 from fastmcp.tools import InputRequiredToolResult, ToolResult
@@ -47,7 +49,7 @@ from clio_relay.jobs.records import OperationKind, OperationRecord, OperationSta
 from clio_relay.jobs.refusals import Refusal, RefusalReason, declined
 from clio_relay.jobs.spec import JobSpec, canonical_digest
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import held_services, job_card, plan_card, same_run
+from clio_relay.surface import held_services, installing, job_card, plan_card, same_run
 from clio_relay.surface.elicit import (
     answer_response,
     elicit_inline,
@@ -71,6 +73,12 @@ CARD_KIND = "job_card"
 EXEC_CONFIRM_KIND = "exec_confirm"
 CANCEL_KIND = "cancel_confirm"
 _LEFT_TO_RELAY = "Your host left this call's confirm to relay: this is the one question for it."
+REVIEW_FIRST = "review_first"
+"""The ``record.result`` key of a package job whose own asks wait on its reviews.
+
+It holds the job's action and whether the host left the confirm to relay, for
+:func:`after_reviews`.
+"""
 
 
 async def operation_asks(
@@ -93,14 +101,24 @@ async def operation_asks(
         asks.append(
             await service.ask_provider.url(site=site, operation_id=record.operation_id, need=need)
         )
+    if plan_card.reviewed_first(record, decision):
+        # JARVIS may load the package only once it is reviewed, so it checks the
+        # spec, and the job's own ask is put, after the review (after_reviews).
+        record.result = {**(record.result or {}), REVIEW_FIRST: [action, confirm]}
+        asks.extend(await review_asks(service, site, record, decision))
+        return asks
     if confirm:
         if not asks:
             await plan_card.plan_first(service, site, record, adapter=adapter, decision=decision)
         asks.append(await _card(service, site, record, job, decision, charge, action, spends))
         return asks
-    asks.extend(await review_asks(service, site, record, decision))
     held = await held_services.question(service, site, kind, record.operation_id)
-    if spends and site.spend.needs_approval(charge.node_hours):
+    asking = spends and site.spend.needs_approval(charge.node_hours)
+    if not asks and (asking or held is not None):
+        # A spec JARVIS refuses comes back to the agent before anyone is asked.
+        await plan_card.check_first(service, site, record, adapter=adapter, decision=decision)
+    asks.extend(await review_asks(service, site, record, decision))
+    if asking:
         binding = {
             "site": site.id,
             "spec_digest": record.spec_digest,
@@ -130,6 +148,59 @@ async def operation_asks(
     if own and (other := await same_run.twin(service, record)) is not None:
         same_run.fold(service, own[-1], record, other)
     return asks
+
+
+async def proceed(service: RelayService, operation_id: str) -> OperationRecord:
+    """Submit an operation whose asks are all answered, or put the asks its reviews held back."""
+    record = service.operation(operation_id)
+    held_back: object = (record.result or {}).get(REVIEW_FIRST)
+    if not isinstance(held_back, list):
+        return await service.submit(operation_id)
+    action, confirm = cast(list[object], held_back)
+    return await after_reviews(service, record, str(action), bool(confirm))
+
+
+async def after_reviews(
+    service: RelayService, record: OperationRecord, action: str, confirm: bool
+) -> OperationRecord:
+    """Have JARVIS check a package job once its reviews are answered, then ask or submit.
+
+    The guard records the reviews as it looks again, so JARVIS may load the
+    package. A spec JARVIS refuses (its check, or the package's own
+    ``check_config``) ends the operation in the package's words, and nobody is
+    asked to approve the job. Otherwise the job's own asks are put, as a new
+    operation's would be, or the job is submitted when there are none.
+    """
+    operation_id = record.operation_id
+    record.result = {k: v for k, v in (record.result or {}).items() if k != REVIEW_FIRST}
+    site = service.site(record.site)
+    try:
+        adapter = service.adapter_named(site, record.adapter)
+        job = installing.job_of(record)
+        decision = await service.guard.check_run(site, job)
+        decision.raise_if_refused()
+        charge = Charge.model_validate((record.result or {}).get("charge") or {})
+        asks = await operation_asks(
+            service,
+            site,
+            record,
+            job,
+            adapter=adapter,
+            decision=decision,
+            charge=charge,
+            action=action,
+            confirm=confirm,
+        )
+    except Refusal as refusal:
+        return service.finish(operation_id, OperationState.FAILED, refusal)
+    with service.operations.locked(operation_id):
+        current = service.operation(operation_id)
+        if current.state != OperationState.AWAITING_INPUT:
+            return current
+        current.result = record.result
+        current.asks = [*current.asks, *(ask.ask_id for ask in asks)]
+        service.operations.put(operation_id, current)
+    return current if asks else await service.submit(operation_id)
 
 
 async def _card(

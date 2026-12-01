@@ -10,7 +10,9 @@ reads the script for it.
 - Before the one ask of a ``run`` whose host left the confirm to relay, the
   adapter plans the job (:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`,
   the site script's ``plan`` mode, which exits :data:`EXIT_PLANNED`), so the card
-  carries JARVIS's plan. The person's yes binds the submit to that plan
+  carries JARVIS's plan. A spec JARVIS refuses there (exit 5) comes back to the
+  agent in the package's words, with no ask (:func:`~clio_relay.jarvis_submit.refused_plan`).
+  The person's yes binds the submit to that plan
   (:func:`bound`, ``--plan_sha256``); JARVIS refuses a submit whose script or
   input changed since (:data:`PLAN_CHANGED`). Relay plans again and compares the
   plans as the person sees them (:func:`changes`): it asks again, saying what
