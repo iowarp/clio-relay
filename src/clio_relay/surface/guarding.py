@@ -14,6 +14,11 @@ from clio_relay.sites.models import SiteEntry
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
 
+PILOT_LINE = (
+    "- A pilot: it ends when its rate settles. This yes covers ending it then, so "
+    "the agent's cancel asks nothing more."
+)
+
 
 def _duration(seconds: float) -> str:
     """Say a walltime as a person reads it, such as ``2 h``, ``1 h 30 min`` or ``10 min``."""
@@ -98,7 +103,12 @@ def _sizing_lines(charge: Charge) -> list[str]:
 
 
 def approval_message(
-    action: str, site: SiteEntry, charge: Charge, steps: Sequence[PackageRef] = ()
+    action: str,
+    site: SiteEntry,
+    charge: Charge,
+    steps: Sequence[PackageRef] = (),
+    *,
+    pilot: bool = False,
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
@@ -107,6 +117,8 @@ def approval_message(
     node-hours, queue). A pipeline's steps share the allocation; a list after
     the nodes line says which nodes (``host_slice``) each gets. When the job
     says why it asks for that layout, a "Why" line and its alternatives follow.
+    A pilot (``JobSpec.pilot``) says it ends when its rate settles, so the yes
+    covers the agent's cancel then (:data:`PILOT_LINE`).
     Then why relay asks and where the person changes that. It is plain
     Markdown, kept short so a client's question card shows it without
     scrolling.
@@ -157,6 +169,7 @@ def approval_message(
             walltime,
             queue,
             *_sizing_lines(charge),
+            *([PILOT_LINE] if pilot else []),
             "",
             f"{why} {change}",
         ]

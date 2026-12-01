@@ -52,7 +52,8 @@ any other adapter refuses it (:func:`clio_relay.jarvis_submit.not_run_here`).
 Such an adapter also implements the JARVIS lifecycle:
 
 - ``cancel`` and :meth:`~BaseAdapter.stop` run ``jarvis execution cancel`` and
-  ``stop``; ``stop`` lets the pipeline run ``ppl stop`` and finish.
+  ``stop``; ``stop`` lets the pipeline run ``ppl stop`` and finish. Relay's
+  cancel of a job calls :meth:`~BaseAdapter.end`, which stops first.
 - When ``run`` finds software to install, it raises
   :func:`clio_relay.jarvis_report.install_needed`; relay asks the person and calls
   :meth:`~BaseAdapter.install` with the answers, then ``run`` again.
@@ -90,6 +91,8 @@ change.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, get_args, runtime_checkable
@@ -122,6 +125,9 @@ if TYPE_CHECKING:
 
 Verb = Literal["describe", "run", "exec", "files", "serve"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
+# How long relay's cancel waits for a stopped job to exit: by default JARVIS gives
+# ``ppl stop`` 60 s and the pipeline 20 s more before it ends the job's processes.
+STOP_WAIT_S = 120.0
 
 
 class PartitionInfo(BaseModel):
@@ -510,6 +516,25 @@ class BaseAdapter[ConfigT: BaseModel]:
     async def stop(self, handle: JobHandle) -> JobStatus:
         """Ask a running job to end cleanly (``jarvis execution stop``), and return its status."""
         raise not_implemented(self.name, "stop")
+
+    async def end(self, handle: JobHandle) -> JobStatus:
+        """End a job for relay's cancel: a clean stop first, then the scheduler's cancel.
+
+        :meth:`stop` lets a JARVIS pipeline run its packages' own ``stop()``; relay
+        then waits up to :data:`STOP_WAIT_S` for the job to exit and release its
+        allocation. JARVIS itself cancels a job that has not started, or whose
+        packages declare no ``stop()``. An adapter without :meth:`stop`, a stop
+        that fails, or a job still running after the wait is cancelled.
+        """
+        try:
+            status = await self.stop(handle)
+            deadline = time.monotonic() + STOP_WAIT_S
+            while not status.state.final and time.monotonic() < deadline:
+                await asyncio.sleep(2.0)
+                status = await self.status(handle)
+        except Refusal:
+            return await self.cancel(handle)
+        return status if status.state.final else await self.cancel(handle)
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
         """Return the plan of the package job :meth:`run` would submit, submitting nothing.

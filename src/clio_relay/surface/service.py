@@ -1001,7 +1001,7 @@ class RelayService:
         if record.kind == "serve":
             status = await self.serve_hook.stop(site, adapter, record)
         elif record.handle is not None:
-            status = await adapter.cancel(record.handle)
+            status = await adapter.end(record.handle)
         else:
             return record
         return await self._apply(operation_id, adapter, status)

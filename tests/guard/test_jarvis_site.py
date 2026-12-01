@@ -244,6 +244,17 @@ def test_a_failed_job_says_jarvis_error_once() -> None:
     assert record_status(record).message == f"{said} ranks reached the wrong node"
 
 
+def test_a_stop_says_how_the_job_ended() -> None:
+    accepted = {"stop_request": {"status": "accepted"}}
+    stopped = {"state": "completed", "return_code": 0, "metadata": accepted}
+    assert record_status(stopped).state == JobState.COMPLETED
+    assert record_status(stopped).message == "stopped: JARVIS ran ppl stop and the job ended"
+    reason = "no package in the pipeline declares a stop"
+    stop = {"status": "fallback_cancel", "reason": reason}
+    cancelled = {"state": "canceled", "metadata": {"stop_request": stop, "cancel_request": {}}}
+    assert record_status(cancelled).message == f"jarvis execution stop cancelled the job: {reason}"
+
+
 def test_only_decisions_jarvis_replayed_are_applied() -> None:
     report = {
         "applied_decisions": [

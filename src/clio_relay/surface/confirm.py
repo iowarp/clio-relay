@@ -13,7 +13,9 @@ whatever the site's spend rule or guard says:
   (:mod:`~clio_relay.surface.plan_card`). A sign-in stays its own URL ask, and
   JARVIS's install questions come later, from JARVIS;
 - an ``exec`` asks for that exact argv, once (:func:`exec_confirm`);
-- a cancel or stop asks for that operation, once (:func:`cancel_confirm`).
+- a cancel or stop asks for that operation, once (:func:`cancel_confirm`),
+  except a pilot's cancel: the run's card says it ends when its rate settles,
+  so that yes covers the end (:func:`covered_by_run`).
 
 Each is a choice (``approve`` is a ``oneOf``), never a plain confirm, so a host
 that answers plain confirms itself still shows it. A client that cannot show a
@@ -107,7 +109,7 @@ async def operation_asks(
         spend = await service.ask_provider.approve(
             site=site,
             operation_id=record.operation_id,
-            message=approval_message(action, site, charge, job.steps()),
+            message=approval_message(action, site, charge, job.steps(), pilot=job.pilot),
             binding=binding,
             plain=False,
         )
@@ -140,7 +142,7 @@ async def _card(
     action: str,
     spends: bool,
 ) -> Ask:
-    lines = approval_message(action, site, charge, job.steps()).split("\n")
+    lines = approval_message(action, site, charge, job.steps(), pilot=job.pilot).split("\n")
     if not (spends and site.spend.needs_approval(charge.node_hours)):
         lines = lines[:-2]  # the spend rule does not ask here; the host left the ask to relay
     message = "\n".join(lines)
@@ -278,6 +280,11 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
         plain=False,
         not_done="Relay did not run the command.",
     )
+
+
+def covered_by_run(record: OperationRecord) -> bool:
+    """Whether the person's yes to the run already covers its cancel: a pilot's end."""
+    return record.kind == "run" and record.spec.get("pilot") is True
 
 
 async def cancel_confirm(service: RelayService, record: OperationRecord, verb: str) -> Ask:

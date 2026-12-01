@@ -403,7 +403,7 @@ class RelayServer:
         flagged = job_card.flagged(ctx)
         try:
             if cancel is not None:
-                return await self._cancel_call(ctx, cancel, "cancel", flagged=flagged)
+                return await self.cancel_call(ctx, cancel, "cancel", flagged=flagged)
             if ctx.request_state and ctx.input_responses is not None:
                 return await self._resume_round(ctx, site, spec, wait_s)
             if resume is not None:
@@ -444,7 +444,7 @@ class RelayServer:
         try:
             if stop is not None:
                 operation_id = self._service_op(stop).operation_id
-                return await self._cancel_call(ctx, operation_id, "stop", flagged=flagged)
+                return await self.cancel_call(ctx, operation_id, "stop", flagged=flagged)
             if ctx.request_state and ctx.input_responses is not None:
                 return await self._resume_round(ctx, site, spec, wait_s)
             if service is not None and until is not None:
@@ -478,12 +478,15 @@ class RelayServer:
             result.meta = job_card.not_needed(result.meta)
         return result
 
-    async def _cancel_call(
+    async def cancel_call(
         self, ctx: Context, operation_id: str, verb: str, *, flagged: bool
     ) -> ToolResult | InputRequiredToolResult:
-        """Cancel or stop; a flagged call asks the person once first, with the job's card."""
+        """Cancel or stop; a flagged call asks the person once first, with the job's card.
+
+        A pilot's cancel asks nothing: the person's yes to the pilot covered its end.
+        """
         record = self.service.operation(operation_id)
-        if not flagged or record.state.final:
+        if not flagged or record.state.final or confirm.covered_by_run(record):
             result = record_result(self.service, await self.service.cancel(operation_id))
             if flagged:
                 result.meta = job_card.not_needed(result.meta)

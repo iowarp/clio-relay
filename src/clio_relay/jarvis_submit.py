@@ -1048,9 +1048,10 @@ def _control_message(control: Mapping[str, Any] | None, state: JobState) -> str 
     if stop.get("status") == "failed":
         return f"jarvis execution stop failed: {stop.get('error') or 'no reason given'}"
     if stop.get("status") == "fallback_cancel":
-        return "the job had not started, so jarvis execution stop cancelled it"
+        return f"jarvis execution stop cancelled the job: {stop.get('reason') or 'no reason given'}"
     if state.final:
-        return None
+        accepted = stop.get("status") == "accepted" and not cancel
+        return "stopped: JARVIS ran ppl stop and the job ended" if accepted else None
     if cancel:
         return "cancelling: jarvis execution cancel asked the scheduler to end the job"
     if stop:

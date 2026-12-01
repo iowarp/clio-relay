@@ -2,4 +2,4 @@
 
 __all__ = ["__version__"]
 
-__version__ = "2.0.0a81"
+__version__ = "2.0.0a82"

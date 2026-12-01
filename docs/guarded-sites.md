@@ -118,9 +118,15 @@ that input's absolute path on the site, so `{"stl": "body.stl"}` with an input
 named `body.stl` reaches the package as `<job directory>/body.stl`. Neither you
 nor the agent spell out where relay puts the job.
 
-`cancel` asks JARVIS to cancel the execution (`jarvis execution cancel`), and a
-package started as a service (such as pvserver) is stopped with
-`jarvis execution stop`, so JARVIS runs the package's own stop first.
+`cancel` of a package run first asks JARVIS to stop the execution
+(`jarvis execution stop`), so the job runs its packages' own stop (`ppl stop`)
+and exits; relay waits up to two minutes for it to end and release its nodes,
+then cancels it (`jarvis execution cancel`) if it has not. JARVIS cancels at
+once a job that has not started, or whose packages declare no stop of their
+own. A package started as a service (such as pvserver) is stopped the same way.
+A run with `pilot: true` is a short sizing run: its card says it ends when its
+rate settles, so your yes to it covers the agent's cancel, which asks nothing
+more. Any other run's cancel asks you once.
 
 A run can name several packages as one pipeline, in order, under `packages`
 instead of `package`. Each one is reviewed and pinned on its own, they share

@@ -171,9 +171,10 @@ directories made before the submit, and the bound interpreter and
    It keeps JARVIS's handle in `relay.submission.json`.
 3. `status` reads `jarvis execution get`, and the outputs come from
    `jarvis execution artifacts` once the record is terminal.
-4. `cancel` runs `jarvis execution cancel`, and stopping a package service
-   runs `jarvis execution stop`, which lets the job run `jarvis ppl stop`
-   before it ends. A job still waiting in the queue is cancelled instead.
+4. `cancel` runs `jarvis execution stop`, which lets the job run
+   `jarvis ppl stop` before it ends; relay waits for it, then runs
+   `jarvis execution cancel` if the job still runs. JARVIS cancels a job still
+   waiting in the queue, or one whose packages declare no stop, instead.
    `status` shows what JARVIS recorded about either request. Relay never runs
    `scancel` itself.
 
