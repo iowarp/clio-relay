@@ -66,7 +66,9 @@ site's person decides. Relay lists the root on the site itself: each package
 comes with its digest, its files with their hashes, sizes and executable bits,
 the git URL and commit of a cloned repository, and the text of its `pkg.py` and
 `contract.yaml`, which relay reads without running them. The digest covers the
-package's own directory and the repository's shared `_*` modules, and the same
+package's own directory, the repository's shared `_*` modules and its
+`pyproject.toml`, whose Python requirements relay installs only once a run is
+approved, and the same
 files give the same digest however they reached the site. Relay keeps the
 listing per site.
 
@@ -168,6 +170,9 @@ The question shows:
 - where it came from: the git repository and commit, or its directory on the
   site;
 - every file, with its own hash, size and whether it is executable;
+- the Python requirements its repository's `pyproject.toml` declares, which
+  relay installs into the site's JARVIS only after your yes, before JARVIS
+  checks the package;
 - the parameters of this run.
 
 You answer where you answer any relay question: in your MCP host if it can

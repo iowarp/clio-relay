@@ -102,6 +102,16 @@ def listed(
         }
         for path in _reviewed(inner, package)
     ]
+    project = repo_dir / "pyproject.toml"
+    if project.is_file():
+        files.append(
+            {
+                "path": "../pyproject.toml",
+                "sha256": hashlib.sha256(project.read_bytes()).hexdigest(),
+                "size": project.stat().st_size,
+                "executable": bool(project.stat().st_mode & 0o100),
+            }
+        )
     lines = sorted(
         f"{item['sha256']} {'x' if item['executable'] else '-'} {item['path']}\n".encode()
         for item in files

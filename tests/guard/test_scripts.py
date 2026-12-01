@@ -440,7 +440,9 @@ def test_the_site_listing_reads_the_root_with_the_digest_relay_reviews(tmp_path:
     assert parse_packages(_packages(tmp_path, "list").stdout) == Unset(want=site_pin(), at="")
 
 
-def test_adding_a_repository_checks_its_requirements_in_a_named_jarvis(tmp_path: Path) -> None:
+def test_a_repositorys_requirements_are_reviewed_and_provided_only_once_approved(
+    tmp_path: Path,
+) -> None:
     root = _root(tmp_path)
     plain = _jarvis(tmp_path)
     # A site-named JARVIS whose Python, by its shebang, is this one.
@@ -455,30 +457,47 @@ def test_adding_a_repository_checks_its_requirements_in_a_named_jarvis(tmp_path:
     project.write_text(
         '[project]\nname = "mine"\ndependencies = ["jarvis-cd>=999", "no-such-relay-dist>=1"]\n'
     )
+    env = _env(tmp_path, tmp_path / "bin")
+    argv = ["/bin/sh", "-c", PACKAGES_SCRIPT, "clio-relay-packages", "add"]
+    home = str(tmp_path / "site")
 
-    def add() -> subprocess.CompletedProcess[str]:
-        argv = ["/bin/sh", "-c", PACKAGES_SCRIPT, "clio-relay-packages", "add"]
-        return subprocess.run(
-            [*argv, str(tmp_path / "site"), site_pin(), str(named), str(mine)],
-            env=_env(tmp_path, tmp_path / "bin"),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    # Adding installs and checks nothing: the requirements are part of the review.
+    added = subprocess.run(
+        [*argv, home, site_pin(), str(named), str(mine)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert added.returncode == 0, added.stderr
+    assert str(mine.resolve()) in (root / "repos.yaml").read_text()
+    listing = parse_packages(added.stdout)
+    assert isinstance(listing, list)
+    [item] = [item for item in listing if item["name"] == "mine.solver"]
+    # jarvis-cd is relay's pin, never a repository's requirement.
+    assert item["requires"] == ["no-such-relay-dist>=1"]
+    assert item["digest"] == listed(mine, "mine.solver")["digest"]
+    assert "../pyproject.toml" in {f["path"] for f in item["files"]}
 
-    refused = add()
+    # The approved run checks them in the site-named JARVIS before JARVIS runs.
+    job = tmp_path / "job"
+    job.mkdir()
+    mine_pipeline = PIPELINE.replace("demo.hello", "mine.solver")
+    refused = _site(job, env, item["digest"], "mine.solver", str(named), "op_x", mine_pipeline)
     assert refused.returncode == 1
     assert "lacks the Python requirements of mine: no-such-relay-dist>=1" in refused.stderr
-    # jarvis-cd is relay's pin, never a repository's requirement.
-    assert "jarvis-cd" not in refused.stderr
-    log = tmp_path / "jarvis.log"
-    assert not log.exists() or f"repo add {mine.resolve()}" not in log.read_text()
-    assert str(mine.resolve()) not in (root / "repos.yaml").read_text()
+    assert '"step":"requirements"' in refused.stdout
+    assert " ppl " not in (tmp_path / "jarvis.log").read_text()
 
+    # Another pyproject.toml is another package, reviewed again.
     project.write_text('[project]\nname = "mine"\ndependencies = ["jarvis-cd>=999"]\n')
-    added = add()
-    assert added.returncode == 0, added.stderr
-    assert f"repo add {mine.resolve()}" in log.read_text()
+    stale = _site(job, env, item["digest"], "mine.solver", str(named), "op_x", mine_pipeline)
+    assert stale.returncode == EXIT_DIGEST
+    again = listed(mine, "mine.solver")["digest"]
+    assert again != item["digest"]
+    done = _site(job, env, again, "mine.solver", str(named), "op_x", mine_pipeline)
+    assert done.returncode == 0, done.stderr
+    assert " ppl install " in (tmp_path / "jarvis.log").read_text()
 
 
 def test_the_site_script_checks_its_arguments_and_the_layout(tmp_path: Path) -> None:

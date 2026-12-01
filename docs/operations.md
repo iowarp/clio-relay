@@ -187,9 +187,9 @@ relay runs as one script after you approve them:
    packages are never listed or run.
 3. clio-jarvis, cloned into the root at relay's pinned ref (`jarvis repo add`,
    or `jarvis repo update` when the clone is at another commit).
-4. The Python requirements of every repository in the root (below), installed
-   into jarvis-cd's venv. A new jarvis-cd pin makes a new venv, so this step
-   provides your repositories' requirements again too.
+4. clio-jarvis's Python requirements (below), installed into jarvis-cd's venv.
+   Your own repositories' requirements are installed only when a run of their
+   package is approved.
 
 The setup is the `install` tool's: a `run`, `serve` or `install` on a site that
 is not set up, or is at other pins, refuses and names that step, and
@@ -215,19 +215,22 @@ site, then register it:
 {"op": "add", "site": "my-site", "path": "~/my_repo"}
 ```
 
-The `packages` tool first provides the repository's Python requirements, then
-runs `jarvis repo add <path>` in the root (`force: true` replaces a repository
-of that name) and lists the site's packages again. A repository that imports
-anything beyond jarvis-cd's own dependencies (clio-jarvis's shared `_contract/`
-needs `pyyaml` and `jsonschema`) declares it in a `pyproject.toml` at its top,
-under `[project].dependencies`. Relay installs those into the Python JARVIS
-runs, the one its `ppl check` and the job's START both use, with
-`uv pip install --no-build` (wheels only; jarvis-cd itself is left out, so a
-repository cannot replace relay's pin). When the site's `jarvis` setting names
-another JARVIS, relay installs nothing there: it checks the requirements in that
-program's Python and refuses the add naming what is missing. A package that
-still imports a module its JARVIS lacks fails `ppl check` with
-`package_dependency_missing`, before any job runs. See
+The `packages` tool runs `jarvis repo add <path>` in the root (`force: true`
+replaces a repository of that name), installs nothing and lists the site's
+packages again. A repository that imports anything beyond jarvis-cd's own
+dependencies (clio-jarvis's shared `_contract/` needs `pyyaml` and
+`jsonschema`) declares it in a `pyproject.toml` at its top, under
+`[project].dependencies`. That file is part of each package's review digest
+(below), and the listing and the review card show the requirements. Only when a
+run is approved, after the site script finds each step's digest unchanged, does
+relay install them into the Python JARVIS runs, the one its `ppl check` and the
+job's START both use, with `uv pip install --no-build` (wheels only, and only
+when one is missing; jarvis-cd itself is left out, so a repository cannot
+replace relay's pin). When the site's `jarvis` setting names another JARVIS,
+relay installs nothing there: it checks the requirements in that program's
+Python and refuses the run naming what is missing. A package that still imports
+a module its JARVIS lacks fails `ppl check` with `package_dependency_missing`,
+before any job runs. See
 [guarded sites](guarded-sites.md#running-a-package) for how a guarded site
 reviews a package before it runs.
 
@@ -235,7 +238,8 @@ A package's digest is the SHA-256 of its content as it sits in the root,
 computed the same way on the site however it got there. Its lines are one per
 file, `<sha256> <x or -> <path>`, for every file under
 `<repository>/<package>/` and the repository's shared `_*` files and
-directories (`__init__.py`, `_contract/`), skipping `__pycache__`, `.git`,
+directories (`__init__.py`, `_contract/`), and the repository's
+`pyproject.toml` as `../pyproject.toml`, skipping `__pycache__`, `.git`,
 `*.pyc` and `*.pyo`. The paths are relative to `<repository>`, the lines are
 sorted bytewise, and the digest is the SHA-256 of those lines, each ending in a
 newline. A `run` pins it, and the site script computes it again before JARVIS

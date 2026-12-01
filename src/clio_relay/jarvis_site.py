@@ -5,16 +5,18 @@ Every site has one JARVIS root of relay's, ``<CLIO site home>/jarvis``
 ``JARVIS_ROOT``. The person's own ``~/.ppi-jarvis`` is never touched.
 :data:`SETUP_SCRIPT` sets it up in four steps: jarvis-cd at :data:`JARVIS_PIN`
 as a uv tool, the root (without jarvis-cd's builtin), clio-jarvis at
-:data:`CLIO_JARVIS_REF`, and each registered repository's Python requirements
+:data:`CLIO_JARVIS_REF`, and clio-jarvis's Python requirements
 (:data:`REQUIREMENTS_FUNCTIONS`). A person's own repository joins it with ``jarvis
-repo add <path>`` (:data:`PACKAGES_SCRIPT`'s ``add``), after its requirements.
+repo add <path>`` (:data:`PACKAGES_SCRIPT`'s ``add``), which installs nothing.
 
 A package's review identity is its digest (:data:`DIGEST_FUNCTIONS`), computed
-on the site from the package as it sits in the root, however it got there.
-:data:`PACKAGES_SCRIPT` lists every package of the root with its digest and files,
-and with its menu and contract from ``jarvis repo list +json``; the site script
-recomputes the digest of each step before JARVIS runs it and refuses one that
-changed since its review.
+on the site from the package as it sits in the root, however it got there, and
+covering its repository's ``pyproject.toml``.
+:data:`PACKAGES_SCRIPT` lists every package of the root with its digest, files
+and declared Python requirements, and with its menu and contract from ``jarvis
+repo list +json``; the site script recomputes the digest of each step before
+JARVIS runs it, refuses one that changed since its review, and only then
+provides the step's repository's requirements in the Python JARVIS runs.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ JARVIS_PIN = "65b395580472cf40910e690041c56f68932b5f07"
 """The jarvis-cd commit relay installs on a site (jarvis-cd ``relay_ready``, after ``v1.9.29``)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "d808a3efd02dbd4945900f7ffab82d2e13bfe034"
+CLIO_JARVIS_REF = "902f125da1dfac1965f0de36fc5593e527b878a8"
 """The clio-jarvis ref relay registers in a site's root."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
@@ -143,6 +145,8 @@ relay_files() (
   pkg=$2
   set -- "$pkg"
   for f in _*; do if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi; done
+  f=../pyproject.toml
+  if [ -e "$f" ] || [ -L "$f" ]; then set -- "$@" "$f"; fi
   links=$(find "$@" \( -name __pycache__ -o -name .git \) -prune -o -type l -print)
   [ -z "$links" ] || { printf '%s\n' "$pkg has symbolic links: $links" >&2; exit 65; }
   find "$@" \( -name __pycache__ -o -name .git \) -prune -o -type f \
@@ -167,8 +171,11 @@ root_shared() {
 ``relay_files R PKG`` prints ``<sha256> <x|-> <size> <path>`` for every regular
 file under ``R/PKG/``, every file at R's top level whose name starts with ``_``
 and every file under such a top-level directory, skipping ``__pycache__``,
-``.git``, ``*.pyc`` and ``*.pyo``. R is ``<repo dir>/<repo name>``, the path is
-relative to it, and ``x`` is the owner's execute bit. A symbolic link refuses
+``.git``, ``*.pyc`` and ``*.pyo``, and the repository's ``pyproject.toml``
+(``../pyproject.toml``), which declares the Python requirements relay provides
+once the package is approved (:data:`REQUIREMENTS_FUNCTIONS`). R is
+``<repo dir>/<repo name>``, the path is relative to it, and ``x`` is the owner's
+execute bit. A symbolic link refuses
 (exit 65). ``relay_digest`` takes that listing and returns the SHA-256 of its
 ``<sha256> <x|-> <path>`` lines, sorted bytewise, each ending in a newline:
 clio-jarvis's ``package_sha256`` computes the same value. ``repo_paths`` prints
@@ -220,33 +227,36 @@ for name, dep in wanted:
         print(dep)
 '
 relay_python() {
-  if [ -z "$2" ]; then
-    for py in "$home/uv-tools/jarvis-cd/bin/python" \
-      "$home/uv-tools/jarvis-cd/Scripts/python.exe"; do
+  if [ -z "$3" ]; then
+    for py in "$1/uv-tools/jarvis-cd/bin/python" "$1/uv-tools/jarvis-cd/Scripts/python.exe"; do
       if [ -x "$py" ]; then printf '%s\n' "$py"; return 0; fi
     done
   fi
-  py=$(head -n 1 "$1" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
+  py=$(head -n 1 "$2" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
   case ${py##*/} in python*) if [ -x "$py" ]; then printf '%s\n' "$py"; return 0; fi ;; esac
   return 1
 }
-relay_requirements() (
-  dir=$1 program=$2 named=$3
+relay_requires() (
+  home=$1 dir=$2 mode=$3 program=$4 named=$5
   [ -f "$dir/pyproject.toml" ] || exit 0
-  py=$(relay_python "$program" "$named") || {
-    printf '%s\n' "relay finds no Python for $program, so it checks no requirements of $dir" >&2
+  py=$(relay_python "$home" "$program" "$named") || {
+    printf '%s\n' "relay finds no Python for $program, so it reads no requirements of $dir" >&2
     exit 0
   }
+  "$py" -c "$relay_requires_py" "$dir/pyproject.toml" "$mode"
+)
+relay_requirements() (
+  home=$1 dir=$2 program=$3 named=$4
+  missing=$(relay_requires "$home" "$dir" missing "$program" "$named") || exit 1
+  [ -n "$missing" ] || exit 0
   if [ -n "$named" ]; then
-    missing=$("$py" -c "$relay_requires_py" "$dir/pyproject.toml" missing) || exit 1
-    [ -n "$missing" ] || exit 0
-    printf '%s %s %s\n' "the site's JARVIS $program ($py) lacks the Python requirements of" \
+    printf '%s %s %s\n' "the site's JARVIS $program lacks the Python requirements of" \
       "${dir##*/}: $(printf '%s' "$missing" | tr '\n' ' ')" \
       "Install them there, or remove the site's jarvis setting so relay uses its own." >&2
     exit 1
   fi
-  wanted=$("$py" -c "$relay_requires_py" "$dir/pyproject.toml" all) || exit 1
-  [ -n "$wanted" ] || exit 0
+  py=$(relay_python "$home" "$program" "$named")
+  wanted=$(relay_requires "$home" "$dir" all "$program" "$named") || exit 1
   uv=$(command -v uv 2>/dev/null) || uv="$home/bin/uv"
   [ -x "$uv" ] || {
     printf '%s\n' "relay has no uv to install ${dir##*/}'s requirements" >&2
@@ -266,14 +276,20 @@ relay_requirements() (
 """
 """A repository's Python requirements, in the Python JARVIS runs (``ppl check`` and START alike).
 
-``relay_requirements DIR PROGRAM NAMED`` reads ``[project].dependencies`` from
-``DIR/pyproject.toml`` (none without one), less jarvis-cd itself, so a repository
-cannot replace relay's pinned JARVIS. With relay's own JARVIS (``NAMED`` empty), it
-installs them into jarvis-cd's uv tool venv (``uv pip install --no-build``: wheels,
-so no build runs). With a JARVIS the site's ``jarvis`` setting names, it installs
-nothing: it checks them in that program's Python (its shebang; ``importlib.metadata``,
-and the version and markers with ``packaging`` when present) and exits 1 naming what
-is missing. ``relay_python`` finds that Python: the venv, else the shebang.
+``relay_requires HOME DIR all|missing PROGRAM NAMED`` prints the
+``[project].dependencies`` of ``DIR/pyproject.toml`` (none without one), less
+jarvis-cd itself so a repository cannot replace relay's pinned JARVIS, or only
+those that JARVIS's Python lacks (``importlib.metadata``, and the version and
+markers with ``packaging`` when present). ``relay_requirements HOME DIR PROGRAM
+NAMED`` provides them: with relay's own JARVIS (``NAMED`` empty), when any is
+missing, it installs them into jarvis-cd's uv tool venv under ``HOME``
+(``uv pip install --no-build``: wheels, so no build runs). With a JARVIS the
+site's ``jarvis`` setting names, it installs nothing and exits 1 naming what is
+missing. ``relay_python`` finds that Python: the venv, else the program's shebang.
+
+The site script runs ``relay_requirements`` for each step's repository once the
+step's reviewed digest, which covers its ``pyproject.toml``, holds; setup runs it
+only for clio-jarvis at its pinned ref. Adding a repository installs nothing.
 """
 
 SETUP_SCRIPT = (
@@ -364,14 +380,9 @@ case $ref in
 esac
 repo_paths() { sed -n 's/^ *- *//p' "$root/repos.yaml" 2>/dev/null; }
 repo_paths | grep -q "clio_jarvis" || fail "jarvis did not register clio-jarvis"
-# 4. Each registered repository's Python requirements, in the Python JARVIS runs.
-repos=$(repo_paths)
-while IFS= read -r dir; do
-  case ${dir##*/} in ""|builtin|clio_relay_site) continue ;; esac
-  step relay_requirements "$dir" "$program" "$jarvis"
-done <<EOF
-$repos
-EOF
+# 4. clio-jarvis's Python requirements, in the Python JARVIS runs. A person's repository
+# gets its own once a run's review approves it (the site script), never here.
+step relay_requirements "$home" "$root/repos/clio_jarvis" "$program" "$jarvis"
 printf '%s\n' "$want" > "$root/relay.pin"
 said installed
 """
@@ -389,10 +400,10 @@ said installed
    directory, when it has none or another one, then ``jarvis repo rm builtin``.
 3. clio-jarvis: ``jarvis repo add <url> --ref <ref>``, or ``jarvis repo update
    clio_jarvis --ref <ref>`` when the clone exists.
-4. Every registered repository's Python requirements
-   (:data:`REQUIREMENTS_FUNCTIONS`): installed into relay's own JARVIS, or checked
-   in the one the site's ``jarvis`` setting names. A new jarvis-cd venv starts
-   empty, so this runs for the person's repositories as well as clio-jarvis.
+4. clio-jarvis's Python requirements (:data:`REQUIREMENTS_FUNCTIONS`): installed
+   into relay's own JARVIS, or checked in the one the site's ``jarvis`` setting
+   names. A person's repository gets its requirements only when a run of one of
+   its packages is approved (the site script).
 
 The pin file is written only after all four, and a root already at the pin is
 reused under the lock (``"from": "reused"``). It prints ``{"jarvis", "root",
@@ -414,7 +425,6 @@ if [ "$mode" = add ]; then
   case $path in "~/"*) path="$HOME/${path#??}" ;; /*) ;; *) path="$HOME/$path" ;; esac
   path=$(cd "$path" 2>/dev/null && pwd -P) \
     || { printf '%s\n' "no directory $5 on the site" >&2; exit 66; }
-  relay_requirements "$path" "$jarvis" "$named" || exit 1
   JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1 "$jarvis" repo add "$path" $force </dev/null >&2
   repo_paths | grep -qxF -- "$path" \
     || { printf '%s\n' "jarvis did not register $path" >&2; exit 65; }
@@ -425,12 +435,14 @@ printf '%s\n' "@@repos $(printf '%s\n' "$listed" | tail -n 1)"
 repo_paths | while IFS= read -r dir; do
   name=${dir##*/}
   case $name in builtin|clio_relay_site) continue ;; esac
+  requires=$(relay_requires "$home" "$dir" all "$jarvis" "$named") || requires=
   for p in "$dir/$name"/*/pkg.py; do
     [ -f "$p" ] || continue
     pkg=${p%/pkg.py}; pkg=${pkg##*/}
     files=$(relay_files "$dir/$name" "$pkg") || { printf '%s\n' "@@refused $name.$pkg"; continue; }
     printf '%s\n' "@@package $name.$pkg $(relay_digest "$files")"
     printf '%s\n' "$files" | sed 's/^/@@file /'
+    [ -z "$requires" ] || printf '%s\n' "$requires" | sed 's/^/@@requires /'
   done
 done
 """
@@ -438,22 +450,24 @@ done
 """List the packages of the site's root; with ``add``, register a repository first.
 
 ``sh -c PACKAGES_SCRIPT <$0> list|add <home> <pin> [jarvis] [path] [+force]``
-(:func:`clio_relay.jarvis_submit.packages_command`). ``add`` first provides the
-repository's Python requirements (:data:`REQUIREMENTS_FUNCTIONS`, exit 1 when a
-JARVIS the site names lacks them), then runs ``jarvis repo add <path>`` in the root.
+(:func:`clio_relay.jarvis_submit.packages_command`). ``add`` runs ``jarvis repo
+add <path>`` in the root and installs nothing: a repository's Python requirements
+are provided only once a run of its package is approved.
 When the root is not at the pin it prints ``@@unset``, then
 ``@@want`` with the pin and ``@@at`` with what the root's pin file holds. Else it
 prints ``@@repos`` and JARVIS's ``jarvis repo list +json`` document
 (each package's menu, contract and git source, as JARVIS reads them), then each
-package's review digest as ``@@package <name> <digest>`` and an ``@@file`` line
-per reviewed file (:func:`parse_packages`).
+package's review digest as ``@@package <name> <digest>``, an ``@@file`` line
+per reviewed file and an ``@@requires`` line per Python requirement its
+repository declares (:data:`REQUIREMENTS_FUNCTIONS`, :func:`parse_packages`).
 """
 
 
 def parse_packages(text: str) -> list[dict[str, Any]] | Unset:
     """Return the packages :data:`PACKAGES_SCRIPT` printed, or :class:`Unset` for ``@@unset``.
 
-    Each is its digest and files, with ``repo_dir``, ``git``, ``menu`` and
+    Each is its digest, files and declared Python requirements (``requires``), with
+    ``repo_dir``, ``git``, ``menu`` and
     ``contract`` from JARVIS's ``jarvis.repos.v1`` document.
     """
     lines = text.splitlines()
@@ -473,10 +487,13 @@ def parse_packages(text: str) -> list[dict[str, Any]] | Unset:
             if re.fullmatch(r"[0-9a-f]{64}", digest) and _NAME_PART.fullmatch(
                 name.partition(".")[2] or "-"
             ):
-                item = {"name": name, "digest": digest, "files": []}
+                item = {"name": name, "digest": digest, "files": [], "requires": []}
                 found.append(item)
         elif item is None:
             continue
+        elif tag == "@@requires":
+            if rest.strip():
+                item["requires"].append(rest.strip())
         elif tag == "@@file":
             parts = rest.split(" ", 3)
             if len(parts) == 4 and parts[2].isdigit():

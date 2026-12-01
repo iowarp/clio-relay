@@ -73,6 +73,9 @@ class PackageEntry(BaseModel):
     files: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     """The reviewed files: ``path`` (from the repository's package directory),
     ``sha256``, ``size`` and ``executable``."""
+    requires: list[str] = Field(default_factory=list[str])
+    """The Python requirements its repository's ``pyproject.toml`` declares (less
+    jarvis-cd), which relay provides in JARVIS's Python once a run is approved."""
 
 
 def _json(value: Any) -> Any:
@@ -147,6 +150,7 @@ def describe_package(listed: dict[str, Any]) -> PackageEntry:
         repo_dir=str(listed.get("repo_dir") or ""),
         source=source,
         files=cast(list[dict[str, Any]], listed.get("files") or []),
+        requires=[str(item) for item in cast(list[Any], listed.get("requires") or [])],
     )
 
 

@@ -207,12 +207,15 @@ digest it finds there. Do not look for relay's files or build an archive.
   (the shared `_contract/` helpers need `pyyaml` and `jsonschema`) declares it
   in a `pyproject.toml` at its top, under `[project].dependencies`.
 
-Adding builds nothing: it installs those requirements as wheels into the site's
-JARVIS, the Python that both its check and the job's START use. A package that
-imports a module its JARVIS lacks fails the check (`package_dependency_missing`)
-before any job runs. On a guarded site the person still reviews each package,
-by its digest, before its first run there. The digest covers the package's
-files as they sit on the site, so an edited package is reviewed again. A job's
+Adding builds and installs nothing. The requirements are part of each package's
+review: its digest covers the repository's `pyproject.toml`, and its card lists
+them. Once a run is approved, relay installs them as wheels into the site's
+JARVIS, the Python that both its check and the job's START use, before JARVIS
+checks the package. A package that imports a module its JARVIS lacks fails the
+check (`package_dependency_missing`) before any job runs. On a guarded site the
+person reviews each package, by its digest, before its first run there. The
+digest covers the package's files as they sit on the site, so an edited package
+(or an edited `pyproject.toml`) is reviewed again. A job's
 packages that are not reviewed yet come as one review, so one yes covers a
 pipeline. When a `run` pins a digest the site no longer holds, it refuses with
 the current one: leave the pin out to take it.

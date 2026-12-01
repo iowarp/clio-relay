@@ -83,6 +83,11 @@ _STEPS: dict[str | None, tuple[RefusalReason, str]] = {
         RefusalReason.INSTALL_FAILED,
         "JARVIS's install check on {host} failed, and no job was submitted",
     ),
+    "requirements": (
+        RefusalReason.INSTALL_FAILED,
+        "providing the reviewed packages' Python requirements on {host} failed, and no "
+        "job was submitted",
+    ),
     "login_build": (
         RefusalReason.INSTALL_FAILED,
         "JARVIS's build on {host} did not start, and no job was submitted",

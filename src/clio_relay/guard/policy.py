@@ -84,6 +84,14 @@ def _package_lines(package: PackageRef, entry: PackageEntry) -> list[str]:
         lines.append(f"  {str(item['sha256'])[:12]}  {item['size']:>8}  {item['path']}{mode}")
     if len(files) > _MAX_LISTED_FILES:
         lines.append(f"  ... and {len(files) - _MAX_LISTED_FILES} more")
+    if entry.requires:
+        lines.append(
+            "Python requirements (its repository's pyproject.toml), which relay installs "
+            "into JARVIS's Python once approved, before JARVIS checks it: "
+            + ", ".join(entry.requires)
+        )
+    else:
+        lines.append("Python requirements: none declared beyond jarvis-cd")
     if package.parameters:
         shown = ", ".join(f"{key}={value}" for key, value in sorted(package.parameters.items()))
         lines.append(f"Parameters for this run: {shown}")
@@ -272,6 +280,7 @@ class Guard:
                     "package_hash": sha256,
                     "source": entry.source,
                     "files": len(entry.files),
+                    "requires": list(entry.requires),
                 }
             )
         data: dict[str, Any] = {"review": reviews[0]} if len(steps) == 1 else {"reviews": reviews}

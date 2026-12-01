@@ -692,9 +692,11 @@ class RelayServer:
             """Register a JARVIS repository the person wrote with the site's JARVIS root,
             then list the site's packages. Copy the repository's directory, laid out
             <name>/<name>/<package>/pkg.py, into the site's user space with files first,
-            and give that site path. add installs the Python requirements its
-            pyproject.toml declares into the site's JARVIS (wheels only), then runs
-            jarvis repo add there (force replaces a repository of that name): a guarded
+            and give that site path. add runs jarvis repo add there and installs
+            nothing (force replaces a repository of that name). The Python
+            requirements its pyproject.toml declares are part of each package's
+            review digest and card; relay installs them into the site's JARVIS
+            (wheels only) once a run is approved, before JARVIS checks it. A guarded
             site reviews each package by its digest before its first run there. To list
             what a site's root holds, use packages_read, which only reads."""
             try:

@@ -5,7 +5,7 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 
 from __future__ import annotations
 
-from clio_relay.jarvis_site import DIGEST_FUNCTIONS
+from clio_relay.jarvis_site import DIGEST_FUNCTIONS, REQUIREMENTS_FUNCTIONS
 
 GRAPH_LOOKUP = (
     'if [ -n "$G" ]; then GS=setting; else\n'
@@ -74,6 +74,7 @@ fi
 [ -f "$pipeline" ] || fail 66 "the pipeline $pipeline is missing"
 """
     + DIGEST_FUNCTIONS
+    + REQUIREMENTS_FUNCTIONS
     + r"""home() {
   case $1 in
     "") ;;
@@ -166,6 +167,7 @@ case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 # jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 # Each step runs only as reviewed: its digest in the root now is the one the person saw.
+dirs=
 for step in $(printf '%s' "$steps" | tr , ' '); do
   name=${step%@*} digest=${step##*@}
   repo=${name%%.*} pkg=${name#*.}
@@ -175,7 +177,15 @@ for step in $(printf '%s' "$steps" | tr , ' '); do
   files=$(relay_files "$dir/$repo" "$pkg") || fail 65 "$name holds a symbolic link"
   now=$(relay_digest "$files")
   [ "$now" = "$digest" ] || fail 65 "$name's digest on the site is $now, not the reviewed $digest"
+  dirs="$dirs$dir
+"
 done
+# Then each step's repository's Python requirements, which its digest covers (its
+# pyproject.toml), in the Python JARVIS runs: its check and START see the same ones.
+step requirements
+printf '%s' "$dirs" | sort -u | while IFS= read -r dir; do
+  relay_requirements "$site" "$dir" "$found" "$jarvis" || exit 1
+done || exit 1
 # What the pipeline writes is its directory in JARVIS's shared one, which setup put in
 # the site's outputs directory when it has one: <outputs>/<operation id>.
 pname=$(sed -n "s/^name:[[:space:]]*['\"]\{0,1\}\([A-Za-z0-9_.-]*\).*/\1/p" "$pipeline" \
@@ -411,8 +421,14 @@ JARVIS is missing or the root is not set up at the pin it writes
 69. Then it recomputes each step's digest in the root
 (:data:`clio_relay.jarvis_site.DIGEST_FUNCTIONS`) and exits 65 when one differs
 from the reviewed digest, or holds a symbolic link; 66 when the root has no
-such package. A relative path is from the home
-directory. ``$CLIO_RELAY_JARVIS_GRAPH`` (the site's ``jarvis_graph`` setting) or,
+such package. Then, as its ``requirements`` step, it provides each step's
+repository's Python requirements, which that digest covers
+(:data:`clio_relay.jarvis_site.REQUIREMENTS_FUNCTIONS`): installed into relay's
+own JARVIS when any is missing, or checked in the one the site's setting names,
+exiting 1 naming what that one lacks. So JARVIS's checks and the job's START run
+with the same Python packages, and none is installed before a review. A relative
+path is from the home directory. ``$CLIO_RELAY_JARVIS_GRAPH`` (the site's
+``jarvis_graph`` setting) or,
 without it, the graph the site publishes as ``$JARVIS_RESOURCE_GRAPH``, else
 ``$CLIO_RELAY_JARVIS_GRAPH_OWN`` (:data:`GRAPH_LOOKUP`), and
 ``$CLIO_RELAY_JARVIS_DECISIONS``,
@@ -434,8 +450,8 @@ directory is now another) to ``relay.shared`` and prints it as a
 (:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
 resource graph selects. Before each JARVIS step it prints a ``clio-relay.step.v1``
-line with the ``step`` (``check``, ``login_build``, ``install_submit``,
-``pipeline_check`` or ``submit``) and this ``host``, so a failure names the step
+line with the ``step`` (``requirements``, ``check``, ``login_build``,
+``install_submit``, ``pipeline_check`` or ``submit``) and this ``host``, so a failure names the step
 it stopped at (:func:`~clio_relay.jarvis_exits.step_failed`). Then it hands the
 pipeline to JARVIS:
 

@@ -222,6 +222,13 @@ def _charge_rows(binding: dict[str, Any]) -> list[tuple[str, str]]:
     return rows
 
 
+def _requires_rows(value: Any) -> list[tuple[str, str]]:
+    """A package's declared Python requirements, which a yes installs in JARVIS's Python."""
+    if not isinstance(value, list) or not value:
+        return []
+    return [("Python requirements", ", ".join(str(item) for item in cast(list[Any], value)))]
+
+
 def binding_table(ask: Ask) -> str:
     """Return what an approval approves, as a table."""
     rows: list[tuple[str, str]] = []
@@ -238,12 +245,14 @@ def binding_table(ask: Ask) -> str:
     package = ask.binding.get("package_hash")
     if package:
         rows.append(("Package hash", str(package)))
+    rows.extend(_requires_rows(ask.binding.get("requires")))
     listed = ask.binding.get("packages")
     for item in cast(list[Any], listed) if isinstance(listed, list) else []:
         if isinstance(item, dict):
             entry = cast(dict[str, Any], item)
             name = f"{entry.get('package', '?')} {entry.get('version', '')}".strip()
             rows.append(("Package", f"{name}, hash {entry.get('package_hash', '?')}"))
+            rows.extend(_requires_rows(entry.get("requires")))
     rows.extend(_charge_rows(ask.binding))
     cells = "".join(f"<tr><th>{e(key)}</th><td>{e(value)}</td></tr>" for key, value in rows)
     return f"<table>{cells}</table>"
