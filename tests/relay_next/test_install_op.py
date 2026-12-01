@@ -533,6 +533,18 @@ def test_a_failed_jarvis_command_says_jarvis_error_not_its_notices() -> None:
     )
     assert jarvis_exits.failure_text("usage only", " stderr says why \n") == "stderr says why"
     assert jarvis_exits.failure_text(" only stdout \n", "") == "only stdout"
+    # +json sends JARVIS's logs, its error among them, to stderr
+    logged = "Error: Missing required configuration parameters for demo.req: input\n"
+    assert jarvis_exits.failure_text('{"report": 1}', logged) == logged.strip()
+
+
+def test_a_failed_step_quotes_jarvis_text_whole() -> None:
+    said = "Error: the cause\n" + "\n".join(f"  menu line {n:04d} " + "x" * 60 for n in range(60))
+    step = '{"schema_version":"clio-relay.step.v1","step":"check","host":"h"}'
+    refusal = jarvis_exits.step_failed(1, step, said, site="fx", install=True)
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
+    assert refusal.message.endswith(said)
+    assert jarvis_exits.quoted(f"{step}\n{said}") == said
 
 
 @pytest.mark.parametrize("exit_code", [0, jarvis_submit.EXIT_DECISION])

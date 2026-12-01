@@ -45,7 +45,7 @@ def refuse(
             raise Refusal(
                 RefusalReason.INSTALL_FAILED,
                 "JARVIS needs to install the package's software and printed no install "
-                f"report: {(error.strip() or output.strip())[-500:] or 'no output'}",
+                f"report: {quoted(error) or quoted(output) or 'no output'}",
                 needs=jarvis_submit.NEEDS_INSTALL,
             )
         raise jarvis_report.install_needed(
@@ -58,13 +58,20 @@ def refuse(
 
 
 def failure_text(output: str, error: str) -> str:
-    """Say why a JARVIS command failed: its ``Error:`` lines, else stderr, else stdout.
+    """Say why a JARVIS command failed: its ``Error:`` lines from either stream, else
+    stderr, else stdout, whole.
 
-    JARVIS prints a failed command's error on stdout, followed by the command's
-    usage, while stderr may hold only notices such as "Auto-built environment".
+    JARVIS prints a failed command's error followed by the command's usage, on
+    stdout, or on stderr where ``+json`` sends its logs; the other stream may hold
+    only notices such as "Auto-built environment".
     """
-    lines = [line.strip() for line in output.splitlines() if line.lstrip().startswith("Error:")]
-    return "\n".join(lines) or error.strip() or output.strip()
+    lines = [
+        line.strip()
+        for text in (output, error)
+        for line in text.splitlines()
+        if line.lstrip().startswith("Error:")
+    ]
+    return "\n".join(dict.fromkeys(lines)) or error.strip() or output.strip()
 
 
 STEP_SCHEMA = "clio-relay.step.v1"
@@ -90,26 +97,16 @@ _STEPS: dict[str | None, tuple[RefusalReason, str]] = {
     "submit": (RefusalReason.SUBMIT_FAILED, "submitting the job from {host} failed"),
 }
 
-TAIL_CHARS = 800
-"""How much of a failed step's output its refusal quotes, in whole lines."""
 
-
-def tail(text: str, limit: int = TAIL_CHARS) -> str:
-    """The last whole lines of ``text`` within ``limit`` characters, without relay's own
-    ``clio-relay.*`` document lines."""
+def quoted(text: str) -> str:
+    """``text`` whole, as a refusal quotes it: without relay's own ``clio-relay.*``
+    document lines, and never cut to a length."""
     lines = [
         line
         for line in text.strip().splitlines()
         if not line.lstrip().startswith('{"schema_version":"clio-relay.')
     ]
-    kept: list[str] = []
-    size = 0
-    for line in reversed(lines):
-        if kept and size + len(line) + 1 > limit:
-            break
-        kept.append(line if len(line) <= limit else line[-limit:])
-        size += len(line) + 1
-    return "\n".join(reversed(kept)).strip()
+    return "\n".join(lines).strip()
 
 
 def step_failed(
@@ -135,7 +132,7 @@ def step_failed(
     extra = {"scheduler": "jarvis"} if step in ("install_submit", "submit") else {}
     return Refusal(
         reason,
-        f"{words.format(host=host)}: {tail(said) or 'no output'}",
+        f"{words.format(host=host)}: {quoted(said) or 'no output'}",
         step=step,
         host=host,
         exit_code=int(code) if code.lstrip("-").isdigit() else None,
@@ -149,8 +146,7 @@ def checked(output: str) -> dict[str, Any]:
     if report is None:
         raise Refusal(
             RefusalReason.INSTALL_FAILED,
-            "jarvis ppl install +check printed no install report: "
-            f"{output.strip()[-500:] or 'no output'}",
+            f"jarvis ppl install +check printed no install report: {quoted(output) or 'no output'}",
             scheduler="jarvis",
         )
     return report

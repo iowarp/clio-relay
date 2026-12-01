@@ -329,7 +329,7 @@ def installed(
         raise Refusal(
             RefusalReason.SUBMIT_FAILED,
             "jarvis ppl install +submit printed no install job handle: "
-            f"{jarvis_exits.tail(output) or 'no output'}",
+            f"{jarvis_exits.quoted(output) or 'no output'}",
             scheduler="jarvis",
         )
     native, jarvis_data = jarvis_submit.handle_data(

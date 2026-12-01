@@ -459,7 +459,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             raise Refusal(
                 RefusalReason.SUBMIT_FAILED,
                 "jarvis ppl install +submit printed no install job handle: "
-                f"{jarvis_exits.tail(out) or 'no output'}",
+                f"{jarvis_exits.quoted(out) or 'no output'}",
                 scheduler="jarvis",
             )
         handle = self._jarvis_handle(found, job_dir, operation_id)
