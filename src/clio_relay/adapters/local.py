@@ -339,7 +339,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 raise Refusal(
                     RefusalReason.SUBMIT_FAILED,
                     "jarvis ppl submit printed no execution handle: "
-                    f"{result.stdout.strip()[-500:] or 'no output'}",
+                    f"{jarvis_exits.quoted(result.stdout) or 'no output'}",
                     scheduler="jarvis",
                 )
             return self._jarvis_handle(found, job_dir, operation_id)
@@ -653,7 +653,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             raise Refusal(
                 RefusalReason.UNREACHABLE,
                 f"jarvis execution {verb} did not answer: "
-                f"{(result.stderr.strip() or result.stdout.strip())[-500:] or 'no output'}",
+                f"{jarvis_exits.quoted(result.stderr.strip() or result.stdout) or 'no output'}",
             )
         return result.stdout
 
@@ -704,7 +704,8 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         if record is None:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"jarvis execution get printed no record: {answer.strip()[-500:] or 'no output'}",
+                "jarvis execution get printed no record: "
+                f"{jarvis_exits.quoted(answer) or 'no output'}",
             )
         status = jarvis_submit.record_status(record, job_id=handle.native_id)
         execution_id, pipeline = jarvis_submit.handle_pipeline(handle.data)

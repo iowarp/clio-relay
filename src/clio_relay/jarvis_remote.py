@@ -180,7 +180,7 @@ def handle(adapter: str, submit_output: str, data: dict[str, Any]) -> JobHandle:
         raise Refusal(
             RefusalReason.SUBMIT_FAILED,
             "jarvis ppl submit printed no execution handle: "
-            f"{submit_output.strip()[-500:] or 'no output'}",
+            f"{jarvis_exits.quoted(submit_output) or 'no output'}",
             scheduler="jarvis",
         )
     native, jarvis_data = jarvis_submit.handle_data(
@@ -383,7 +383,7 @@ async def status(
         raise Refusal(
             RefusalReason.UNREACHABLE,
             f"jarvis execution get did not answer on {site}: "
-            f"{answer.strip()[-500:] or 'no output'}",
+            f"{jarvis_exits.quoted(answer) or 'no output'}",
         )
     found = jarvis_submit.record_status(record, job_id=handle.native_id)
     found.components = jarvis_plan.component_states("\n".join(sections.get("components", [])))
@@ -452,7 +452,7 @@ async def move(run: Runner, handle: JobHandle, queue_name: str, *, site: str) ->
         raise Refusal(
             RefusalReason.SUBMIT_FAILED,
             f"jarvis execution move did not move the job to {queue_name}: "
-            f"{output[-500:] or 'no output'}",
+            f"{jarvis_exits.quoted(output) or 'no output'}",
             queue=queue_name,
         )
 

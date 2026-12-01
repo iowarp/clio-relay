@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 
 from clio_relay.jobs.handles import JobState, JobStatus
+from clio_relay.quoting import quoted
 
 
 def _one(sections: dict[str, list[str]], key: str) -> str | None:
@@ -64,7 +65,7 @@ def stored_final(lines: list[str]) -> JobStatus:
     try:
         return JobStatus.model_validate_json(text)
     except ValueError:
-        return JobStatus(state=JobState.FAILED, native_state="final", message=text[:500] or None)
+        return JobStatus(state=JobState.FAILED, native_state="final", message=quoted(text) or None)
 
 
 def detached_status(sections: dict[str, list[str]]) -> JobStatus:

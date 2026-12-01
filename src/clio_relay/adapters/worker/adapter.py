@@ -62,6 +62,7 @@ from clio_relay.jobs.records import new_id
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import light_function
+from clio_relay.quoting import quoted
 from clio_relay.serve.config import Rendezvous as ServeRendezvous
 from clio_relay.serve.config import ServeLink
 from clio_relay.site_prune import (
@@ -506,7 +507,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             raise Refusal(
                 RefusalReason.UNREACHABLE,
                 f"placing the worker on {self.context.title} failed "
-                f"(exit {process.returncode}): {err.decode('utf-8', 'replace')[-2000:]}",
+                f"(exit {process.returncode}): {quoted(err, 'no output')}",
             )
         remote_dir, _, document = ready[len(READY_MARKER) :].partition(" ")
         report = json.loads(document)

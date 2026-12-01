@@ -64,6 +64,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
     from clio_relay.adapters.tapis.register import SshHost
@@ -534,7 +535,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             error = result.stderr.strip() or result.stdout.strip()
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"{what} did not finish on {self.context.title}: {error[-500:] or 'no output'}",
+                f"{what} did not finish on {self.context.title}: {quoted(error, 'no output')}",
             )
         return result.stdout
 

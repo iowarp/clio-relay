@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from clio_relay import jarvis_report, jarvis_submit, site_facts
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
     from clio_relay.jobs.records import OperationRecord
@@ -31,9 +32,6 @@ if TYPE_CHECKING:
 
 EXIT_INSTALL_FAILED = 6
 """``ppl install`` or ``ppl submit`` exit: something JARVIS ran failed; see its records."""
-
-TAIL_LINES = 40
-"""How much of the output relay passes when JARVIS printed no record at all."""
 
 
 def _dicts(items: object) -> list[dict[str, Any]]:
@@ -85,10 +83,6 @@ def records(
     return list(found.values())
 
 
-def _tail(text: str) -> str:
-    return "\n".join(text.strip().splitlines()[-TAIL_LINES:])
-
-
 SETTINGS_KEY = "settings"
 """A failure record's install settings (jarvis-cd 1.9.14): what the person may set."""
 
@@ -128,14 +122,14 @@ def outcome(
     """JARVIS's words for an install it reports failed, and its records, whole.
 
     The message is each record's own line (:func:`clio_relay.jarvis_report.words`);
-    with no record it is the end of what JARVIS printed (``output``). The install
+    with no record it is what JARVIS printed (``output``), whole. The install
     settings the records offer (:func:`offered`) follow in JARVIS's words, and
     travel whole as ``settings``. The data is ``failures`` and ``issues``, with
     ``settings`` and ``settings_how`` when there are settings.
     """
     found = records(issues, named)
     said = [line for line in map(jarvis_report.words, found) if line]
-    message = "\n".join(said) or _tail(output) or f"JARVIS exited {exit_code} with no output"
+    message = "\n".join(said) or quoted(output, f"JARVIS exited {exit_code} with no output")
     data: dict[str, Any] = {"failures": found, "issues": issues}
     settings = offered(found)
     if settings:

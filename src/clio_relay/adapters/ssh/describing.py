@@ -18,6 +18,7 @@ from clio_relay.adapters import sched_info
 from clio_relay.adapters.base import PartitionInfo, SiteInfo, Verb
 from clio_relay.adapters.ssh import scripts
 from clio_relay.jobs.handles import utc_now
+from clio_relay.quoting import quoted
 
 
 @dataclass(frozen=True)
@@ -111,7 +112,7 @@ def site_info(
             ),
         }
     if graph["net"] is None and graph_text.strip():
-        graph["detail"] = graph_text.strip()[-500:]
+        graph["detail"] = quoted(graph_text)
     info = SiteInfo(
         adapter=adapter,
         address=address,
@@ -158,7 +159,7 @@ def _sched_facts(
                 ),
             }
         return {"note": "relay has not set up JARVIS on this site yet; a package job asks to"}
-    return {"note": "jarvis sched info gave no report", "detail": text.strip()[-500:] or None}
+    return {"note": "jarvis sched info gave no report", "detail": quoted(text) or None}
 
 
 def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str, Any]:

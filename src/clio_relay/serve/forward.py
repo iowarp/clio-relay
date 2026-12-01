@@ -209,7 +209,7 @@ class Forward:
             lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return None
-        return lines[-1][-300:] if lines else None
+        return lines[-1] if lines else None
 
     def direct_note(self) -> str | None:
         """Return which path an XTCP forward is on, or None when it is not direct."""

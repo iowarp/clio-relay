@@ -49,6 +49,7 @@ from clio_relay.jobs.handles import FileAccess, JobHandle, JobState, JobStatus, 
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted
 
 log = logging.getLogger(__name__)
 UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -334,7 +335,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
             raise Refusal(
                 RefusalReason.UNREACHABLE,
                 f"the endpoint is {info.status} and starting it through {start.adapter} "
-                f"failed: {(result.stderr or result.stdout).strip()[-500:]}",
+                f"failed: {quoted(result.stderr or result.stdout, 'no output')}",
                 exit_code=result.exit_code,
             )
 
@@ -416,7 +417,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
         exit_code = result.get("exit_code")
         message = result.get("message")
         if state == JobState.FAILED and not message:
-            message = str(result.get("stderr_tail") or "")[-500:] or None
+            message = quoted(str(result.get("stderr_tail") or "")) or None
         return JobStatus(
             state=state,
             exit_code=exit_code if isinstance(exit_code, int) else None,

@@ -66,7 +66,7 @@ async def read_host_keys(adapter: Any, plan: ServePlan) -> list[str]:
             problem = (
                 f"timed out after {KEYS_TIMEOUT_S:.0f} s"
                 if found.timed_out
-                else (found.stderr or found.stdout).strip()[-200:] or f"exit {found.exit_code}"
+                else (found.stderr or found.stdout).strip() or f"exit {found.exit_code}"
             )
         if attempt + 1 < KEYS_TRIES:
             await asyncio.sleep(1.0)

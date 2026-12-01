@@ -68,6 +68,7 @@ from clio_relay.jobs.psij_executors import batch_executor as _executor
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import direct_refused
+from clio_relay.quoting import quoted
 from clio_relay.site_prune import (
     jobs_script,
     parse_live,
@@ -184,7 +185,7 @@ class SshAdapter(BaseAdapter[SshConfig]):
             raise Refusal(
                 RefusalReason.ADAPTER_UNAVAILABLE,
                 f"cleaning {self.context.title} failed (exit {result.exit_code}): "
-                f"{result.error_text()[-1000:] or 'no output'}",
+                f"{quoted(result.error_text(), 'no output')}",
                 exit_code=result.exit_code,
             )
         return parse_report(result.text())
@@ -200,7 +201,7 @@ class SshAdapter(BaseAdapter[SshConfig]):
             raise Refusal(
                 RefusalReason.UNREACHABLE,
                 f"listing relay's jobs on {self.context.title} failed "
-                f"(exit {result.exit_code}): {result.error_text()[-500:] or 'no output'}",
+                f"(exit {result.exit_code}): {quoted(result.error_text(), 'no output')}",
             )
         return parse_live(result.text())
 
@@ -669,7 +670,7 @@ class SshAdapter(BaseAdapter[SshConfig]):
             if exit_code is None and not cancelled and "unknown job" not in output.lower():
                 raise Refusal(
                     RefusalReason.UNREACHABLE,
-                    f"cannot read the scheduler's status: {output.strip()[:500] or exc}",
+                    f"cannot read the scheduler's status: {quoted(output) or exc}",
                 ) from exc
         if observed is None:
             signalled = _one(sections, "signalled")

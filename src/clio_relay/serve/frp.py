@@ -202,8 +202,7 @@ def direct_note(log_lines: list[str], wait_s: float) -> str:
 
 def _frp_message(line: str) -> str:
     """Drop frp's time, level and source prefix: ``... [W] [xtcp.go:1] [id] message``."""
-    message = line.rsplit("] ", 1)[-1].strip()
-    return message[:200]
+    return line.rsplit("] ", 1)[-1].strip()
 
 
 def default_ca_file() -> str | None:

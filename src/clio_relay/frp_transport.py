@@ -415,7 +415,7 @@ def _visitor_reason(detail: str | None) -> str | None:
     for line in reversed(detail.splitlines()):
         for level in ("[E]", "[W]"):
             if level in line:
-                return _SOURCE.sub("", line.split(level, 1)[1].strip())[:400] or None
+                return _SOURCE.sub("", line.split(level, 1)[1].strip()) or None
     return None
 
 
@@ -431,7 +431,7 @@ def _visitor_said(detail: str | None) -> str | None:
     for line in detail.splitlines():
         for level in ("[E]", "[W]"):
             if level in line:
-                reason = _SOURCE.sub("", line.split(level, 1)[1].strip())[:400]
+                reason = _SOURCE.sub("", line.split(level, 1)[1].strip())
                 if reason:
                     counts[reason] = counts.get(reason, 0) + 1
                 break

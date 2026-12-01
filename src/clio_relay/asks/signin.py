@@ -202,7 +202,7 @@ class SignIns:
             self._fail(item, refusal.message)
         except Exception as exc:
             logger.exception("the sign-in to %s failed", item.site)
-            detail = str(exc).strip()[:300]
+            detail = str(exc).strip()
             reason = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
             self._fail(item, f"the sign-in failed: {reason}")
         else:

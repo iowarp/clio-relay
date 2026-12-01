@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from clio_relay import install_wording, jarvis_exits, jarvis_report, jarvis_submit
+from clio_relay import install_failures, install_wording, jarvis_exits, jarvis_report, jarvis_submit
 from clio_relay.adapters.hooks import ask_text
 from clio_relay.jarvis_site import site_pin
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
@@ -545,6 +545,17 @@ def test_a_failed_step_quotes_jarvis_text_whole() -> None:
     assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.message.endswith(said)
     assert jarvis_exits.quoted(f"{step}\n{said}") == said
+
+
+def test_relay_quotes_a_failure_whole_wherever_the_cause_sits() -> None:
+    said = "Error: the cause\n" + "\n".join(f"  line {n:04d} " + "x" * 60 for n in range(60))
+    assert install_failures.outcome([], output=said)[0] == said
+    assert jarvis_submit.execution_failed("stop", said).message.endswith(said)
+    with pytest.raises(Refusal) as raised:
+        jarvis_submit.setup_result(1, said, site="fx")
+    assert raised.value.message.endswith(said)
+    assert jarvis_submit.jarvis_refused(said, site="fx", what="it").message.endswith(said)
+    assert jarvis_exits.quoted(b"", "no output") == "no output"
 
 
 @pytest.mark.parametrize("exit_code", [0, jarvis_submit.EXIT_DECISION])

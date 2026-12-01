@@ -66,7 +66,7 @@ def _lines(data: bytes) -> list[str]:
 def last_line(plan: ServePlan, data: bytes | None) -> str | None:
     """Return the last line of the service's log, with its secrets hidden."""
     lines = _lines(data) if data else []
-    return redact(plan, lines[-1][-300:]) if lines else None
+    return redact(plan, lines[-1]) if lines else None
 
 
 def frpc_problem(plan: ServePlan, data: bytes | None) -> str | None:
@@ -78,7 +78,7 @@ def frpc_problem(plan: ServePlan, data: bytes | None) -> str | None:
             return None
         match = _FRPC_LINE.match(line)
         if match is not None and match.group(1) in ("W", "E"):
-            return redact(plan, match.group(2).strip()[-300:])
+            return redact(plan, match.group(2).strip())
     return None
 
 

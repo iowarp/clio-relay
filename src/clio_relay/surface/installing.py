@@ -82,7 +82,7 @@ from clio_relay import (
 from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import Ask, explain_approval
 from clio_relay.asks.core import approval_covers as approval_covers
-from clio_relay.jarvis_exits import build_refused, built_here, ran_here
+from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
 from clio_relay.jarvis_site import Unset, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
@@ -621,7 +621,7 @@ async def _ended(
         )
     # Any other end: what the job printed, as it printed it.
     message = (
-        output.strip()[-4000:]
+        quoted(output)
         or status.message
         or f"the install job ended {status.native_state or status.state.value}"
     )

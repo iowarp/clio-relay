@@ -21,6 +21,7 @@ from clio_relay import install_failures, jarvis_report, jarvis_submit
 from clio_relay.jobs.handles import JobHandle
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted as quoted
 
 
 def refuse(
@@ -96,17 +97,6 @@ _STEPS: dict[str | None, tuple[RefusalReason, str]] = {
     ),
     "submit": (RefusalReason.SUBMIT_FAILED, "submitting the job from {host} failed"),
 }
-
-
-def quoted(text: str) -> str:
-    """``text`` whole, as a refusal quotes it: without relay's own ``clio-relay.*``
-    document lines, and never cut to a length."""
-    lines = [
-        line
-        for line in text.strip().splitlines()
-        if not line.lstrip().startswith('{"schema_version":"clio-relay.')
-    ]
-    return "\n".join(lines).strip()
 
 
 def step_failed(

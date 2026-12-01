@@ -76,6 +76,7 @@ from clio_relay.jarvis_site_script import SITE_SCRIPT as SITE_SCRIPT
 from clio_relay.jobs.handles import VIEW_METADATA, JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import CustomValue, JobSpec, PackageRef, step_id, step_ids
+from clio_relay.quoting import quoted
 
 PIPELINE_FILE = "relay.pipeline.yaml"
 SCRIPT_FILE = "relay-jarvis.sh"
@@ -1260,7 +1261,7 @@ def jarvis_refused(text: str, *, site: str, what: str = "the pipeline") -> Refus
         if item.get("message")
     )
     if not said:
-        said = "\n".join(text.strip().splitlines()[-5:]) or "no output"
+        said = quoted(text, "no output")
     return Refusal(
         RefusalReason.INVALID_SPEC,
         f"JARVIS on {site} refused {what}: {said}",
@@ -1346,10 +1347,10 @@ def setup_result(exit_code: int | None, output: str, *, site: str) -> str:
                 path = cast(dict[str, Any], found).get("jarvis")
                 if isinstance(path, str) and path:
                     return path
-    tail = "\n".join(output.strip().splitlines()[-10:]) or "no output"
     raise Refusal(
         RefusalReason.INSTALL_FAILED,
-        f"relay could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: {tail}",
+        f"relay could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: "
+        f"{quoted(output, 'no output')}",
         missing="jarvis",
         exit_code=exit_code,
     )
@@ -1389,9 +1390,8 @@ def not_run_here(adapter: str) -> Refusal:
 
 def execution_failed(verb: str, text: str) -> Refusal:
     """``jarvis execution cancel|stop`` exited non-zero; ``text`` is its output."""
-    tail = "\n".join(text.strip().splitlines()[-5:]) or "no output"
     return Refusal(
         RefusalReason.NOT_CANCELLABLE,
-        f"jarvis execution {verb} did not end the job: {tail}",
+        f"jarvis execution {verb} did not end the job: {quoted(text, 'no output')}",
         needs=f"jarvis execution {verb}",
     )

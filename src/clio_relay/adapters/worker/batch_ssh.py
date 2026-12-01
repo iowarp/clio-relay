@@ -12,6 +12,7 @@ import os
 
 from clio_relay import programs
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.quoting import quoted
 
 CLEAN_TIMEOUT_S = 60.0
 
@@ -43,6 +44,6 @@ async def batch_ssh(argv: list[str], script: str, what: str) -> str:
         raise Refusal(
             RefusalReason.NEEDS_SIGN_IN,
             f"{what} needs an ssh that signs in without a prompt (exit {process.returncode}): "
-            f"{err.decode('utf-8', 'replace')[-1000:]}",
+            f"{quoted(err, 'no output')}",
         )
     return out.decode("utf-8", "replace")

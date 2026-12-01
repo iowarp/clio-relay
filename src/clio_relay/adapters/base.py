@@ -115,6 +115,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import InputRef, JobSpec, PackageRef, ServiceSpec
+from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
     from clio_relay.sites.models import SiteEntry
@@ -585,11 +586,10 @@ class BaseAdapter[ConfigT: BaseModel]:
         result = await self.exec(argv, timeout_s=None, max_output_bytes=1 << 21)
         if result.exit_code == 0 and not result.stdout_truncated:
             return result.stdout
-        tail = "\n".join(result.stderr.strip().splitlines()[-10:]) or "no output"
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS if add else RefusalReason.UNREACHABLE,
             f"{'adding ' + add if add else 'listing the packages'} on {self.context.title} "
-            f"failed: {tail}",
+            f"failed: {quoted(result.stderr, 'no output')}",
             exit_code=result.exit_code,
         )
 
