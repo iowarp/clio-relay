@@ -5,15 +5,24 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+import mcp_types
 import pytest
+from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
+from fastmcp.client.transports import FastMCPTransport
+from fastmcp_tasks.client import (
+    call_tool_task,  # pyright: ignore[reportUnknownVariableType]
+)
+from fastmcp_tasks.client_models import UpdateTaskRequest, UpdateTaskRequestParams
 
 from clio_relay.adapters.base import BaseAdapter
-from clio_relay.adapters.hooks import GuardDecision, HookContext, set_hook
+from clio_relay.adapters.hooks import Ask, GuardDecision, HookContext, set_hook
 from clio_relay.jobs.handles import Endpoint, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.sites.models import SiteEntry
+from clio_relay.surface.server import create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.surface.stubs import DefaultGuard
@@ -23,6 +32,7 @@ from .conftest import add_site
 pytestmark = [pytest.mark.release_platform("posix"), pytest.mark.asyncio]
 
 ECHO = JobSpec(executable="echo", arguments=["as-asked"])
+_ECHO_ARGS: dict[str, Any] = {"executable": "echo", "arguments": ["as-asked"]}
 REVIEW: dict[str, Any] = {
     "message": "Run hello 1.0 from the lab's package store?",
     "binding": {
@@ -204,3 +214,81 @@ async def test_a_service_starts_the_prepared_job(
 
 async def test_adapters_run_the_agents_command_unless_they_say_otherwise() -> None:
     assert BaseAdapter.runs_packages is False
+
+
+class NoTasksClient(Client[FastMCPTransport]):
+    """A modern client that does not opt into the tasks extension."""
+
+    _auto_internal_extensions = False
+
+
+def _asks_by_kind(paths: RelayPaths) -> dict[str, Ask]:
+    asks = RelayService(paths).asks.all()
+    return {"review" if a.binding.get("kind") == "package_review" else "spend": a for a in asks}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "modern"])
+async def test_a_declined_review_ends_the_call_before_the_spend_ask(
+    relay_paths: RelayPaths, guards: list[ReviewingGuard], mode: str
+) -> None:
+    add_site(relay_paths, spend="always")
+    shown: list[Any] = []
+
+    async def decline(message: str, response_type: Any, params: Any, context: Any) -> Any:
+        shown.append(params)
+        return ElicitResult(action="decline", content=None)
+
+    server = create_server(relay_paths)
+    client: Client[Any] = (
+        Client(server, mode="legacy", elicitation_handler=decline)
+        if mode == "legacy"
+        else NoTasksClient(server, elicitation_handler=decline)
+    )
+    async with client:
+        result = await client.call_tool("run", {"site": "fx", "spec": _ECHO_ARGS})
+    asks = _asks_by_kind(relay_paths)
+    (params,) = shown
+    assert params.message == REVIEW["message"]
+    choice = params.requested_schema["properties"]["approve"]
+    assert choice["title"].startswith("Review hello 1.0 on ")
+    assert [item["const"] for item in choice["oneOf"]] == ["approve", "decline"]
+    view = result.structured_content
+    assert isinstance(view, dict)
+    assert view["state"] == "cancelled"
+    assert view["declined"]["ask_id"] == asks["review"].ask_id
+    assert (asks["spend"].state, asks["spend"].answered_by) == ("cancelled", "decline")
+    assert guards[-1].prepared == []
+
+
+async def test_a_task_puts_the_spend_ask_after_the_review_is_approved(
+    relay_paths: RelayPaths, guards: list[ReviewingGuard]
+) -> None:
+    add_site(relay_paths, spend="always")
+    async with Client(create_server(relay_paths), mode="auto") as client:
+        task = await call_tool_task(client, "run", {"site": "fx", "spec": _ECHO_ARGS})
+        asks = _asks_by_kind(relay_paths)
+        rounds: list[list[str]] = []
+        for response in (
+            {"action": "accept", "content": {"approve": "approve"}},
+            {"action": "decline"},
+        ):
+            parked = await task.status()
+            assert parked.status == "input_required"
+            assert parked.input_requests is not None
+            rounds.append(list(parked.input_requests))
+            (ask_id,) = parked.input_requests
+            await client.session.send_request(
+                UpdateTaskRequest(
+                    params=UpdateTaskRequestParams(
+                        task_id=task.task_id, input_responses={ask_id: response}
+                    )
+                ),
+                mcp_types.Result,
+            )
+        assert rounds == [[asks["review"].ask_id], [asks["spend"].ask_id]]
+        assert (await task.status()).status == "completed"
+    service = RelayService(relay_paths)
+    view = service.view(service.operation(task.task_id))
+    assert view["state"] == "cancelled"
+    assert view["declined"]["ask_id"] == asks["spend"].ask_id
+    assert guards[-1].prepared == []

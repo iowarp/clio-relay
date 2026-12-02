@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from clio_relay import jarvis_report, jarvis_submit, site_facts
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
     from clio_relay.jobs.records import OperationRecord
@@ -31,9 +32,6 @@ if TYPE_CHECKING:
 
 EXIT_INSTALL_FAILED = 6
 """``ppl install`` or ``ppl submit`` exit: something JARVIS ran failed; see its records."""
-
-TAIL_LINES = 40
-"""How much of the output relay passes when JARVIS printed no record at all."""
 
 
 def _dicts(items: object) -> list[dict[str, Any]]:
@@ -85,16 +83,12 @@ def records(
     return list(found.values())
 
 
-def _tail(text: str) -> str:
-    return "\n".join(text.strip().splitlines()[-TAIL_LINES:])
-
-
 SETTINGS_KEY = "settings"
 """A failure record's install settings (jarvis-cd 1.9.14): what the person may set."""
 
 SETTINGS_HOW = (
-    "To give a setting, run or install the same job again with spec.install_settings "
-    "[{issue_id, value, basis}]"
+    "To give a setting, run the same job again with spec.install_settings, or call install "
+    "again with install_settings, as [{issue_id, value, basis}]"
 )
 
 
@@ -118,43 +112,54 @@ def _offer_line(setting: Mapping[str, Any]) -> str:
     return f"{question} ({answer})" if question and answer else question
 
 
+def outcome(
+    issues: list[dict[str, Any]],
+    *,
+    output: str = "",
+    named: Iterable[object] = (),
+    exit_code: object = EXIT_INSTALL_FAILED,
+) -> tuple[str, dict[str, Any]]:
+    """JARVIS's words for an install it reports failed, and its records, whole.
+
+    The message is each record's own line (:func:`clio_relay.jarvis_report.words`);
+    with no record it is what JARVIS printed (``output``), whole. The install
+    settings the records offer (:func:`offered`) follow in JARVIS's words, and
+    travel whole as ``settings``. The data is ``failures`` and ``issues``, with
+    ``settings`` and ``settings_how`` when there are settings.
+    """
+    found = records(issues, named)
+    said = [line for line in map(jarvis_report.words, found) if line]
+    message = "\n".join(said) or quoted(output, f"JARVIS exited {exit_code} with no output")
+    data: dict[str, Any] = {"failures": found, "issues": issues}
+    settings = offered(found)
+    if settings:
+        lines = [line for line in map(_offer_line, settings) if line]
+        message = "\n".join([message, *lines])
+        data.update({SETTINGS_KEY: settings, "settings_how": SETTINGS_HOW})
+    return message, data
+
+
 def failed(
     issues: list[dict[str, Any]],
     *,
-    site: str,
     output: str = "",
     named: Iterable[object] = (),
     exit_code: object = EXIT_INSTALL_FAILED,
     **extra: Any,
 ) -> Refusal:
-    """The refusal for an install JARVIS reports failed: its records and words, whole.
-
-    The message is each record's own line (:func:`clio_relay.jarvis_report.words`);
-    with no record it is the end of what JARVIS printed (``output``). The install
-    settings the records offer (:func:`offered`) follow in JARVIS's words, and
-    travel whole as ``settings``.
-    """
-    found = records(issues, named)
-    said = [line for line in map(jarvis_report.words, found) if line]
-    message = "\n".join(said) or _tail(output) or f"JARVIS exited {exit_code} with no output"
-    settings = offered(found)
-    if settings:
-        lines = [line for line in map(_offer_line, settings) if line]
-        message = "\n".join([message, *lines])
-        extra = {**extra, SETTINGS_KEY: settings, "settings_how": SETTINGS_HOW}
+    """The refusal for a submit whose ``ppl install`` JARVIS reports failed (:func:`outcome`)."""
+    message, data = outcome(issues, output=output, named=named, exit_code=exit_code)
     return Refusal(
-        RefusalReason.SUBMIT_FAILED,
+        RefusalReason.INSTALL_FAILED,
         message,
-        site=site,
-        failures=found,
-        issues=issues,
         exit_code=exit_code,
         retry=False,
+        **data,
         **extra,
     )
 
 
-def refusal(text: str, *, site: str) -> Refusal:
+def refusal(text: str) -> Refusal:
     """The refusal for a ``ppl install`` or ``ppl submit`` that exited 6."""
     report = jarvis_report.parse_install_report(text) or {}
     extra = {key: report[key] for key in ("issues_path", "record_path") if report.get(key)}
@@ -162,7 +167,6 @@ def refusal(text: str, *, site: str) -> Refusal:
         extra["report"] = report
     return failed(
         _dicts(report.get("issues")),
-        site=site,
         output=text,
         named=cast(list[object], report.get("failures") or []),
         **extra,
@@ -179,22 +183,25 @@ def raise_for(exit_code: object, text: str, *, site: str) -> None:
     if str(exit_code) == str(jarvis_submit.EXIT_DECISION):
         site_facts.raise_for(text, site=site)
     if str(exit_code) == str(EXIT_INSTALL_FAILED):
-        raise refusal(text, site=site)
+        raise refusal(text)
 
 
 def site_offers(operations: Iterable[OperationRecord], site_id: str) -> dict[str, dict[str, Any]]:
     """Return the install settings failures on the site offered, by ``issue_id``.
 
-    They are what relay already holds: each failed operation's refusal keeps its
-    records' settings (:func:`failed`). The newest offer of an issue wins.
+    They are what relay already holds: a submit's refusal keeps its records'
+    settings (:func:`failed`), and a failed install job's result keeps them
+    (:func:`outcome`). The newest offer of an issue wins.
     """
     found: dict[str, dict[str, Any]] = {}
     for record in sorted(operations, key=lambda item: item.updated_at):
-        data = (record.error or {}).get("data") if record.site == site_id else None
-        if isinstance(data, dict):
-            for setting in _dicts(cast(dict[str, Any], data).get(SETTINGS_KEY)):
-                if isinstance(setting.get("issue_id"), str):
-                    found[str(setting["issue_id"])] = setting
+        if record.site != site_id:
+            continue
+        for data in ((record.error or {}).get("data"), record.result):
+            if isinstance(data, dict):
+                for setting in _dicts(cast(dict[str, Any], data).get(SETTINGS_KEY)):
+                    if isinstance(setting.get("issue_id"), str):
+                        found[str(setting["issue_id"])] = setting
     return found
 
 
@@ -212,7 +219,6 @@ def check_settings(spec: JobSpec, offers: Mapping[str, Mapping[str, Any]], *, si
         RefusalReason.INVALID_SPEC,
         f"no install failure on {site} offered the setting(s) {', '.join(unknown)}; "
         "install_settings take only the issue_ids of a failure record's settings",
-        site=site,
         unknown=unknown,
         settings=list(offers.values()),
     )

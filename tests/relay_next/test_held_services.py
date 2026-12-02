@@ -67,15 +67,19 @@ async def test_no_running_service_means_no_ask(relay_paths: RelayPaths) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action", "content", "ends"),
+    ("action", "content", "ends", "outcome"),
     [
-        ("accept", {held_services.FIELD: held_services.END}, True),
-        ("accept", {held_services.FIELD: held_services.KEEP}, False),
-        ("decline", None, False),
+        ("accept", {held_services.FIELD: held_services.END}, True, "ended"),
+        ("accept", {held_services.FIELD: held_services.KEEP}, False, "kept"),
+        ("decline", None, False, "kept"),
     ],
 )
 async def test_the_person_chooses_whether_the_running_service_ends(
-    relay_paths: RelayPaths, action: str, content: dict[str, Any] | None, ends: bool
+    relay_paths: RelayPaths,
+    action: str,
+    content: dict[str, Any] | None,
+    ends: bool,
+    outcome: str,
 ) -> None:
     service, cancelled = _service(relay_paths)
     record = await service.start_run("fx", ECHO)
@@ -84,25 +88,35 @@ async def test_the_person_chooses_whether_the_running_service_ends(
     assert "op_pilot" in ask_text(ask) and "pvserver" in ask_text(ask)
     schema = ask.requested_schema
     assert schema is not None and schema["properties"][held_services.FIELD]
+    pending = service.view(service.operation(record.operation_id))["result"][held_services.KEY]
+    assert pending["outcome"] == "pending" and pending["left_running"] == ["op_pilot"]
     service.answer(ask.ask_id, action, content, by="test")
     record = await service.advance(record.operation_id)
     assert record.state not in (OperationState.AWAITING_INPUT, OperationState.FAILED)
     assert cancelled == (["op_pilot"] if ends else [])
     held = service.operation(record.operation_id).result or {}
     assert held[held_services.KEY]["ended"] == cancelled
+    assert held[held_services.KEY]["outcome"] == outcome
+    assert held[held_services.KEY]["services_asked_about"] == ["op_pilot"]
+    assert held[held_services.KEY]["left_running"] == ([] if ends else ["op_pilot"])
     await service.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("action", "content", "ends"),
+    ("action", "content", "ends", "outcome"),
     [
-        ("accept", {"approve": "approve", held_services.FIELD: held_services.END}, True),
-        ("accept", {"approve": "approve", held_services.FIELD: held_services.KEEP}, False),
+        ("accept", {"approve": "approve", held_services.FIELD: held_services.END}, True, "ended"),
+        ("accept", {"approve": "approve", held_services.FIELD: held_services.KEEP}, False, "kept"),
+        ("decline", None, False, "declined"),
     ],
 )
 async def test_the_choice_rides_in_the_jobs_own_approval(
-    relay_paths: RelayPaths, action: str, content: dict[str, Any], ends: bool
+    relay_paths: RelayPaths,
+    action: str,
+    content: dict[str, Any] | None,
+    ends: bool,
+    outcome: str,
 ) -> None:
     service, cancelled = _service(relay_paths, spend="always")
     record = await service.start_run("fx", ECHO)
@@ -118,6 +132,21 @@ async def test_the_choice_rides_in_the_jobs_own_approval(
     record = await service.advance(record.operation_id)
     assert record.state not in (OperationState.AWAITING_INPUT, OperationState.FAILED)
     assert cancelled == (["op_pilot"] if ends else [])
+    held = service.operation(record.operation_id).result or {}
+    assert held[held_services.KEY]["outcome"] == outcome
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_job_says_it_ended_nothing(relay_paths: RelayPaths) -> None:
+    service, cancelled = _service(relay_paths, spend="always")
+    record = await service.start_run("fx", ECHO)
+    service.cancel = RelayService.cancel.__get__(service)  # type: ignore[method-assign]
+    record = await service.cancel(record.operation_id)
+    assert record.state == OperationState.CANCELLED and cancelled == []
+    held = service.view(record)["result"][held_services.KEY]
+    assert held["outcome"] == "cancelled" and held["left_running"] == ["op_pilot"]
+    assert "ended nothing" in held["said"]
     await service.close()
 
 

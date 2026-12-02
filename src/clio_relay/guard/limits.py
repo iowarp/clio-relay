@@ -34,12 +34,15 @@ def facts(partition: PartitionInfo) -> dict[str, Any]:
         "partition": partition.name,
         "nodes": partition.nodes,
         "idle": partition.idle,
+        "nodes_scope": partition.nodes_scope,
         "physical_cores": partition.physical_cores,
         "cpus_per_node": partition.cpus_per_node,
         "memory_mb": partition.memory_mb,
+        "gpus_per_node": partition.gpus_per_node,
         "max_time": partition.max_time,
         "min_nodes": partition.min_nodes,
         "max_nodes": partition.max_nodes,
+        "nodes_unknown": partition.nodes_unknown,
         "limits_unknown": partition.limits_unknown,
     }
 
@@ -66,7 +69,9 @@ def check(spec: JobSpec, info: SiteInfo) -> tuple[RefusalReason, str, dict[str, 
     duration = spec.attributes.duration
     problems: list[str] = []
     if partition.nodes and nodes > partition.nodes:
-        problems.append(f"{nodes} nodes, but it has {partition.nodes}")
+        # A queue that maps to no node set counts every node the scheduler lists.
+        holder = "the scheduler has" if partition.nodes_scope == "scheduler" else "it has"
+        problems.append(f"{nodes} nodes, but {holder} {partition.nodes}")
     elif partition.max_nodes is not None and nodes > partition.max_nodes:
         problems.append(f"{nodes} nodes, but one job may have at most {partition.max_nodes}")
     if partition.min_nodes is not None and nodes < partition.min_nodes:

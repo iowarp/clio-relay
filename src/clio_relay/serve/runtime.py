@@ -787,7 +787,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 plan.operation_id, tool_prefix(plan.site, plan.service), url, secret=secret
             )
         except Exception as exc:
-            return f"mounting its tools: {redact(plan, str(exc))[:200]}"
+            return f"mounting its tools: {redact(plan, str(exc))}"
         return f"{len(mount.tools)} tools mounted under {mount.prefix}"
 
     async def _follow_binding(self, plan: ServePlan, adapter: Any) -> None:

@@ -29,6 +29,7 @@ from clio_relay.jobs.handles import JobHandle, JobState, JobStatus, OutputRef
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted
 
 BRIDGE = Path(__file__).with_name("bridge.py")
 MARKER = "CLIO_RELAY_SKY "
@@ -248,7 +249,6 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
             async for line in stream:
                 last = time.monotonic()
                 tail.append(line.decode("utf-8", "replace").rstrip())
-                del tail[:-40]
 
         stdout_task = asyncio.create_task(process.stdout.read())
         stderr_task = asyncio.create_task(follow(process.stderr))
@@ -261,7 +261,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
                     raise Refusal(
                         RefusalReason.UNREACHABLE,
                         f"SkyPilot printed nothing for {self.config.stall_s:.0f}s during {op}",
-                        tail="\n".join(tail[-10:]),
+                        tail=quoted("\n".join(tail)),
                     )
             await process.wait()
             await stderr_task
@@ -285,7 +285,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
             raise Refusal(
                 RefusalReason.ADAPTER_UNAVAILABLE,
                 f"SkyPilot's Python {self.python} gave no answer to {op} "
-                f"(exit {process.returncode}): " + " | ".join(tail[-5:]),
+                f"(exit {process.returncode}): " + quoted("\n".join(tail), "no output"),
             )
         if not answer.get("ok"):
             kind = str(answer.get("kind", ""))

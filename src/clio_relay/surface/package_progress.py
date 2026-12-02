@@ -1,9 +1,9 @@
 """A package job's live step and outputs, from its JARVIS execution records (RL40, RL43).
 
-Relay gives each package job a private JARVIS root at
-``<job dir>/.relay-jarvis`` (see :mod:`clio_relay.jarvis_submit`), and JARVIS
-keeps each execution's records under
-``shared/<pipeline>/executions/<execution id>/``: ``progress/*.jsonl``, one
+Each package job runs in its site's JARVIS root (see :mod:`clio_relay.jarvis_submit`),
+and JARVIS keeps each execution's records under
+``<pipeline dir>/executions/<execution id>/``, where the site script names the
+``<pipeline dir>`` in the job directory's ``relay.shared``: ``progress/*.jsonl``, one
 ``jarvis.progress.v1`` line per step, and ``artifacts/*.jsonl``, one
 ``jarvis.artifact.v1`` line per change to an output. A package that follows the
 clio step contract puts the step, the output it wrote and that output's view
@@ -39,9 +39,6 @@ from clio_relay.jobs.spec import JobSpec
 
 logger = logging.getLogger(__name__)
 
-JARVIS_SHARED = ".relay-jarvis/shared"
-"""Where the package runner's JARVIS keeps pipelines, under the job directory."""
-
 TAIL_BYTES = 64 * 1024
 """How much of each record file relay reads: the latest lines are enough."""
 
@@ -76,12 +73,8 @@ def _name(path: str) -> str:
     return posixpath.basename(path.rstrip("/"))
 
 
-async def _shared(files: FileAccess, directory: str) -> str:
-    """Return where the job's JARVIS shared directory is: what the site script wrote, if any.
-
-    The site script names the outputs directory there, so outputs are named
-    where they live and never through the job root's link to them.
-    """
+async def _shared(files: FileAccess, directory: str) -> str | None:
+    """Return the job's pipeline directory in JARVIS's shared one: what the site script wrote."""
     try:
         said = (
             (await files.read(posixpath.join(directory, jarvis_submit.SHARED_FILE), limit=4096))
@@ -90,27 +83,26 @@ async def _shared(files: FileAccess, directory: str) -> str:
         )
     except Exception:
         said = ""
-    return said.rstrip("/") if said.startswith("/") else posixpath.join(directory, JARVIS_SHARED)
+    return said.rstrip("/") if said.startswith("/") else None
 
 
 async def _execution(files: FileAccess, directory: str) -> str | None:
     """Return the newest execution directory under the job's JARVIS root, if any."""
     shared = await _shared(files, directory)
+    if shared is None:
+        return None
     newest: tuple[float, str] | None = None
-    for pipeline in await files.list(shared):
-        if pipeline.kind != "dir":
+    executions = posixpath.join(shared, "executions")
+    try:
+        runs = await files.list(executions)
+    except Exception:
+        return None
+    for run in runs:
+        if run.kind != "dir":
             continue
-        executions = posixpath.join(shared, _name(pipeline.path), "executions")
-        try:
-            runs = await files.list(executions)
-        except Exception:
-            continue
-        for run in runs:
-            if run.kind != "dir":
-                continue
-            key = (run.modified.timestamp() if run.modified else 0.0, run.path)
-            if newest is None or key > newest:
-                newest = (key[0], posixpath.join(executions, _name(run.path)))
+        key = (run.modified.timestamp() if run.modified else 0.0, run.path)
+        if newest is None or key > newest:
+            newest = (key[0], posixpath.join(executions, _name(run.path)))
     return newest[1] if newest else None
 
 
@@ -166,29 +158,40 @@ def _step_of(line: dict[str, Any]) -> int | None:
 
 
 def _at(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, UTC).isoformat()
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")
 
 
-def step_pace(lines: list[dict[str, Any]], total: int | None) -> dict[str, Any] | None:
+def step_pace(lines: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return the run's own measured pace from the times its steps were reported.
 
-    Each step counts at the first time a record named it. The pace runs from the
-    earliest step the records still hold to the latest, so it leaves out the
-    startup before the first step; ``latest_seconds_per_step`` is the last
-    interval alone. With ``total`` known, ``projected_end_at`` is when the last
-    step would be reported at the measured pace.
+    Steps are counted within one series, a package's lines in one ``unit``, so a
+    package's other records (an output it publishes as step 1 of 1, say) never mix
+    with its timesteps; the pace is the newest series' that holds two steps or more,
+    and its ``unit`` and ``total`` name it. Each step counts at the first time a
+    record named it. The pace runs from the earliest step the records still hold to
+    the latest, so it leaves out the startup before the first step;
+    ``latest_seconds_per_step`` is the last interval alone. With the series' total
+    known, ``projected_end_at`` is when its last step would be reported at that pace.
     """
-    first: dict[int, float] = {}
+    series: dict[tuple[object, object], dict[int, float]] = {}
+    totals: dict[tuple[object, object], tuple[float, int | None]] = {}
     for line in lines:
         if line.get("schema_version") != PROGRESS_SCHEMA:
             continue
         step, epoch = _step_of(line), line.get("observed_at_epoch")
         if step is None or isinstance(epoch, bool) or not isinstance(epoch, int | float):
             continue
+        key = (line.get("package_name"), line.get("unit"))
+        first = series.setdefault(key, {})
         first[step] = min(first.get(step, float(epoch)), float(epoch))
-    ordered = sorted(first.items())
-    if len(ordered) < 2:
+        if key not in totals or float(epoch) >= totals[key][0]:
+            totals[key] = (float(epoch), _int(line.get("total")))
+    measured = [(max(first.values()), key) for key, first in series.items() if len(first) >= 2]
+    if not measured:
         return None
+    key = max(measured, key=lambda item: item[0])[1]
+    total = totals[key][1]
+    ordered = sorted(series[key].items())
     (from_step, from_at), (before_step, before_at), (to_step, to_at) = (
         ordered[0],
         ordered[-2],
@@ -198,13 +201,16 @@ def step_pace(lines: list[dict[str, Any]], total: int | None) -> dict[str, Any] 
         return None
     per_step = (to_at - from_at) / (to_step - from_step)
     pace: dict[str, Any] = {
+        "unit": key[1],
         "from_step": from_step,
         "from_at": _at(from_at),
         "to_step": to_step,
         "to_at": _at(to_at),
-        "seconds_per_step": round(per_step, 3),
-        "latest_seconds_per_step": round((to_at - before_at) / (to_step - before_step), 3),
+        "seconds_per_step": per_step,
+        "latest_seconds_per_step": (to_at - before_at) / (to_step - before_step),
     }
+    if total is not None:
+        pace["total"] = total
     if total is not None and total > to_step:
         pace["remaining_steps"] = total - to_step
         pace["projected_end_at"] = _at(to_at + (total - to_step) * per_step)
@@ -257,7 +263,7 @@ def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | No
     if clio.get("visible_steps") is not None:
         data["visible_steps"] = clio["visible_steps"]
     total = _int(latest.get("total"))
-    pace = step_pace(steps, total)
+    pace = step_pace(steps)
     if pace is not None:
         data[PACE] = pace
     message = latest.get("message")

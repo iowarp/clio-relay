@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TapisConfig(BaseModel):
     """One Tapis system, reached through one tenant."""
 
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_launcher(cls, data: object) -> object:
+        if isinstance(data, dict) and "launcher" in cast(dict[str, object], data):
+            raise ValueError(
+                "launcher is no longer a Tapis setting: every job runs a reviewed JARVIS "
+                "package from the site's JARVIS root. Remove launcher from the site's config"
+            )
+        return cast(object, data)
 
     base_url: str = Field(
         default="https://tacc.tapis.io", description="The Tapis tenant's base address"
@@ -36,10 +46,6 @@ class TapisConfig(BaseModel):
             "Relay's directory on the system, as a Tapis path. Defaults to the system's "
             "job working directory"
         ),
-    )
-    launcher: Literal["open", "guarded"] = Field(
-        default="open",
-        description="open runs the job spec's executable; guarded runs reviewed packages only",
     )
     client_id: str | None = Field(
         default=None, description="Relay's OAuth client in the tenant, when not the shipped one"

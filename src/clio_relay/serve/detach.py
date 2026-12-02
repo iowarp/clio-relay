@@ -203,7 +203,7 @@ def _wmi(launcher: list[str], cwd: Path) -> None:
     except subprocess.TimeoutExpired as exc:
         raise OSError("the WMI service did not start the forward's launcher in time") from exc
     if done.returncode != 0 or done.stdout.strip() != "0":
-        detail = (done.stderr.strip() or done.stdout.strip())[-300:]
+        detail = done.stderr.strip() or done.stdout.strip()
         raise OSError(f"the WMI service did not start the forward's launcher: {detail}")
 
 

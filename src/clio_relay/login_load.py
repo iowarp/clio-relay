@@ -122,7 +122,7 @@ BATCH_HINT_SH = (
     f"  for f in {' '.join(BATCH_FILES)} ${{SLURM_CONF:-}}; do\n"
     '    [ -e "$f" ] && h="$h $f"\n'
     "  done\n"
-    '  [ -z "$h" ] || echo "@@batch_hint$h"\n'
+    '  [ -z "$h" ] || printf "%s\\n" "@@batch_hint$h"\n'
     "fi\n"
 )
 """Shell text for after ``S`` holds the detected scheduler: prints ``@@batch_hint ...``
@@ -161,7 +161,6 @@ def direct_refused(hints: Sequence[str], *, site: str) -> Refusal:
         "to, so it will not run the job on this host, which may be a login node. Set the "
         "site's scheduler (such as scheduler: slurm), or scheduler: none to run jobs on "
         "this host on purpose",
-        site=site,
         batch_hints=list(hints),
         next_step="set_scheduler",
     )

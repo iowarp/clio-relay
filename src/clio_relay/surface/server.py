@@ -80,6 +80,7 @@ from clio_relay.surface.files_verb import MAX_INLINE_BYTES, FilesArgs, files_too
 from clio_relay.surface.http_limits import allow_chunk_bodies
 from clio_relay.surface.install_share import advance_holders
 from clio_relay.surface.install_tool import install_tool
+from clio_relay.surface.package_tool import packages as packages_op
 from clio_relay.surface.progress import latest_note
 from clio_relay.surface.read_tools import install as install_read_tools
 from clio_relay.surface.results import CHANGE as _CHANGE
@@ -89,8 +90,6 @@ from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.surface.site_tools import install as install_site_tools
 from clio_relay.surface.skills import SkillResources
-from clio_relay.surface.staging import PackagesArgs
-from clio_relay.surface.staging import packages as packages_op
 from clio_relay.wording import with_article
 
 logger = logging.getLogger(__name__)
@@ -100,6 +99,7 @@ TASK_TTL_MS = 7 * 24 * 3600 * 1000
 TASK_POLL_INTERVAL_MS = 2000
 TASK_TOOLS = frozenset({"run", "serve", "install"})
 _NOT_A_START = ("cancel", "resume", "service", "stop")
+_INLINE_ROUNDS = 16
 
 _TASK_VERSIONS = frozenset(MODERN_PROTOCOL_VERSIONS)
 _text = text
@@ -220,7 +220,7 @@ class RelayTasksExtension(ServerExtension):
                 **fields,
                 input_requests={
                     ask.ask_id: elicit_document(ask, reads_meta=reads_meta)
-                    for ask in self.service.outstanding(record)
+                    for ask in self.service.this_round(record)
                 },
             )
         if record.state.final or fields["status"] == "completed":
@@ -319,14 +319,18 @@ class RelayServer:
     async def _ask_inline(self, ctx: Context, record: OperationRecord) -> OperationRecord:
         modes = elicitation_modes(ctx)
         asked: set[str] = set()
-        for _ in range(3):  # an answer can raise a new question, e.g. JARVIS's plan changed
+        # One question a round, so a decline ends the call before the next is put. An
+        # answer can also raise a new question, e.g. JARVIS's plan changed.
+        for _ in range(_INLINE_ROUNDS):
             answered: list[Ask] = []
-            for ask in self.service.outstanding(record):
+            for ask in self.service.this_round(record):
                 if ask_mode(ask) not in modes or ask.ask_id in asked:
                     break
                 asked.add(ask.ask_id)
                 said = await elicit_inline(ctx, ask)
                 answered.append(answer_response(self.service, ask.ask_id, said, by="elicitation"))
+                if answered[-1].state != "accepted":
+                    break
             if not answered:
                 return record
             record = await advance_holders(self.service, record.operation_id, answered)
@@ -367,7 +371,7 @@ class RelayServer:
         self, ctx: Context, record: OperationRecord, wait_s: float
     ) -> ToolResult | InputRequiredToolResult:
         if record.state == OperationState.AWAITING_INPUT:
-            outstanding = self.service.outstanding(record)
+            outstanding = self.service.this_round(record)
             if outstanding and modern(ctx):
                 modes = elicitation_modes(ctx)
                 if all(ask_mode(ask) in modes for ask in outstanding):
@@ -399,7 +403,7 @@ class RelayServer:
         flagged = job_card.flagged(ctx)
         try:
             if cancel is not None:
-                return await self._cancel_call(ctx, cancel, "cancel", flagged=flagged)
+                return await self.cancel_call(ctx, cancel, "cancel", flagged=flagged)
             if ctx.request_state and ctx.input_responses is not None:
                 return await self._resume_round(ctx, site, spec, wait_s)
             if resume is not None:
@@ -407,9 +411,10 @@ class RelayServer:
                 record = await self.service.advance(resume)
                 return await self._observed(ctx, record, wait_s, flagged=flagged)
             if site is None or spec is None:
+                needs = "site and package (or packages)" if kind == "install" else "site and spec"
                 raise Refusal(
                     RefusalReason.INVALID_ARGUMENTS,
-                    f"{kind} needs site and spec, or cancel, or resume",
+                    f"{kind} needs {needs}, or cancel, or resume",
                 )
             task = tasks_opted_in(ctx)
             if kind == "install":
@@ -439,7 +444,7 @@ class RelayServer:
         try:
             if stop is not None:
                 operation_id = self._service_op(stop).operation_id
-                return await self._cancel_call(ctx, operation_id, "stop", flagged=flagged)
+                return await self.cancel_call(ctx, operation_id, "stop", flagged=flagged)
             if ctx.request_state and ctx.input_responses is not None:
                 return await self._resume_round(ctx, site, spec, wait_s)
             if service is not None and until is not None:
@@ -473,12 +478,15 @@ class RelayServer:
             result.meta = job_card.not_needed(result.meta)
         return result
 
-    async def _cancel_call(
+    async def cancel_call(
         self, ctx: Context, operation_id: str, verb: str, *, flagged: bool
     ) -> ToolResult | InputRequiredToolResult:
-        """Cancel or stop; a flagged call asks the person once first, with the job's card."""
+        """Cancel or stop; a flagged call asks the person once first, with the job's card.
+
+        A pilot's cancel asks nothing: the person's yes to the pilot covered its end.
+        """
         record = self.service.operation(operation_id)
-        if not flagged or record.state.final:
+        if not flagged or record.state.final or confirm.covered_by_run(record):
             result = record_result(self.service, await self.service.cancel(operation_id))
             if flagged:
                 result.meta = job_card.not_needed(result.meta)
@@ -667,40 +675,32 @@ class RelayServer:
 
         @server.tool(
             name="packages",
-            title="Stage and remove the packages relay can run",
+            title="Add a package repository to a site's JARVIS root",
             annotations=_CHANGE,
         )
         async def packages(  # pyright: ignore[reportUnusedFunction]
-            op: Literal["stage", "remove"],
-            package: Annotated[str, Field(description="<repository>.<package>")],
-            dir: Annotated[  # noqa: A002 - the source is a directory
-                str | None,
-                Field(description="Stage from this absolute directory on the relay host"),
-            ] = None,
-            version: Annotated[
-                str | None,
-                Field(
-                    description="stage: when the package has no contract version or tag. "
-                    "remove: only this version"
-                ),
-            ] = None,
-            sha256: Annotated[str | None, Field(description="remove: only this archive")] = None,
+            op: Literal["add"],
+            site: Annotated[str, Field(description="The site id")],
+            path: Annotated[
+                str,
+                Field(description="The repository directory on the site, from files"),
+            ],
+            force: Annotated[
+                bool, Field(description="Replace a repository of the same name")
+            ] = False,
         ) -> ToolResult:
-            """run needs a staged package: stage one before its first run. stage builds the
-            package's archive on the relay host and adds it to relay's catalog: naming only
-            package, from relay's package sources (directories its host installed, listed
-            in sources); with dir, from that directory on the relay host, such as a package
-            the person wrote. Staging fetches nothing and runs no git. remove takes a
-            package out (version or sha256 narrow it). When the package sources change, a
-            stage or run by name uses their new archive and lists the old one with
-            superseded_by; pin its sha256 to run it. Staging runs nothing: a guarded site
-            reviews the archive by its SHA-256 before its first run there, and the archive
-            reaches the site through relay's own transfer. To list what is staged and what
-            the package sources hold (available), use packages_read, which only reads."""
-            args = PackagesArgs(op=op, package=package, dir=dir, version=version, sha256=sha256)
-
+            """Register a JARVIS repository the person wrote with the site's JARVIS root,
+            then list the site's packages. Copy the repository's directory, laid out
+            <name>/<name>/<package>/pkg.py, into the site's user space with files first,
+            and give that site path. add runs jarvis repo add there and installs
+            nothing (force replaces a repository of that name). The Python
+            requirements its pyproject.toml declares are part of each package's
+            review digest and card; relay installs them into the site's JARVIS
+            (wheels only) once a run is approved, before JARVIS checks it. A guarded
+            site reviews each package by its digest before its first run there. To list
+            what a site's root holds, use packages_read, which only reads."""
             try:
-                result = await packages_op(relay.service, args)
+                result = await packages_op(relay.service, site, add=path, force=force)
             except Refusal as refusal:
                 return refusal_result(refusal)
             return ToolResult(

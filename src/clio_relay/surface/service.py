@@ -54,8 +54,6 @@ from clio_relay.login_load import light_argv
 from clio_relay.packages import (
     PackageCatalog,
     person_name,
-    pipeline_conflict,
-    stage_current,
     with_contract_couplings,
     with_contract_resources,
 )
@@ -213,7 +211,7 @@ class RelayService:
         self.ask_provider = cast(AskProvider, hook_factory("asks", StubAskProvider)(context))
         self.guard = cast(GuardHook, hook_factory("guard", DefaultGuard)(context))
         self.serve_hook = cast(ServeHook, hook_factory("serve", StubServe)(context))
-        self._adapters: dict[tuple[str, str, str], BaseAdapter[Any]] = {}
+        self._adapters: dict[tuple[str, str, str, str], BaseAdapter[Any]] = {}
         self.offered_plans: dict[tuple[str, str], dict[str, Any]] = {}
         """Commands relay offered in ``describe``, by site and argv digest (:mod:`exec_plan`)."""
 
@@ -230,13 +228,11 @@ class RelayService:
         return self.sites.get(site_id)
 
     def _build(self, site: SiteEntry, name: str, config: dict[str, Any]) -> BaseAdapter[Any]:
-        key = (site.id, name, canonical_digest(config))
+        key = (site.id, site.title, name, canonical_digest(config))
         adapter = self._adapters.get(key)
         if adapter is None:
             context = AdapterContext(
-                site_id=site.id,
-                state_dir=self.paths.adapter_dir(site.id, name),
-                content=self.content,
+                site.id, self.paths.adapter_dir(site.id, name), self.content, site.title
             )
             adapter = registry.build(name, config, context)
             self._adapters[key] = adapter
@@ -305,19 +301,12 @@ class RelayService:
 
         The packages' contracts (walltime, queue and process layout, read from
         their parameters) come before the site's defaults, so the price, the
-        spend ask and the submitted job agree. What the job sets itself wins. A
-        pipeline whose steps cannot share one JARVIS tree is refused.
+        spend ask and the submitted job agree. What the job sets itself wins.
         """
         if spec.steps():
-            for step in spec.steps():
-                if step.sha256 is None:
-                    stage_current(self.paths.state_dir, self.paths.package_sources, step.name)
-            steps = [self.packages.resolve(step) for step in spec.steps()]
+            steps = [self.packages.resolve(site.id, step) for step in spec.steps()]
             spec = spec.with_steps(steps)
-            entries = [self.packages.entry(step, self.content) for step in steps]
-            conflict = pipeline_conflict(entries)
-            if conflict is not None:
-                raise conflict
+            entries = [self.packages.entry(site.id, step) for step in steps]
             spec = with_contract_resources(spec, entries)
             spec = with_contract_couplings(spec, entries)
         if spec.install_settings:
@@ -341,24 +330,30 @@ class RelayService:
         """Check, price and record a run, ask what must be asked, and submit if nothing must."""
         site = self.site(site_id)
         spec = await self.prepared_run(site, spec)
-        what = spec.executable or _steps_label(spec, self.step_titles(spec)) or "a job"
+        what = spec.executable or _steps_label(spec, self.packages.titles(site.id)) or "a job"
         digest, dumped = spec.digest(), spec.model_dump(mode="json")
         return await self.open_operation(
             site, "run", spec, dumped, digest, f"Run {what}", task=task, confirm=confirm
         )
 
+    async def list_packages(self, site: SiteEntry, job: JobSpec, verb: Verb) -> None:
+        """List the site's packages when the catalog lacks a step, refusing when not set up.
+
+        A cached entry is enough: the site script checks each step's digest again.
+        So is a pinned step on an open site; a guarded one reviews from the listing.
+        """
+        missing = [step for step in job.steps() if self.packages.entry(site.id, step) is None]
+        pinned = all(step.version and step.sha256 for step in missing)
+        if not missing or (pinned and site.policy != "guarded"):
+            return
+        adapter = self.adapter_for(site, verb)
+        if adapter.runs_packages:
+            await self.packages.at_pin(site, adapter)
+
     async def prepared_run(self, site: SiteEntry, spec: JobSpec) -> JobSpec:
         """Return the run's job as relay records and digests it."""
+        await self.list_packages(site, spec, "run")
         return self.apply_defaults(site, spec)
-
-    def step_titles(self, spec: JobSpec) -> dict[str, str]:
-        """Each staged step's contract title, by package name, for the person's question."""
-        titles: dict[str, str] = {}
-        for step in spec.steps():
-            entry = self.packages.entry(step, self.content)
-            if entry is not None and entry.title:
-                titles[step.name] = entry.title
-        return titles
 
     def prepare_service(self, site: SiteEntry, spec: ServiceSpec) -> ServiceSpec:
         """Fill the service job's site defaults.
@@ -371,6 +366,7 @@ class RelayService:
 
     async def prepared_serve(self, site: SiteEntry, spec: ServiceSpec) -> ServiceSpec:
         """Return the service as relay records and digests it."""
+        await self.list_packages(site, spec.job, "serve")
         return self.prepare_service(site, spec)
 
     async def start_serve(
@@ -389,7 +385,9 @@ class RelayService:
         spec = await self.prepared_serve(site, spec)
         ports = ", ".join(port.name for port in spec.ports)
         what = (
-            spec.job.executable or _steps_label(spec.job, self.step_titles(spec.job)) or "a service"
+            spec.job.executable
+            or _steps_label(spec.job, self.packages.titles(site.id))
+            or "a service"
         )
         return await self.open_operation(
             site,
@@ -489,6 +487,15 @@ class RelayService:
             return []
         return [ask for ask in self.operation_asks(record) if ask.state == "pending"]
 
+    def this_round(self, record: OperationRecord) -> list[Ask]:
+        """Return the asks to put to the person now: every sign-in, else the first question.
+
+        Each answer reaches :meth:`advance` before the next question is put, so a
+        decline ends the call there and the person is not asked the rest.
+        """
+        pending = self.outstanding(record)
+        return [ask for ask in pending if ask.kind == "url"] or pending[:1]
+
     def answer(
         self,
         ask_id: str,
@@ -523,12 +530,15 @@ class RelayService:
 
         The spec is prepared as start_run or start_serve prepared it, site cores
         included, so the same request digests the same; the form without site
-        cores also matches, for a site described differently since.
+        cores also matches, for a site described differently since. A spec that
+        digests as recorded is the same request without being prepared again:
+        an install that only sets up the site's JARVIS root records the spec as
+        given, since its packages cannot be listed until the root is at the pin.
         """
         if site is None and spec is None:
             return
         changed = site is not None and site != record.site
-        if spec is not None and not changed:
+        if spec is not None and not changed and spec.digest() != record.spec_digest:
             entry = self.site(record.site)
             if isinstance(spec, ServiceSpec):
                 forms = [self.prepare_service(entry, spec), await self.prepared_serve(entry, spec)]
@@ -586,7 +596,8 @@ class RelayService:
             if ask.ask_id in relayed or (ask.ask_id in kept and ask.state != "pending"):
                 continue
             if ask.state in ("declined", "cancelled"):
-                return self.finish(
+                # The questions after a decline were never put; none stays open.
+                ended = self.finish(
                     operation_id,
                     OperationState.CANCELLED,
                     declined(
@@ -596,6 +607,7 @@ class RelayService:
                         operation_id=operation_id,
                     ),
                 )
+                return self.withdraw(ended, by="decline")
             if ask.state == "pending":
                 if ask.kind == "url" and await self._signed_in_elsewhere(ask, record):
                     continue
@@ -611,7 +623,7 @@ class RelayService:
             return self.finish(operation_id, OperationState.CANCELLED, reuse)
         if installing.pending(record):
             return await self._install(operation_id)
-        return await self.submit(operation_id)
+        return await confirm_card.proceed(self, operation_id)
 
     async def _install(self, operation_id: str) -> OperationRecord:
         """Start the install the answered asks approved, once, behind ``submitting``."""
@@ -648,6 +660,7 @@ class RelayService:
                 if refusal is not None:
                     record.error = refusal.to_dict()
                 record.move(state, None if refusal is None else refusal.message)
+                held_services.settle_unsubmitted(self, record)
                 self.operations.put(operation_id, record)
                 drop_transient(self.content, self.operations, record)
         return record
@@ -950,11 +963,16 @@ class RelayService:
         Once it ends, any ask still pending on it is withdrawn, so no page or
         ``asks list`` keeps offering a question about a cancelled operation.
         """
-        record = await self._cancel(operation_id)
+        return self.withdraw(await self._cancel(operation_id), by="cancel")
+
+    def withdraw(self, record: OperationRecord, *, by: str) -> OperationRecord:
+        """Withdraw the asks still pending on ``record`` once it has ended."""
         if record.state.final:
-            for ask in installing.withdrawable(self, self.operation_asks(record), operation_id):
+            for ask in installing.withdrawable(
+                self, self.operation_asks(record), record.operation_id
+            ):
                 if ask.state == "pending":
-                    self.answer(ask.ask_id, "cancel", by="cancel")
+                    self.answer(ask.ask_id, "cancel", by=by)
         return record
 
     async def _cancel(self, operation_id: str) -> OperationRecord:
@@ -984,7 +1002,7 @@ class RelayService:
         if record.kind == "serve":
             status = await self.serve_hook.stop(site, adapter, record)
         elif record.handle is not None:
-            status = await adapter.cancel(record.handle)
+            status = await adapter.end(record.handle)
         else:
             return record
         return await self._apply(operation_id, adapter, status)
@@ -1086,7 +1104,7 @@ class RelayService:
             "asks": asks,
             "steps": _steps_view(record),
             "couplings": _couplings_view(record),
-            "result": record.result,
+            "result": held_services.shown(self, record),
             "error": None if declined_as else record.error,
             "declined": declined_as,
             "spec_digest": record.spec_digest,

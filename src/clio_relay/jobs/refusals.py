@@ -36,6 +36,7 @@ class RefusalReason(StrEnum):
     PATH_EXISTS = "path_exists"
     NOT_CANCELLABLE = "not_cancellable"
     SUBMIT_FAILED = "submit_failed"
+    INSTALL_FAILED = "install_failed"
     UNREACHABLE = "unreachable"
     PUNCH_FAILED = "punch_failed"
     HOST_KEY_UNVERIFIED = "host_key_unverified"

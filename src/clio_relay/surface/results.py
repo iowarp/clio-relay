@@ -10,6 +10,7 @@ from fastmcp.tools import ToolResult
 
 from clio_relay.jarvis_plan import TERMINAL
 from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.surface import held_services
 from clio_relay.surface.endpoints import address
 from clio_relay.surface.progress import observation_line
 
@@ -48,17 +49,29 @@ def _comments(view: dict[str, Any]) -> str:
     )
 
 
+def _held(view: dict[str, Any]) -> str:
+    """Say what relay did with the site's other running services this job asked about."""
+    result: dict[str, Any] = view.get("result") or {}
+    choice: dict[str, Any] = result.get(held_services.KEY) or {}
+    return f"\n{choice['said']}" if choice.get("said") else ""
+
+
 def _summary(view: dict[str, Any]) -> str:
     declined: dict[str, Any] | None = view.get("declined")
     if declined:
         return (
-            f"Operation {view['operation_id']} on {view['site']} was declined: "
-            f"{declined['question']}\n{declined['not_done']}"
-        ) + _comments(view)
+            (
+                f"Operation {view['operation_id']} on {view['site']} was declined: "
+                f"{declined['question']}\n{declined['not_done']}"
+            )
+            + _held(view)
+            + _comments(view)
+        )
     line = f"Operation {view['operation_id']} on {view['site']} is {view['state']}"
     if view.get("exit_code") is not None:
         line += f" with exit code {view['exit_code']}"
     line += "."
+    line += _held(view)
     result: dict[str, Any] = view.get("result") or {}
     if not OperationState(view["state"]).final:
         seen = observation_line(view)

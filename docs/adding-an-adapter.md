@@ -135,7 +135,8 @@ fits:
 | `invalid_spec`, `invalid_arguments` | The job or the call asks for something the facility cannot do |
 | `path_not_found`, `path_exists` | Files; see [files](files.md) |
 | `input_missing` | A job input names a digest relay does not hold |
-| `submit_failed` | The facility rejected a job |
+| `submit_failed` | The facility rejected a job, or submitting it failed |
+| `install_failed` | Setting up, checking or building the job's software failed, in an install job or on the host that checked it (often the login host, with no job submitted) |
 
 Put what helps in the refusal's data: `Refusal(reason, message, url=...)`.
 Anything else that goes wrong is a bug, and relay reports it as one.
@@ -266,9 +267,12 @@ relay refuses a package for any other adapter before it asks anything
 job inside an allocation. A batch adapter hands the job to JARVIS rather than
 its own scheduler call: `clio_relay.jarvis_submit` renders the pipeline with its
 `scheduler:` key, the site script that runs `jarvis ppl submit`, and the parsers
-that turn JARVIS's execution record into a `JobStatus` and outputs. With no
-scheduler, `jarvis_submit.direct_job` runs JARVIS's direct run on the machine
-itself. The local, worker, ssh and tapis adapters all use it.
+that turn JARVIS's execution record into a `JobStatus` and outputs. A site
+with no scheduler names `local`, PSI/J's local executor, so there is one submit
+path. `clio_relay.jarvis_remote` holds the job scripts an adapter runs on the
+site (submit, status, `jarvis execution` controls), given a callable that runs
+shell text there, so an adapter differs only in how it runs it. The local,
+worker, ssh and tapis adapters all use it.
 
 ### Optional hooks
 
@@ -282,8 +286,8 @@ Relay calls these when the adapter defines them:
 | `system_id()` | The facility's own id for the site, shown in the Compute tab |
 | `stop(handle)` | Stop a package service so its package's own stop runs (`jarvis execution stop`) |
 | `install(spec, answers, *, operation_id)` | Submit `jarvis ppl install +submit` with the person's answers and return its handle. Pass the build its own walltime: `jarvis_submit.install_pipeline` of the run's pipeline as `install_command(pipeline=...)` |
-| `install_jarvis()` | Install the pinned jarvis-cd into the CLIO site home (`jarvis_submit.bootstrap_command`, with the site's `jarvis_python` setting) |
-| `plan_job(spec, *, operation_id)` | Return JARVIS's plan of the package job `run` would submit, submitting nothing: run the site script in its `plan` mode (`jarvis ppl submit +plan +json`) and parse it with `jarvis_plan.parse`. Relay draws the job card from it and passes the yes back as `jarvis_plan.bound(spec, plan)`, so `run` submits with `--plan_sha256`. `None` (the default) means no plan, and the card shows the job as relay records it |
+| `jarvis_home()` | The CLIO site home, as the site's shell names it. With it and `exec`, the base class sets up the site's JARVIS root (`install_jarvis`, `jarvis_submit.setup_command`) and lists and adds its packages (`site_packages`, `jarvis_submit.packages_command`), so an adapter writes neither |
+| `plan_job(spec, *, operation_id)` | Return JARVIS's plan of the package job `run` would submit, submitting nothing: run the site script in its `plan` mode (`jarvis ppl submit +plan +json`) and parse it with `jarvis_plan.parse`. Relay draws the job card from it and passes the yes back as `jarvis_plan.bound(spec, plan)`, so `run` submits with `--plan_sha256`. `None` (the default) means no plan, and the card shows the job as relay records it. When the plan exits 5 (JARVIS's check, or the package's own `check_config`, refused the spec), raise `jarvis_submit.refused_plan(exit_code, stdout + stderr, site=...)`: the agent gets the package's words, and nobody is asked |
 | `install_check(spec, *, operation_id)` | Run the site script in its `check` mode (`jarvis ppl install +check`) and return JARVIS's install report (`jarvis_exits.checked`). With `install`, it gives the site the `install` tool: the software ahead of any run |
 
 A batch adapter that runs packages turns the site script's typed exits into
@@ -295,19 +299,23 @@ how long the build may take only when relay, not JARVIS, sets it), with
 (JARVIS will not build outside an allocation; never retry it), and with
 `jarvis_submit.missing_jarvis` when the site script exits 69: JARVIS is
 missing or at another pin. Before those, it calls
-`install_failures.raise_for(exit_code, output, site=...)`, which raises
+`install_failures.raise_for(exit_code, output, site=self.context.title)`, which raises
 JARVIS's failure records (exit 6, passed whole and never asked) and a
 blocking `site_fact_uncertain`
-question (exit 3), both with JARVIS's issues untouched. Relay turns the rest into the install question and
+question (exit 3), both with JARVIS's issues untouched. A refusal names the
+site by `self.context.title`, the name the person gave it, as describe does;
+it carries no `site` field. Relay turns the rest into the install question and
 calls `install` or `install_jarvis` itself. A missing Spack is JARVIS's own
 `spack_missing` question (exit 3), asked like any other choice. The `install`
 tool's check takes the same path: exit 0 means the software is all there, and
 relay completes the operation without launching anything.
 
 An adapter whose site runs JARVIS fills `SiteInfo.partitions` (a
-`PartitionInfo` per partition: nodes, CPUs per node, memory, max time and idle
-or allocated counts) and `SiteInfo.mpi` from `jarvis sched info +json`, with
-`clio_relay.adapters.sched_info`. Relay reads no scheduler or MPI facts
+`PartitionInfo` per partition: nodes, CPUs, memory and GPUs per node, max time,
+idle, allocated and other counts, and what the counts cover in `nodes_scope`)
+and `SiteInfo.mpi` from `jarvis sched info +json`, with
+`clio_relay.adapters.sched_info`. A node fact JARVIS could not read stays
+`null` and in `nodes_unknown`, never `0`. Relay reads no scheduler or MPI facts
 itself. The guard sizes jobs against the partitions, and a site that reports
 none is not checked. `Charge.with_layout(spec)` adds the
 layout (threads, memory, each step's nodes, the job's `sizing`) to a price.

@@ -33,14 +33,13 @@ Either refusal turns the operation back into asks instead of a failure:
   (``login_limited``), JARVIS's own ``ppl install --answers`` runs there in the
   background under JARVIS's limits (:func:`~clio_relay.jarvis_exits.login_build`),
   relay follows it the same way with no time limit, and only a cancel stops it;
-- JARVIS: one approval, then relay installs jarvis-cd at the pinned commit
-  in the site's CLIO home and submits the run again. The approval is
-  site-scoped: operations that find the site without JARVIS at the same time
-  share it, and the install script's site lock makes the later install wait
-  for the first and reuse it. On a guarded site the package review already
-  says relay installs its jarvis-cd when the site has none, so an accepted
-  review covers it and relay asks no second question
-  (:func:`~clio_relay.surface.install_share.jarvis_consented`).
+- JARVIS: one approval, then relay sets up the site's JARVIS root in its CLIO
+  home (:data:`~clio_relay.jarvis_site.SETUP_SCRIPT`) and submits the run
+  again. An ``install`` on a site not set up yet is that setup alone
+  (:func:`~clio_relay.surface.install_op.set_up`): it ends once the root is
+  set up. The approval is site-scoped: operations that find the site not set
+  up at the same time share it, and the setup script's site lock makes the
+  later setup wait for the first and reuse it.
 
 JARVIS's site-scope questions (which MPI) are shared the same way: operations on
 the site that get the same question hold one ask, and one answer moves them all
@@ -76,7 +75,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from clio_relay import (
     install_failures,
-    install_time,
     install_wording,
     jarvis_report,
     jarvis_submit,
@@ -84,7 +82,8 @@ from clio_relay import (
 from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import Ask, explain_approval
 from clio_relay.asks.core import approval_covers as approval_covers
-from clio_relay.jarvis_exits import build_refused, built_here, ran_here
+from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
+from clio_relay.jarvis_site import Unset, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -96,7 +95,6 @@ from clio_relay.surface.install_share import JARVIS_KIND as JARVIS_KIND
 from clio_relay.surface.install_share import (
     choice_answers,
     choice_ask,
-    jarvis_consented,
     offer_map,
     shared_jarvis_ask,
 )
@@ -114,7 +112,6 @@ SOFTWARE_KIND = "jarvis_install"
 BUILD_KEY = "build"
 """In an install approval's binding: JARVIS's keys of the software it approves building."""
 OFFERS_KEY = "offers"
-INSTALL_TIME_KEY = "install_time"
 MAX_ROUNDS = 8
 """How many install rounds (check jobs, questions, installs) one operation may go through
 before relay stops asking."""
@@ -123,6 +120,8 @@ START_GRACE = timedelta(hours=6)
 """How long installing jarvis-cd or submitting the install job may hold ``submitting``."""
 
 InstallKind = Literal["software", "jarvis"]
+SETUP_KEY = "setup_only"
+"""In ``record.result``: the install operation only sets up the site's JARVIS root."""
 
 
 def install_kind(refusal: Refusal) -> InstallKind | None:
@@ -172,8 +171,8 @@ def _can_install(service: RelayService, site: SiteEntry, adapter: str, kind: Ins
         found = service.adapter_named(site, adapter)
     except Refusal:
         return False
-    hook = "install_jarvis" if kind == "jarvis" else "install"
-    return getattr(type(found), hook, None) is not getattr(BaseAdapter, hook)
+    hooks = ("jarvis_home", "install_jarvis") if kind == "jarvis" else ("install",)
+    return any(getattr(type(found), hook, None) is not getattr(BaseAdapter, hook) for hook in hooks)
 
 
 def _what(job: JobSpec) -> str:
@@ -196,12 +195,7 @@ async def ask_install(
     provider = service.ask_provider
     binding: dict[str, Any] = {"site": site.id, "spec_digest": record.spec_digest}
     state: dict[str, Any] = {"kind": kind, "stage": "asking", "rounds": rounds + 1}
-    chosen = state_of(record).get("install_scheduler")
-    if isinstance(chosen, dict):
-        state["install_scheduler"] = chosen
     asks: list[Ask] = []
-    if kind == "software" and refusal.data.get("kind") == install_time.KIND:
-        return await _ask_install_time(service, operation_id, site, refusal, state)
     if kind == "software":
         report = cast(dict[str, Any], refusal.data["install_report"])
         blocking = jarvis_report.blocking_issues(report)
@@ -289,25 +283,37 @@ async def ask_install(
                 state[OFFERS_KEY][ask.ask_id] = offer_map(issue)
                 asks.append(ask)
     else:
-        if jarvis_consented(service, site.id, record):
-            # The package review the person accepted already said relay installs it.
-            _hold(service, operation_id, state, [], refusal.message)
-            return await service.advance(operation_id)
+        unset = Unset(
+            want=str(refusal.data.get("want") or jarvis_submit.site_pin()),
+            at=str(refusal.data.get("pin") or ""),
+        )
+        if unset.at:
+            how = (
+                f"Relay reinstalls jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own "
+                "Python under the CLIO home on the site and moves the root's clio-jarvis "
+                f"clone to {jarvis_submit.CLIO_JARVIS_REF[:12]}"
+            )
+        else:
+            how = (
+                "Relay installs uv under the CLIO home on the site, "
+                f"installs jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own Python, "
+                "sets up the site's JARVIS root there and clones clio-jarvis "
+                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} into it"
+            )
+        verb = "Update" if unset.at else "Set up"
         with service.asks.locked(site_lock_id(site.id)):
             ask = shared_jarvis_ask(service, site.id, operation_id) or await provider.approve(
                 site=site,
                 operation_id=operation_id,
                 message=(
-                    f"{refusal.message}. Relay installs jarvis-cd "
-                    f"{jarvis_submit.JARVIS_PIN[:8]} in a virtual environment under the CLIO "
-                    "home on the site, which needs the site to reach github.com. Install "
-                    f"jarvis-cd on {site.title}?"
+                    f"{root_sentence(site.title, unset)}. {how}. This needs the site to "
+                    f"reach github.com. {verb} JARVIS on {site.title}?"
                 ),
                 binding={
                     "site": site.id,
                     "scope": "site",
                     "kind": JARVIS_KIND,
-                    "jarvis": jarvis_submit.JARVIS_PIN,
+                    "jarvis": jarvis_submit.site_pin(),
                 },
                 plain=False,
             )
@@ -361,62 +367,6 @@ def _offers(state: dict[str, Any]) -> dict[str, Any]:
     return dict(cast(dict[str, Any], found)) if isinstance(found, dict) else {}
 
 
-_CARRIED = ("missing_keys", "installed", "summary", "recheck", OFFERS_KEY)
-"""What an install round keeps when JARVIS stops it to ask how the build job runs."""
-
-
-async def _ask_install_time(
-    service: RelayService,
-    operation_id: str,
-    site: SiteEntry,
-    refusal: Refusal,
-    state: dict[str, Any],
-) -> OperationRecord:
-    """Ask how JARVIS's install job runs when its estimate is past the partition's limit.
-
-    The person already approved the install, so this is the only ask; the
-    round's other state stays (:data:`_CARRIED`). The pick applies in
-    :func:`start_install` (:func:`_install_time_answer`).
-    """
-    previous = state_of(service.operation(operation_id))
-    state.update({key: previous[key] for key in _CARRIED if key in previous})
-    issue = cast(dict[str, Any], refusal.data["install_report"])["issues"][0]
-    ask = await choice_ask(service, site, operation_id, issue)
-    state[INSTALL_TIME_KEY] = {"ask_id": ask.ask_id, OFFERS_KEY: offer_map(issue)}
-    return _hold(service, operation_id, state, [ask], refusal.message)
-
-
-def _install_time_answer(
-    service: RelayService, operation_id: str, state: dict[str, Any], answers: dict[str, Any]
-) -> dict[str, Any]:
-    """Turn the person's install-time pick into relay's answers; JARVIS gets none for it.
-
-    The question is relay's own (how its install job runs), so it is not among
-    the operation's offers and never reaches JARVIS's answers file.
-    """
-    found = state.get(INSTALL_TIME_KEY)
-    asked = cast(dict[str, Any], found) if isinstance(found, dict) else {}
-    ask = service.asks.get(str(asked.get("ask_id"))) if asked else None
-    content = cast(dict[str, Any], (ask.answer or {}).get("content") or {}) if ask else {}
-    offers = cast(dict[str, Any], asked.get(OFFERS_KEY) or {})
-    offer = offers.get(str(content.get(CHOICE_FIELD) or ""))
-    if isinstance(offer, (list, tuple)) and len(cast(list[Any], offer)) == 2:
-        settings = install_time.picked(str(cast(list[Any], offer)[1]))
-        if settings is None:
-            state = {**state, "recheck": True}
-        else:
-            state = {**state, "install_scheduler": settings, "recheck": False}
-        _update(
-            service,
-            operation_id,
-            recheck=state["recheck"],
-            install_scheduler=state.get("install_scheduler"),
-        )
-    if isinstance(state.get("install_scheduler"), dict):
-        answers[jarvis_submit.INSTALL_SCHEDULER] = state["install_scheduler"]
-    return state
-
-
 def _hold(
     service: RelayService,
     operation_id: str,
@@ -455,7 +405,12 @@ async def start_install(
         if state.get("kind") == "jarvis":
             jarvis = await adapter.install_jarvis()
             _update(service, operation_id, stage="done", jarvis=jarvis)
-            return await _resubmit(service, operation_id, f"jarvis-cd is installed at {jarvis}")
+            await service.packages.refresh(site.id, adapter)
+            if (record.result or {}).get(SETUP_KEY):
+                return _set_up(service, operation_id, site, jarvis)
+            return await _resubmit(
+                service, operation_id, f"the site's JARVIS is set up at {jarvis}"
+            )
         job = await service.guard.prepare(
             site, job_of(record), adapter=adapter, service=record.kind == "serve"
         )
@@ -463,7 +418,6 @@ async def start_install(
             **install_failures.setting_answers(job_of(record)),
             **choice_answers(service, record, _offers(state)),
         }
-        state = _install_time_answer(service, operation_id, state, answers)
         if state.get("recheck"):
             answers[jarvis_submit.RECHECK] = True
         handle = await adapter.install(job, operation_id=operation_id, answers=answers)
@@ -480,7 +434,7 @@ async def start_install(
         return service.finish(
             operation_id,
             OperationState.FAILED,
-            Refusal(RefusalReason.SUBMIT_FAILED, f"starting the install failed: {exc}"),
+            Refusal(RefusalReason.INSTALL_FAILED, f"starting the install failed: {exc}"),
         )
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
@@ -507,6 +461,20 @@ async def start_install(
     if cancelled:
         await adapter.cancel(handle)
     return record
+
+
+def _set_up(
+    service: RelayService, operation_id: str, site: SiteEntry, jarvis: str
+) -> OperationRecord:
+    """End an install that only set up the site's root: the job is installed or run again."""
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        record.result = {
+            **(record.result or {}),
+            "message": f"JARVIS is set up on {site.title} ({jarvis}); install or run the job again",
+        }
+        service.operations.put(operation_id, record)
+    return service.finish(operation_id, OperationState.COMPLETED, None)
 
 
 async def _resubmit(service: RelayService, operation_id: str, note: str) -> OperationRecord:
@@ -635,11 +603,8 @@ async def _ended(
     output = tail if isinstance(tail, str) else ""
     if status.exit_code == install_failures.EXIT_INSTALL_FAILED:
         # Something JARVIS ran failed: its records and words go to the agent whole.
-        return service.finish(
-            operation_id,
-            OperationState.FAILED,
-            install_failures.failed(issues, site=site, output=output, **where),
-        )
+        message, data = install_failures.outcome(issues, output=output)
+        return _job_failed(service, operation_id, status, message, **data, **where)
     if status.exit_code == jarvis_submit.EXIT_DECISION:
         blocking = jarvis_report.blocking_issues({"issues": issues})
         if blocking:
@@ -656,20 +621,25 @@ async def _ended(
         )
     # Any other end: what the job printed, as it printed it.
     message = (
-        output.strip()[-4000:]
+        quoted(output)
         or status.message
         or f"the install job ended {status.native_state or status.state.value}"
     )
-    return service.finish(
-        operation_id,
-        OperationState.FAILED,
-        Refusal(
-            RefusalReason.SUBMIT_FAILED,
-            message,
-            site=site,
-            needs=jarvis_submit.NEEDS_INSTALL,
-            exit_code=status.exit_code,
-            issues=issues,
-            **where,
-        ),
-    )
+    return _job_failed(service, operation_id, status, message, issues=issues, **where)
+
+
+def _job_failed(
+    service: RelayService, operation_id: str, status: JobStatus, message: str, **data: Any
+) -> OperationRecord:
+    """End an operation whose install job failed as a failed run job ends.
+
+    It is FAILED with the job's exit code, and its result has JARVIS's words as
+    the ``message``, with JARVIS's records and the install log (``data``).
+    """
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        if not record.state.final:
+            record.exit_code = status.exit_code
+            record.result = {**(record.result or {}), "message": message, **data}
+            service.operations.put(operation_id, record)
+    return service.finish(operation_id, OperationState.FAILED, None)

@@ -7,7 +7,10 @@ the record, so the card shows JARVIS's directives, components, couplings,
 advisories and the script. The submit is bound to it
 (:func:`~clio_relay.jarvis_plan.bound`). A serve's job is the one its start
 submits, connector and all (:class:`~clio_relay.adapters.hooks.PlansServices`),
-and the start keeps what that plan chose. When JARVIS refuses the submit because
+and the start keeps what that plan chose. A spec JARVIS refuses there (its check,
+or the package's own ``check_config``) comes back to the agent in the package's
+words, with no ask; :func:`check_first` has JARVIS check a job the same way before
+an ask that is not its card. When JARVIS refuses the submit because
 the plan changed since the yes, :func:`refused` plans again: a plan the person
 sees no change in is bound and submitted without asking, and otherwise the
 person is asked once more, with what changed.
@@ -19,7 +22,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from clio_relay import jarvis_plan
+from clio_relay import jarvis_plan, jarvis_submit
 from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import (
     SERVICE_CHOICES,
@@ -83,10 +86,10 @@ async def plan_first(
     Only a package run or serve whose card is the first ask plans here: a
     package review comes before JARVIS may load the package. A site with no
     JARVIS yet makes no plan, and its card shows the job as relay records it.
+    A spec JARVIS refuses (its check, or the package's own ``check_config``) is
+    raised, in the package's words, before the card is asked.
     """
-    if record.kind not in ("run", "serve") or decision.data.get("asks"):
-        return None
-    if not installing.job_of(record).steps():
+    if not _plans(record, decision):
         return None
     plan, kept = await _plan(service, site, record, adapter)
     current = await _partition(service, site, record)
@@ -99,6 +102,37 @@ async def plan_first(
             **kept,
         }
     return plan
+
+
+async def check_first(
+    service: RelayService,
+    site: SiteEntry,
+    record: OperationRecord,
+    *,
+    adapter: BaseAdapter[Any],
+    decision: GuardDecision,
+) -> None:
+    """Have JARVIS refuse an invalid package job before an ask that is not its card.
+
+    The same plan as :func:`plan_first`, kept nowhere: the ask does not show it,
+    so the submit is not bound to it. It raises what :func:`plan_first` raises.
+    """
+    if _plans(record, decision):
+        await _plan(service, site, record, adapter)
+
+
+def reviewed_first(record: OperationRecord, decision: GuardDecision) -> bool:
+    """Say whether a package run or serve waits on reviews before JARVIS may check it."""
+    if record.kind not in ("run", "serve") or not decision.data.get("asks"):
+        return False
+    return bool(installing.job_of(record).steps())
+
+
+def _plans(record: OperationRecord, decision: GuardDecision) -> bool:
+    """Say whether JARVIS may plan the record's job now: a package run or serve, reviewed."""
+    if record.kind not in ("run", "serve") or decision.data.get("asks"):
+        return False
+    return bool(installing.job_of(record).steps())
 
 
 async def _partition(
@@ -136,7 +170,9 @@ async def _plan(
             if planned is not None:
                 spec, kept, bound = planned[0], {SERVICE_CHOICES: planned[1]}, True
         plan = await adapter.plan_job(spec, operation_id=record.operation_id)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, Refusal) and jarvis_submit.refuses(exc):
+            raise  # JARVIS refused the spec: the agent hears why, and nobody is asked
         # No plan is not a refusal: the card shows the job as relay records it,
         # and the submit says what JARVIS refused.
         logger.info("planning %s found no plan", record.operation_id, exc_info=True)
@@ -191,7 +227,10 @@ async def refused(
     if not jarvis_plan.changed(refusal) or old is None or card is None:
         return await installing.ask_install(service, operation_id, site, refusal)
     adapter = service.adapter_named(site, record.adapter)
-    plan, kept = await _plan(service, site, record, adapter)
+    try:
+        plan, kept = await _plan(service, site, record, adapter)
+    except Refusal as now:
+        return service.finish(operation_id, OperationState.FAILED, now)
     if plan is None:
         return service.finish(operation_id, OperationState.FAILED, refusal)
     submitted = jarvis_plan.refused_digests(refusal)

@@ -11,6 +11,11 @@ after the answer. The yes is bound to the site and to what the clean removes,
 and is used once. Because relay always asks, the tool declares that it confirms
 itself (:data:`~clio_relay.surface.job_card.CONFIRM_META`), so a host that
 honours the key puts no permission ask of its own before relay's.
+
+``cancel`` declares the same: relay asks the person once before it ends a job
+or a service, except a pilot (``JobSpec.pilot``), whose run approval covered its
+end. A job's cancel is :meth:`~clio_relay.adapters.base.BaseAdapter.end`: the
+pipeline's own stop first, then the scheduler's cancel.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from clio_relay.surface.elicit import (
     refusal_result,
 )
 from clio_relay.surface.files_approval import NeedsPerson
-from clio_relay.surface.results import CHANGE, record_result, text
+from clio_relay.surface.results import CHANGE, text
 
 if TYPE_CHECKING:
     from clio_relay.surface.server import RelayServer
@@ -155,19 +160,28 @@ async def site_clean_tool(
 def install(server: FastMCP[Any], relay: RelayServer) -> None:
     """Add ``cancel`` and ``site_clean`` to ``server``."""
 
-    @server.tool(name="cancel", title="Cancel a job or stop a service", annotations=CHANGE)
+    @server.tool(
+        name="cancel",
+        title="Cancel a job or stop a service",
+        annotations=CHANGE,
+        meta={job_card.CONFIRM_META: job_card.CONFIRM_TOOL},
+    )
     async def cancel(  # pyright: ignore[reportUnusedFunction]
         operation: Annotated[
             str, Field(description="The operation id run or serve returned, or its task id")
         ],
-    ) -> ToolResult:
+        ctx: Context,
+    ) -> ToolResult | InputRequiredToolResult:
         """Cancel a job from run, or stop a service from serve, and return the
-        operation as it ends. The same as run(cancel=...) and serve(stop=...)."""
+        operation as it ends. The same as run(cancel=...) and serve(stop=...).
+        A job's pipeline runs its own stop first when a package declares one.
+        A pilot ends with no further ask; any other job asks the person once."""
         try:
-            record = await relay.service.cancel(operation)
+            kind = relay.service.operation(operation).kind
+            verb = "stop" if kind == "serve" else "cancel"
+            return await relay.cancel_call(ctx, operation, verb, flagged=job_card.flagged(ctx))
         except Refusal as refusal:
             return refusal_result(refusal)
-        return record_result(relay.service, record)
 
     @server.tool(
         name="site_clean",

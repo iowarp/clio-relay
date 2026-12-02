@@ -41,7 +41,6 @@ anything, see [sites that ask for a code](#sites-that-ask-for-a-code).
 | `outputs_dir` | `clio-relay-runs` | Where runs write: JARVIS's shared directory for each job, and where a case's `run_dir` belongs. Under your home unless absolute; it must be outside `remote_dir`. `site clean` keeps it unless you ask. `describe` shows it as `info.facts.outputs_dir` |
 | `scheduler` | `auto` | `auto`, `none`, `slurm`, `pbs`, `lsf` or `cobalt` |
 | `jarvis` | empty | Empty runs relay's pinned jarvis-cd. Set only to name another jarvis by path, for [package jobs](#package-jobs) |
-| `jarvis_python` | empty | The Python 3.11 or newer relay installs its jarvis-cd with: a path, `~/...`, a name on the site's `PATH` such as `python3.12`, or `module:<name>` for an environment module. Empty lets relay find one |
 | `jarvis_graph` | empty | The site's published JARVIS resource graph, absolute or `~/...`. Empty takes the graph the site's `$JARVIS_RESOURCE_GRAPH` names, else keeps one under `remote_dir`. Set it when the person names another: JARVIS reads it (with the install answers it holds) and never writes it, keeping what it records in its own graph under `remote_dir` (`info.facts.resource_graph.site_home`, jarvis-cd 1.9.16). `describe` reports it as `info.facts.resource_graph.path` with `published: true`, and `site clean` keeps it. `relay` keeps relay's own graph under `remote_dir` even where the site publishes one, so relay offers to collect it; the person's dotfiles stay as they are |
 | `install_walltime_s` | unset | The walltime of the job that builds a package's software. Unset, JARVIS sizes it from its estimate of the build, within the partition's limit. Set it only to override JARVIS |
 | `interactive_sign_in` | `false` | The site asks for a code on every connection |
@@ -157,23 +156,25 @@ directories made before the submit, and the bound interpreter and
    walltime above), `partition` and `account`, and `output` and `error` only
    when the job sets `stdout_path` or `stderr_path`. Otherwise JARVIS writes
    the logs into the execution directory. `cpu_cores_per_process` counts whole
-   cores; above 1 it becomes `cpus_per_task`, which keeps Slurm's meaning of
-   hardware threads, so relay multiplies it by the partition's threads per
-   core. One core per rank is JARVIS's own default (jarvis-cd 1.9.15), so
-   relay sends nothing for it. `exclusive_node_use` becomes `exclusive: true`.
+   cores; whenever it is set, 1 included, it becomes `cpus_per_task`, which
+   keeps Slurm's meaning of hardware threads, so relay multiplies it by the
+   partition's threads per core. Left out, JARVIS threads each rank with the
+   allocation's CPUs per node over its ranks per node, so on an exclusive node
+   the ranks share the whole node. `exclusive_node_use` becomes `exclusive: true`.
    JARVIS's `+plan` shows what the ranks claim in its `cores` section
    (`jarvis.submit-cores.v1`); relay passes it to the agent unaltered as
    `plan.cores`, and the confirm ask quotes its `meaning`.
-2. `relay-jarvis.sh` checks the archive against the reviewed hash, unpacks it,
-   makes a JARVIS root for this job only (`<job dir>/.relay-jarvis`), adds the
-   package's repository and runs
+2. `relay-jarvis.sh` sets `JARVIS_ROOT` to the site's JARVIS root
+   (`<home>/jarvis` in the CLIO site home), computes each package's digest
+   there again, refuses one that differs from the reviewed digest, and runs
    `jarvis ppl submit relay.pipeline.yaml --execution-id <operation id> +json`.
    It keeps JARVIS's handle in `relay.submission.json`.
 3. `status` reads `jarvis execution get`, and the outputs come from
    `jarvis execution artifacts` once the record is terminal.
-4. `cancel` runs `jarvis execution cancel`, and stopping a package service
-   runs `jarvis execution stop`, which lets the job run `jarvis ppl stop`
-   before it ends. A job still waiting in the queue is cancelled instead.
+4. `cancel` runs `jarvis execution stop`, which lets the job run
+   `jarvis ppl stop` before it ends; relay waits for it, then runs
+   `jarvis execution cancel` if the job still runs. JARVIS cancels a job still
+   waiting in the queue, or one whose packages declare no stop, instead.
    `status` shows what JARVIS recorded about either request. Relay never runs
    `scancel` itself.
 
@@ -216,15 +217,14 @@ builds is the same choice, and relay declares no default for it, so a site
 that has not answered gets JARVIS's own recommendation in the question.
 When the site chose a compute job, JARVIS installs the software as its own
 job, `jarvis ppl install +submit`, on a compute node, and sizes that job
-itself, its walltime included, from its own estimate of the build within the
-partition's limit. Relay drops the run's walltime from that job, since a
-build is not the run, and gives `install_walltime_s` as
+itself, its walltime included: the build times JARVIS measured at the site,
+at most the partition's limit, or the partition's limit when any part of the
+build was never timed there. Relay drops the run's walltime from that job,
+since a build is not the run, and gives `install_walltime_s` as
 `scheduler.install.time` only when the site sets it; then the approval says
-how long the build may take. When JARVIS's estimate is longer than the
-partition allows, it stops with an `install_time_exceeds_partition` issue,
-and relay asks the person to pick one of its candidates: a partition whose
-limit fits or a time to build in parts (set in the install pipeline's
-`scheduler.install`), or a check job that refreshes the estimate. When
+how long the build may take. A build longer than the partition's limit takes
+more than one job, and the approval says so: Spack keeps every package a job
+built, so installing again builds only the rest. When
 the site chose the login host, relay starts JARVIS's own
 `jarvis ppl install --answers` there, detached, under the operation's
 `relay.login-build/` folder. JARVIS sets and applies its limits; relay sets
@@ -239,18 +239,23 @@ own, a site copy that does not load), JARVIS exits 6 with one failure record
 per failure (in its install report, and in `install/issues.jsonl` for an
 install job): the stage, host, command and exit code, a preview of the output,
 `output_path` (the whole output on the site, for `files`) and the logs
-involved. Relay asks nothing about it and adds no words: the run fails
-`submit_failed` with JARVIS's own line for each failure as the message and the
-records whole in `failures`, with `install_log` and `install_job` (the
-scheduler's job id) for a job. The agent reads the output, decides what to
+involved. Relay asks nothing about it and adds no words. When the login-host
+check or submit exits 6, the run fails `install_failed` with JARVIS's own line for
+each failure as the message and the records whole in `failures`. When an install
+job exits 6, the operation ends `failed` as a failed run job does: the same
+message, the job's `exit_code`, and in its `result` the records whole in
+`failures`, every issue in `issues`, `install_log` and `install_job` (the
+scheduler's job id). An install job that ends any other way fails the same way,
+with the end of what it printed. The agent reads the output, decides what to
 change (for example the install's `scheduler.install.exclude`), and the person
 confirms the consequential steps. A record can also offer the site's install
 settings (jarvis-cd 1.9.14: `install_tmpdir`, the install job's temp dir and
 Spack build stage) under `settings`, each with its `issue_id`, JARVIS's question
-and what an answer does. Relay passes them whole as the refusal's `settings`
-and adds JARVIS's question and answer text to the message. To give one, the
-agent runs or installs the same job again with `spec.install_settings`
-`[{issue_id, value, basis}]`; relay takes only an issue_id a failure on the same
+and what an answer does. Relay passes them whole as `settings` (in the refusal,
+or in a failed job's result) and adds JARVIS's question and answer text to the
+message. To give one, the
+agent runs the same job again with `spec.install_settings`, or installs it again
+with `install_settings`, each `{issue_id, value, basis}`; relay takes only an issue_id a failure on the same
 site offered, names the value in the install approval, and sends it with every
 round's answers (`answered_by: agent`). JARVIS records it for the site
 (`decisions.yaml` `site.install_tmpdir`; `ppl install --forget install_tmpdir`
@@ -275,7 +280,7 @@ service crashed, and the card shows that service's component `failed`. A
 service kept as the job's purpose (`after_steps: keep`) still fails the job.
 The Spack environment is kept under the CLIO site home, at
 `jarvis-cd/pipelines/<digest>/`, where the digest is that of the set of package
-archives, so the next run of the same packages reuses it. Two installs into
+digests, so the next run of the same packages reuses it. Two installs into
 one environment take turns; the second shows `waiting_env_lock` until the
 first is done.
 JARVIS records your answers in the site's decisions file,
@@ -313,18 +318,33 @@ the agent runs through `exec` with `facts.jarvis.exec` (see below), with a plan
 on a guarded site. It never builds. When it cannot pick a compiler it exits 3
 with an `ambiguous_compiler` issue; answer it with `--answers`. Relay never
 builds into the site's own Spack.
-A package archive carries what the package needs on the site: the Spack
-repositories its repository's `contract.yaml` lists under `install.repos`,
-and the Python requirements its `pyproject.toml` names. Relay installs those
-requirements into its own jarvis-cd before it registers the repository, and
-the review lists them.
+A package's Spack repositories are its own repository's, which its `pkg.py`
+names in the `install_repos` default of its menu, relative to the package
+directory (`../_spack` in clio-jarvis). A repository needs nothing beyond
+jarvis-cd's own Python dependencies; relay installs no requirements of its own.
 
 `describe(site=...)` shows JARVIS's view of the scheduler: relay runs `jarvis
 sched info +json`, a light read that is safe on a login host, and fills
-`info.partitions` (nodes, CPUs and memory per node, the time limit, idle and
-allocated counts, and each node's sockets, cores per socket, threads per core
-and physical cores) and `info.mpi` (the MPIs an install would offer and whether
-the person must choose) from it. `info.facts.sched` holds the provider, the
+`info.partitions` (nodes, CPUs, memory and GPUs per node, the time limit, idle,
+allocated and other counts, and each node's sockets, cores per socket, threads
+per core and physical cores) and `info.mpi` (the MPIs an install would offer
+and whether the person must choose) from it. These node facts are JARVIS's own,
+on every scheduler: one JARVIS could not read is `null` and its JARVIS key is
+in `nodes_unknown`, never `0`. `nodes_scope` says what the counts cover:
+`partition` (the queue's own nodes), `scheduler` (the queue maps to no node
+set, such as a PBS routing queue, so the counts are the whole machine's) or
+`null` (the node read failed). `nodes_source` names the command and native
+field each figure came from, and the error when the read failed. For example,
+a PBS routing queue:
+
+```json
+{"name": "prod", "nodes": 560, "allocated": 471, "idle": 59, "other": 30,
+ "cpus_per_node": 64, "memory_mb": 524288, "gpus_per_node": 4,
+ "nodes_scope": "scheduler", "nodes_unknown": ["sockets_per_node", "..."],
+ "nodes_source": {"provider": "pbs", "command": "pbsnodes -a -F json", "fields": {"...": "..."}}}
+```
+
+`info.facts.sched` holds the provider, the
 account, the site skills and JARVIS's `issues`. `info.facts.compute_cores`
 gives each partition's compute cores with their `source`: `sinfo`, else the
 smallest node in the resource graph's `cpu` section (`resource_graph.cpu`),
@@ -375,37 +395,41 @@ change; the person's override is `jarvis rg net set`. `site clean` removes
 relay's own graph with the rest of relay's directory, never a published one,
 and keeps the decisions file, unless
 `--forget-decisions` (`forget_decisions` over MCP) says otherwise.
-Relay runs its own pinned jarvis-cd, at `<home>/jarvis-cd/jarvis` in the CLIO
-site home, by absolute path for submit, install, check, execution and stop. It
-never runs a `jarvis` found on the site's `PATH`: an older one rejects the
-service reports and builds on the login node. When relay's is missing or at
-another pin, relay asks before it installs the pinned release there, in a fresh
-virtual environment made with a Python 3.11 or newer. The release is
-jarvis-cd's published wheel, and pip checks its SHA-256 before it installs it.
-Relay looks for a Python
-itself: `python3`, then any `python3.N` on the site's `PATH`, newest first, then
-a `python` environment module (`module avail`, newest first). Name
-another in `jarvis_python`. When none is new enough, the refusal lists what
-relay tried. Package jobs run jarvis-cd with that same Python. The install
-needs the site to reach github.com. Later runs on the site use it. On a guarded
-site the package review says this too, so a yes to the review covers the
-install and relay asks no second question about jarvis-cd. A site that really
-needs another jarvis names its path in the `jarvis` setting, absolute or from
-`~/`; a bare name is refused.
+Relay runs its own pinned jarvis-cd, at `<home>/bin/jarvis` in the CLIO site
+home, by absolute path for submit, install, check, execution and stop, always
+with `JARVIS_ROOT=<home>/jarvis`. It never runs a `jarvis` found on the site's
+`PATH`: an older one rejects the service reports and builds on the login node.
+When the root is not set up, or not at relay's pins, a `run`, `serve` or
+`install` refuses and names the setup step: `install(site=..., package={name: ...})`,
+which asks you before it sets up the site and ends. The refusal says which it
+is: a root at other pins reads "JARVIS is on <site> at jarvis-cd X with
+clio-jarvis Y; relay updates it to ...", with the pins it holds in `pin` and
+relay's in `want`, and the ask is "Update JARVIS on <site>?"; a site with no
+root reads "<site> has no JARVIS root that relay set up", and the ask is "Set
+up JARVIS on <site>?". The setup installs uv (the
+one on `PATH`, else `<home>/bin/uv`, else uv's installer puts it there), then
+jarvis-cd at its pinned commit with `uv tool install`, which brings its own
+Python, then makes the root without jarvis-cd's builtin repository and clones
+clio-jarvis into it at its pinned ref. It needs the site to reach github.com.
+`describe(site=...)` shows whether the site is set up, with the root and the
+jarvis-cd pin, in its `jarvis` part. A site that really needs another jarvis
+names its path in the `jarvis` setting, absolute or from `~/`; a bare name is
+refused.
 
 Some things relay refuses rather than working around JARVIS:
 
-- Package jobs need Slurm. On PBS, LSF or Cobalt, `run` is refused with
-  `adapter_unavailable`, naming the JARVIS scheduler it needs.
 - A package job's `directory` and `stdin_path` are refused. Its inputs are in
   the job directory, and a package parameter whose value is an input's name
   becomes that input's absolute path there, so nobody spells out the job
   directory.
 - JARVIS has no cleanup command, so the execution directory stays on the site.
 
-The local and worker adapters run package jobs the same way, with the same
-refusals: `jarvis ppl submit` when the site's scheduler is Slurm, and
-JARVIS's direct run under the supervisor when it has none.
+Every package job is `jarvis ppl submit`, whatever the scheduler: JARVIS
+submits through PSI/J to Slurm, PBS, LSF, Flux or Cobalt, and on a host with
+none (`scheduler: none`) to PSI/J's local executor, whose job outlives the
+call that started it. A package service stops with `jarvis execution stop`
+everywhere. The local, worker and tapis adapters run package jobs the same
+way, with the same refusals.
 
 ## How relay connects
 

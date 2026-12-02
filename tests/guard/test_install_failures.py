@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -69,8 +70,8 @@ def _report(*issues: dict[str, Any], failures: list[str] | None = None) -> str:
 
 
 def test_a_failure_is_passed_whole_in_jarvis_s_words() -> None:
-    refusal = install_failures.refusal(_report(BUILD), site="Ares")
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    refusal = install_failures.refusal(_report(BUILD))
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.message == BUILD["message"]
     assert refusal.data["failures"] == [BUILD]
     assert refusal.data["exit_code"] == 6
@@ -89,7 +90,7 @@ def test_a_failure_is_never_an_ask_even_with_candidates_beside_it() -> None:
         "question": "Which MPI?",
         "candidates": [{"id": "openmpi", "constraint": "^openmpi"}],
     }
-    refusal = install_failures.refusal(_report(PROBE, question, failures=["sha256:p1"]), site="A")
+    refusal = install_failures.refusal(_report(PROBE, question, failures=["sha256:p1"]))
     assert installing.install_kind(refusal) is None
     assert refusal.message == PROBE["message"]
     assert refusal.data["failures"] == [PROBE]
@@ -97,14 +98,14 @@ def test_a_failure_is_never_an_ask_even_with_candidates_beside_it() -> None:
 
 
 def test_every_failure_is_listed_one_line_each() -> None:
-    refusal = install_failures.refusal(_report(BUILD, PROBE), site="Ares")
+    refusal = install_failures.refusal(_report(BUILD, PROBE))
     assert refusal.message.splitlines() == [BUILD["message"], PROBE["message"]]
     assert [item["issue_id"] for item in refusal.data["failures"]] == ["sha256:f1", "sha256:p1"]
 
 
 def test_exit_6_with_no_record_passes_what_jarvis_printed() -> None:
-    refusal = install_failures.refusal("Error: something\n", site="Ares")
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    refusal = install_failures.refusal("Error: something\n")
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.message == "Error: something"
     assert refusal.data["failures"] == []
 
@@ -157,14 +158,25 @@ class _Site:
 
 class _Record:
     site = "ares"
+    state = OperationState.RUNNING
+    exit_code: int | None = None
+    result: dict[str, Any] | None = None
 
 
 class _Service:
     def __init__(self) -> None:
         self.finished: list[tuple[OperationState, Refusal | None]] = []
+        self.record = _Record()
+        self.operations = self
+
+    def locked(self, operation_id: str) -> contextlib.nullcontext[None]:
+        return contextlib.nullcontext()
+
+    def put(self, operation_id: str, record: _Record) -> None:
+        assert record is self.record
 
     def operation(self, operation_id: str) -> _Record:
-        return _Record()
+        return self.record
 
     def site(self, site_id: str) -> _Site:
         return _Site()
@@ -211,13 +223,12 @@ async def test_an_install_job_that_exits_6_fails_with_its_records_whole(
     adapter, service, result = await _end(monkeypatch, json.dumps(BUILD) + "\n", 6, "raw tail")
     assert result == "record"
     assert adapter._files.paths == ["/home/u/jobs/op/executions/e1/install/issues.jsonl"]  # pyright: ignore[reportPrivateUsage]
-    state, refusal = service.finished[0]
-    assert state == OperationState.FAILED
-    assert refusal is not None
-    assert refusal.message == BUILD["message"]
-    assert refusal.data["failures"] == [BUILD]
-    assert refusal.data["install_job"] == "27990"
-    assert installing.install_kind(refusal) is None
+    # Like a failed run job: no refusal, the job's exit code, and JARVIS's records whole.
+    assert service.finished == [(OperationState.FAILED, None)]
+    ended = service.record.result or {}
+    assert (ended["message"], service.record.exit_code) == (BUILD["message"], 6)
+    assert ended["failures"] == [BUILD]
+    assert ended["install_job"] == "27990"
 
 
 @pytest.mark.asyncio
@@ -225,9 +236,7 @@ async def test_an_install_job_that_exits_6_with_no_record_passes_its_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _adapter, service, _result = await _end(monkeypatch, "", 6, "==> Error: out of space\n")
-    _state, refusal = service.finished[0]
-    assert refusal is not None
-    assert refusal.message == "==> Error: out of space"
+    assert (service.record.result or {})["message"] == "==> Error: out of space"
 
 
 @pytest.mark.asyncio
@@ -235,11 +244,10 @@ async def test_an_install_job_that_ends_otherwise_passes_its_output_as_printed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _adapter, service, _result = await _end(monkeypatch, "", 1, "slurmstepd: CANCELLED\n")
-    _state, refusal = service.finished[0]
-    assert refusal is not None
-    assert refusal.message == "slurmstepd: CANCELLED"
-    assert refusal.data["exit_code"] == 1
-    assert "JARVIS could not" not in refusal.message
+    assert service.finished == [(OperationState.FAILED, None)]
+    message = (service.record.result or {})["message"]
+    assert (message, service.record.exit_code) == ("slurmstepd: CANCELLED", 1)
+    assert "JARVIS could not" not in message
 
 
 @pytest.mark.asyncio
@@ -318,7 +326,7 @@ TMPDIR_SETTING: dict[str, Any] = {
 def test_a_failure_s_install_settings_are_offered_whole_in_jarvis_s_words() -> None:
     build = {**BUILD, "settings": [TMPDIR_SETTING]}
     probe = {**PROBE, "settings": [TMPDIR_SETTING]}
-    refusal = install_failures.refusal(_report(build, probe), site="Ares")
+    refusal = install_failures.refusal(_report(build, probe))
     assert refusal.data["settings"] == [TMPDIR_SETTING]
     assert refusal.data["failures"] == [build, probe]
     lines = refusal.message.splitlines()
@@ -328,15 +336,20 @@ def test_a_failure_s_install_settings_are_offered_whole_in_jarvis_s_words() -> N
 
 
 def test_a_failure_without_settings_offers_none() -> None:
-    refusal = install_failures.refusal(_report(BUILD), site="Ares")
+    refusal = install_failures.refusal(_report(BUILD))
     assert "settings" not in refusal.data
     assert "settings_how" not in refusal.data
 
 
-def _failed_op(site: str, settings: list[dict[str, Any]]) -> Any:
+def _failed_op(site: str, settings: list[dict[str, Any]], *, job: bool = False) -> Any:
     from clio_relay.jobs.records import OperationRecord
 
-    refusal = install_failures.failed([{**BUILD, "settings": settings}], site=site)
+    found = [{**BUILD, "settings": settings}]
+    if job:
+        # A failed install job keeps JARVIS's records in its result, as a run job does.
+        error, result = None, install_failures.outcome(found)[1]
+    else:
+        error, result = install_failures.failed(found).to_dict(), None
     return OperationRecord(
         operation_id="op-f",
         kind="install",
@@ -345,7 +358,8 @@ def _failed_op(site: str, settings: list[dict[str, Any]]) -> Any:
         spec={},
         spec_digest="d",
         state=OperationState.FAILED,
-        error=refusal.to_dict(),
+        error=error,
+        result=result,
     )
 
 
@@ -360,6 +374,8 @@ def _job(*settings: dict[str, Any]) -> Any:
 def test_install_settings_take_only_what_a_failure_on_the_site_offered() -> None:
     offers = install_failures.site_offers([_failed_op("ares", [TMPDIR_SETTING])], "ares")
     assert offers == {TMPDIR_ID: TMPDIR_SETTING}
+    ended = install_failures.site_offers([_failed_op("ares", [TMPDIR_SETTING], job=True)], "ares")
+    assert ended == offers
     job = _job({"issue_id": TMPDIR_ID, "value": "/mnt/scratch/u/tmp", "basis": "the person"})
     install_failures.check_settings(job, offers, site="ares")
     assert install_failures.setting_answers(job) == {

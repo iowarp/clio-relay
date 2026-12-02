@@ -45,21 +45,24 @@ setting is ``invalid_config``, and a missing path is ``path_not_found``.
 Policy: a site is open or guarded. The guard sits in front of every adapter,
 so an adapter does not enforce it. A JARVIS pipeline job (:meth:`JobSpec.steps`:
 ``package``, or the ordered ``packages``) goes only to an adapter that sets
-``runs_packages``, which hands it to ``jarvis ppl submit`` on a batch site
-(:mod:`clio_relay.jarvis_submit`), or to JARVIS's direct run on a machine with
-no scheduler. Relay never turns a package into its own command job inside an
-allocation; any other adapter refuses it
-(:func:`clio_relay.jarvis_submit.not_run_here`). Such an adapter also
-implements the JARVIS lifecycle:
+``runs_packages``, which hands it to ``jarvis ppl submit`` on every scheduler,
+JARVIS's ``local`` one on a machine with none (:mod:`clio_relay.jarvis_submit`).
+Relay never turns a package into its own command job inside an allocation;
+any other adapter refuses it (:func:`clio_relay.jarvis_submit.not_run_here`).
+Such an adapter also implements the JARVIS lifecycle:
 
 - ``cancel`` and :meth:`~BaseAdapter.stop` run ``jarvis execution cancel`` and
-  ``stop``; ``stop`` lets the pipeline run ``ppl stop`` and finish.
+  ``stop``; ``stop`` lets the pipeline run ``ppl stop`` and finish. Relay's
+  cancel of a job calls :meth:`~BaseAdapter.end`, which stops first.
 - When ``run`` finds software to install, it raises
   :func:`clio_relay.jarvis_report.install_needed`; relay asks the person and calls
   :meth:`~BaseAdapter.install` with the answers, then ``run`` again.
-- When the site has no JARVIS, ``run`` raises
+- When the site's JARVIS root is not set up, ``run`` raises
   :func:`clio_relay.jarvis_submit.missing_jarvis`; after the person agrees, relay
   calls :meth:`~BaseAdapter.install_jarvis`.
+- :meth:`~BaseAdapter.jarvis_home` names the site home, and the default
+  :meth:`~BaseAdapter.install_jarvis` and :meth:`~BaseAdapter.site_packages` run
+  relay's setup and package listing there with ``exec``.
 
 Optional hooks, found by name when an adapter defines them:
 
@@ -88,6 +91,8 @@ change.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, get_args, runtime_checkable
@@ -113,12 +118,16 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import InputRef, JobSpec, PackageRef, ServiceSpec
+from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
     from clio_relay.sites.models import SiteEntry
 
 Verb = Literal["describe", "run", "exec", "files", "serve"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
+# How long relay's cancel waits for a stopped job to exit: by default JARVIS gives
+# ``ppl stop`` 60 s and the pipeline 20 s more before it ends the job's processes.
+STOP_WAIT_S = 120.0
 
 
 class PartitionInfo(BaseModel):
@@ -136,27 +145,57 @@ class PartitionInfo(BaseModel):
     ``limits_source`` names the scheduler command and native field each known
     limit came from, and the error when the read failed. All three are None
     or empty when the site's scheduler was not read through JARVIS or sinfo.
+
+    The node figures (``nodes``, ``allocated``, ``idle``, ``other``, the
+    per-node shape, ``gpus_per_node`` and ``heterogeneous``) are JARVIS's
+    ``total_nodes``, ``allocated_nodes``, ``idle_nodes``, ``other_nodes``,
+    ``cpus_per_node``, ``sockets_per_node``, ``cores_per_socket``,
+    ``threads_per_core``, ``physical_cores_per_node``, ``memory_mb_per_node``,
+    ``gpus_per_node`` and ``heterogeneous``. One JARVIS could not read is None
+    and its JARVIS key is in ``nodes_unknown``, never 0. ``nodes_scope`` says
+    what the counts cover: ``partition`` (the queue's own nodes), ``scheduler``
+    (the queue maps to no node set, so they are every node the scheduler
+    lists), or None (the node read failed, or JARVIS did not say).
+    ``nodes_source`` names the command and native field each known figure came
+    from, and the error when the read failed.
     """
 
     name: str
     default: bool = False
-    nodes: int = 0
+    nodes: int | None = Field(default=None, description="total nodes; null when unknown")
     cpus_per_node: int | None = None
     sockets: int | None = None
     cores_per_socket: int | None = None
     threads_per_core: int | None = None
     physical_cores: int | None = Field(default=None, description="sockets x cores per socket")
-    heterogeneous: bool = Field(
-        default=False, description="its nodes differ; the per-node figures are the smallest"
+    heterogeneous: bool | None = Field(
+        default=False,
+        description="its nodes differ; the per-node figures are the smallest. Null when unknown",
     )
     memory_mb: int | None = None
+    gpus_per_node: int | None = Field(
+        default=None, description="GPUs per node; 0 is none, null is unknown"
+    )
     max_time: str | None = None
     max_time_s: int | None = None
     min_nodes: int | None = Field(default=None, description="the fewest nodes one job may ask for")
     max_nodes: int | None = Field(default=None, description="the most nodes one job may ask for")
-    allocated: int = 0
-    idle: int = 0
-    other: int = Field(default=0, description="down, drained or otherwise not usable")
+    allocated: int | None = None
+    idle: int | None = None
+    other: int | None = Field(
+        default=None, description="down, drained or otherwise not usable; null when unknown"
+    )
+    nodes_scope: str | None = Field(
+        default=None,
+        description=(
+            "what the node counts cover: partition (this queue's nodes), scheduler (every "
+            "node the scheduler lists; the queue maps to no node set) or null (not read)"
+        ),
+    )
+    nodes_unknown: list[str] | None = Field(
+        default=None, description="JARVIS's node keys it could not read: null, never 0"
+    )
+    nodes_source: dict[str, Any] | None = None
     gres: list[str] = Field(default_factory=list[str])
     features: list[str] = Field(default_factory=list[str])
     state: str | None = Field(
@@ -220,12 +259,19 @@ class AdapterContext:
     """What relay gives an adapter when it builds one.
 
     ``state_dir`` is the adapter's own directory for this site; ``content`` is
-    relay's content store, where inputs named by digest are.
+    relay's content store, where inputs named by digest are. ``title`` is the
+    site's name as the person sees it (:attr:`SiteEntry.title`); an adapter's
+    sentences name the site by it. It is the site id when not given.
     """
 
     site_id: str
     state_dir: Path
     content: ContentStore
+    title: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.title:
+            object.__setattr__(self, "title", self.site_id)
 
     def secret(self, name: str) -> str | None:
         """Return a secret the person typed on relay's page, such as an API key.
@@ -372,11 +418,11 @@ class ListsLiveJobs(Protocol):
         ...
 
 
-def not_implemented(adapter: str, verb: str) -> Refusal:
+def not_implemented(adapter: str, verb: str, why: str | None = None) -> Refusal:
     """Return the refusal for a verb an adapter does not implement."""
     return Refusal(
         RefusalReason.VERB_NOT_IMPLEMENTED,
-        f"the {adapter} adapter does not implement {verb}",
+        f"the {adapter} adapter does not implement {verb}" + (f": {why}" if why else ""),
         adapter=adapter,
         verb=verb,
     )
@@ -414,6 +460,8 @@ class BaseAdapter[ConfigT: BaseModel]:
     name: ClassVar[str] = "base"
     Config: ClassVar[type[BaseModel]] = EmptyConfig
     implements: ClassVar[frozenset[Verb]] = frozenset({"describe"})
+    # Why the adapter cannot serve a verb it leaves out, for describe and the refusal.
+    not_offered: ClassVar[dict[str, str]] = {}
     # True when the site runs a reviewed package from the package store, not the agent's command.
     runs_packages: ClassVar[bool] = False
     # True when service_runtimes reads JARVIS's record, so a package service picks its own port.
@@ -463,11 +511,30 @@ class BaseAdapter[ConfigT: BaseModel]:
         raise not_implemented(self.name, "files")
 
     async def serve(self, spec: ServiceSpec, *, operation_id: str) -> Endpoint:
-        raise not_implemented(self.name, "serve")
+        raise not_implemented(self.name, "serve", self.not_offered.get("serve"))
 
     async def stop(self, handle: JobHandle) -> JobStatus:
         """Ask a running job to end cleanly (``jarvis execution stop``), and return its status."""
         raise not_implemented(self.name, "stop")
+
+    async def end(self, handle: JobHandle) -> JobStatus:
+        """End a job for relay's cancel: a clean stop first, then the scheduler's cancel.
+
+        :meth:`stop` lets a JARVIS pipeline run its packages' own ``stop()``; relay
+        then waits up to :data:`STOP_WAIT_S` for the job to exit and release its
+        allocation. JARVIS itself cancels a job that has not started, or whose
+        packages declare no ``stop()``. An adapter without :meth:`stop`, a stop
+        that fails, or a job still running after the wait is cancelled.
+        """
+        try:
+            status = await self.stop(handle)
+            deadline = time.monotonic() + STOP_WAIT_S
+            while not status.state.final and time.monotonic() < deadline:
+                await asyncio.sleep(2.0)
+                status = await self.status(handle)
+        except Refusal:
+            return await self.cancel(handle)
+        return status if status.state.final else await self.cancel(handle)
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
         """Return the plan of the package job :meth:`run` would submit, submitting nothing.
@@ -503,12 +570,53 @@ class BaseAdapter[ConfigT: BaseModel]:
         """
         raise not_implemented(self.name, "install")
 
-    async def install_jarvis(self) -> str:
-        """Install jarvis-cd at :data:`clio_relay.jarvis_submit.JARVIS_PIN` in the site home.
+    async def jarvis_home(self) -> str | None:
+        """The site home relay's JARVIS root is under, as the site's shell names it.
 
-        Returns the path of the ``jarvis`` program it linked.
+        ``None`` (the default) when the adapter runs no packages through ``exec``.
         """
-        raise not_implemented(self.name, "install_jarvis")
+        return None
+
+    async def install_jarvis(self) -> str:
+        """Set up the site's JARVIS root (:data:`clio_relay.jarvis_site.SETUP_SCRIPT`).
+
+        Returns the path of the ``jarvis`` program it uses.
+        """
+        from clio_relay import jarvis_submit
+
+        home = await self.jarvis_home()
+        if home is None:
+            raise not_implemented(self.name, "install_jarvis")
+        jarvis = str(getattr(self.config, "jarvis", "") or "")
+        outputs = str(getattr(self.config, "outputs_dir", "") or "")
+        argv = jarvis_submit.setup_command(home, jarvis, outputs)
+        result = await self.exec(argv, timeout_s=None, max_output_bytes=1 << 20)
+        return jarvis_submit.setup_result(
+            result.exit_code, result.stdout + "\n" + result.stderr, site=self.context.title
+        )
+
+    async def site_packages(self, add: str = "", *, force: bool = False) -> str:
+        """Print the packages of the site's JARVIS root, after ``jarvis repo add <add>``.
+
+        It runs :data:`clio_relay.jarvis_site.PACKAGES_SCRIPT`, whose output
+        :func:`clio_relay.jarvis_site.parse_packages` reads.
+        """
+        from clio_relay import jarvis_submit
+
+        home = await self.jarvis_home()
+        if home is None:
+            raise not_implemented(self.name, "packages")
+        jarvis = str(getattr(self.config, "jarvis", "") or "")
+        argv = jarvis_submit.packages_command(home, jarvis, add=add, force=force)
+        result = await self.exec(argv, timeout_s=None, max_output_bytes=1 << 21)
+        if result.exit_code == 0 and not result.stdout_truncated:
+            return result.stdout
+        raise Refusal(
+            RefusalReason.INVALID_ARGUMENTS if add else RefusalReason.UNREACHABLE,
+            f"{'adding ' + add if add else 'listing the packages'} on {self.context.title} "
+            f"failed: {quoted(result.stderr, 'no output')}",
+            exit_code=result.exit_code,
+        )
 
     async def move_queue(self, handle: JobHandle, queue_name: str) -> None:
         """Move a job that still waits in the scheduler's queue to ``queue_name``.

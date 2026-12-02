@@ -5,6 +5,8 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 
 from __future__ import annotations
 
+from clio_relay.jarvis_site import DIGEST_FUNCTIONS, REQUIREMENTS_FUNCTIONS
+
 GRAPH_LOOKUP = (
     'if [ -n "$G" ]; then GS=setting; else\n'
     "  G=${JARVIS_RESOURCE_GRAPH:-}\n"
@@ -49,21 +51,17 @@ SITE_SCRIPT = (
 mode=$1 jarvis=$2 execution=$3 steps=$4
 shift 4
 job=$PWD
-trap 'rc=$?; printf "%s\n" "$rc" > "$job/relay.exitcode"' EXIT
-fail() { echo "clio-relay jarvis: $2" >&2; exit "$1"; }
-case $mode in submit|plan|run|install|check|recheck) ;;
-  *) fail 64 "mode $mode is not submit, plan, run, install, check or recheck" ;;
+fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
+case $mode in submit|plan|install|check|recheck) ;;
+  *) fail 64 "mode $mode is not submit, plan, install, check or recheck" ;;
 esac
 printf '%s\n' "$steps" | tr , '\n' \
   | grep -Evq '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+@[0-9a-f]{64}$' \
-  && fail 64 "the steps $steps are not <repo>.<package>@<sha256>,..."
+  && fail 64 "the steps $steps are not <repo>.<package>@<digest>,..."
 [ -n "$steps" ] || fail 64 "a pipeline needs a package"
-if [ -n "$execution" ]; then
-  printf '%s\n' "$execution" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' \
-    || fail 64 "execution id $execution is not a JARVIS id"
-elif [ "$mode" != run ]; then
-  fail 64 "a $mode needs an execution id"
-fi
+[ -n "$execution" ] || fail 64 "a $mode needs an execution id"
+printf '%s\n' "$execution" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' \
+  || fail 64 "execution id $execution is not a JARVIS id"
 pipeline="$job/relay.pipeline.yaml"
 answers="$job/relay.answers.json"
 if [ "$mode" = install ] || [ "$mode" = recheck ]; then
@@ -74,18 +72,10 @@ if [ "$mode" = install ] || [ "$mode" = recheck ]; then
 fi
 [ $# -eq 0 ] || printf '%s' "$1" > "$pipeline"
 [ -f "$pipeline" ] || fail 66 "the pipeline $pipeline is missing"
-sha() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
-  else shasum -a 256 "$1" | cut -d' ' -f1; fi
-}
-for step in $(printf '%s' "$steps" | tr , ' '); do
-  digest=${step##*@}
-  archive="$job/.relay-package/$digest.tar.gz"
-  [ -f "$archive" ] || fail 66 "the package archive $archive is missing"
-  got=$(sha "$archive")
-  [ "$got" = "$digest" ] || fail 65 "the archive's SHA-256 is $got, not the reviewed $digest"
-done
-home() {
+"""
+    + DIGEST_FUNCTIONS
+    + REQUIREMENTS_FUNCTIONS
+    + r"""home() {
   case $1 in
     "") ;;
     "~") printf '%s' "$HOME" ;;
@@ -94,7 +84,7 @@ home() {
     *) printf '%s' "$HOME/$1" ;;
   esac
 }
-fallback=$(home "${CLIO_RELAY_JARVIS_FALLBACK:-}")
+site=$(home "${CLIO_RELAY_JARVIS_HOME:-}")
 pin=${CLIO_RELAY_JARVIS_PIN:-}
 decisions=$(home "${CLIO_RELAY_JARVIS_DECISIONS:-}")
 G=$(home "${CLIO_RELAY_JARVIS_GRAPH:-}")
@@ -106,7 +96,7 @@ install_env=$(home "${CLIO_RELAY_JARVIS_INSTALL_ENV:-}")
 spack_root=$(home "${CLIO_RELAY_SPACK_ROOT:-}")
 outputs=$(home "${CLIO_RELAY_OUTPUTS:-}")
 bind=${CLIO_RELAY_PLAN:-}
-unset CLIO_RELAY_JARVIS_FALLBACK CLIO_RELAY_JARVIS_PIN CLIO_RELAY_JARVIS_DECISIONS
+unset CLIO_RELAY_JARVIS_HOME CLIO_RELAY_JARVIS_PIN CLIO_RELAY_JARVIS_DECISIONS
 unset CLIO_RELAY_JARVIS_GRAPH CLIO_RELAY_JARVIS_GRAPH_OWN CLIO_RELAY_OUTPUTS CLIO_RELAY_PLAN
 unset CLIO_RELAY_JARVIS_SPACK_ENV CLIO_RELAY_JARVIS_INSTALL_ENV CLIO_RELAY_SPACK_ROOT
 unset JARVIS_ALLOW_LOCAL_BUILD
@@ -118,8 +108,8 @@ unset JARVIS_INSTALL_PLACEMENT_CHECK JARVIS_INSTALL_PLACEMENT_BUILD
 if [ -n "$spack_root" ] && [ -x "$spack_root/bin/spack" ]; then
   export JARVIS_SPACK_ROOT="$spack_root"
 fi
-# The site's own JARVIS record, shared by every per-job root: the resource graph and the
-# install decisions. A graph the site publishes ($JARVIS_RESOURCE_GRAPH) is the site's:
+# The site's own JARVIS record: the resource graph and the install decisions. A graph
+# the site publishes ($JARVIS_RESOURCE_GRAPH) is the site's:
 # JARVIS only reads it, and keeps what it records in relay's site home ($SH).
 if [ -n "$SH" ]; then mkdir -p "$SH"; export JARVIS_SITE_HOME="$SH"; fi
 if [ -n "$JG" ]; then export JARVIS_RESOURCE_GRAPH="$JG"; else unset JARVIS_RESOURCE_GRAPH; fi
@@ -132,132 +122,86 @@ if [ -n "$spack_env" ]; then
   export JARVIS_SPACK_ENV_DIR="$spack_env"
 fi
 # The pip venvs and conda envs JARVIS installs: shared by the install job and the runs,
-# as the Spack env is, since each job has its own JARVIS root.
+# as the Spack env is.
 if [ -n "$install_env" ]; then
   mkdir -p "$install_env"
   export JARVIS_INSTALL_ENV_DIR="$install_env"
 fi
+esc() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+# Each JARVIS step starts with a clio-relay.step.v1 line naming it and this host, so a
+# failure says which step failed and where (jarvis_exits.step_failed).
+step() {
+  printf '{"schema_version":"clio-relay.step.v1","step":"%s","host":"%s"}\n' "$1" \
+    "$(esc "$(uname -n 2>/dev/null)")"
+}
 refuse() {
-  tried=$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')
-  printf '{"missing":"jarvis","reason":"adapter_unavailable","tried":"%s"%s}\n' "$tried" "$2" \
+  printf '{"missing":"jarvis","reason":"adapter_unavailable","tried":"%s"%s}\n' "$(esc "$1")" "$2" \
     > "$job/relay.refusal.json"
   cat "$job/relay.refusal.json" >&2
   fail 69 "$3"
 }
 # Relay runs its pinned JARVIS, or the one the site's setting names by path, and never
-# looks one up on PATH.
+# looks one up on PATH, always in the site's one JARVIS root that relay set up.
+[ -n "$site" ] || refuse "" '' "relay has no CLIO site home here"
+root="$site/jarvis"
 if [ -n "$jarvis" ]; then
   found=$(home "$jarvis")
   [ -f "$found" ] && [ -x "$found" ] \
     || refuse "$found" ',"explicit":true' "the site's jarvis setting $found is not a program"
 else
-  found=$fallback
-  [ -n "$found" ] && [ -f "$found" ] && [ -x "$found" ] \
-    || refuse "$found" '' "relay's jarvis-cd is not installed at ${found:-the site home}"
-  got=$(tr -cd '0-9a-f' < "${found%/*}/pin" 2>/dev/null) || got=
-  [ -z "$pin" ] || [ "$got" = "$pin" ] \
-    || refuse "$found" ",\"pin\":\"$got\"" "relay's jarvis-cd is at ${got:-no pin}, not $pin"
+  found="$site/bin/jarvis"
+  [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "relay has not set up jarvis-cd at $site"
 fi
+got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
+[ -z "$pin" ] || [ "$got" = "$pin" ] || refuse "$found" \
+  ",\"pin\":\"$(esc "$got")\",\"want\":\"$(esc "$pin")\"" \
+  "the site's JARVIS root is at ${got:-no setup}, not $pin"
 # Only relay's pinned JARVIS is known to plan. An older one ignores an unknown +plan and
 # would submit, so any other JARVIS makes no plan and submits unbound.
 plans=; [ -n "$jarvis" ] || [ -z "$pin" ] || plans=1
 printf '%s\n' "$found" > "$job/relay.jarvis"
-root="$job/.relay-jarvis"
-# jarvis-cd's builtin is never registered or resolved, and init records that in the root
-# (no_builtin: true) for JARVIS's own jobs there.
+# The Python JARVIS runs with (its script's shebang), for relay's reads of JSON.
+py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
+case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
+[ -n "$py" ] || py=$(command -v python3 2>/dev/null) || py=
+# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
-# What the pipeline writes (JARVIS's shared directory) lives in the site's outputs
-# directory, outside relay's own: a site clean removes the link, never the outputs.
-shared="$root/shared"
-[ -z "$outputs" ] || shared="$outputs/${job##*/}"
-# Set up once per set of archives: the root keeps the install records and executions.
-# Archives of one repository unpack into one tree, which JARVIS registers once.
-if [ "$(cat "$root/.relay-setup" 2>/dev/null)" != "$steps" ]; then
-  rm -rf "$root"
-  mkdir -p "$root/src" "$shared"
-  [ "$shared" = "$root/shared" ] || ln -sfn "$shared" "$root/shared"
-  "$found" init "$root/config" "$root/private" "$shared" >/dev/null
-  repos=" "
-  for step in $(printf '%s' "$steps" | tr , ' '); do
-    name=${step%@*} digest=${step##*@}
-    repo=${name%%.*}
-    tar -xzf "$job/.relay-package/$digest.tar.gz" -C "$root/src"
-    [ -d "$root/src/$repo/$repo" ] || fail 66 "the archive of $name has no $repo/$repo directory"
-    case $repos in *" $repo "*) ;; *) repos="$repos$repo " ;; esac
-  done
-  for repo in $repos; do
-    requirements="$root/src/$repo/.clio-relay-requirements.txt"
-    # Relay installs a repository's Python requirements only into its own jarvis-cd,
-    # never into the environment of a JARVIS the site's setting names.
-    if [ -z "$jarvis" ] && [ -s "$requirements" ]; then
-      pip="${found%/*}/pip"
-      [ -x "$pip" ] || pip="${found%/*}/venv/bin/pip"
-      [ -x "$pip" ] || fail 69 "relay's jarvis-cd at ${found%/*} has no pip"
-      # Under the bootstrap's lock: concurrent jobs must not install into one venv at once.
-      locked() {
-        if command -v flock >/dev/null 2>&1; then flock "${found%/*}/.relay.lock" "$@"
-        else "$@"; fi
-      }
-      locked "$pip" install --disable-pip-version-check --no-input -r "$requirements" \
-        >>"$job/relay.requirements.log" 2>&1 || {
-        tail -n 20 "$job/relay.requirements.log" >&2
-        listed_now=$(tr '\n' ' ' < "$requirements")
-        fail 1 "installing the Python requirements of $repo failed: $listed_now"
-      }
-    elif [ -n "$jarvis" ] && [ -s "$requirements" ]; then
-      # A JARVIS the site names is the site's environment: relay installs nothing there,
-      # but says which of the repository's requirements it lacks before JARVIS loads it.
-      py="${found%/*}/python"
-      [ -x "$py" ] || py="${found%/*}/venv/bin/python"
-      if [ -x "$py" ]; then
-        lacking=$("$py" -c 'import re, sys
-from importlib import metadata
-try:
-    from packaging.requirements import Requirement
-except ImportError:
-    Requirement = None
-lacking = []
-for line in open(sys.argv[1], encoding="utf-8"):
-    text = line.strip()
-    name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", text)
-    if not name:
-        continue
-    try:
-        version = metadata.version(name.group(0))
-    except metadata.PackageNotFoundError:
-        lacking.append(text)
-        continue
-    if Requirement is not None:
-        try:
-            if not Requirement(text).specifier.contains(version, prereleases=True):
-                lacking.append(text + " (has " + version + ")")
-        except Exception:
-            pass
-print(", ".join(lacking))' "$requirements") || lacking=
-        [ -z "$lacking" ] || fail 1 "the site's jarvis setting $found runs in an environment \
-without the Python requirements of $repo: $lacking. Install them there, or remove the \
-site's jarvis setting so relay uses its own jarvis-cd, which installs them."
-      fi
-    fi
-    # +force, in this job's own root only, so a staged archive always replaces any
-    # repository of its name. builtin never arrives here: relay refuses to stage it.
-    "$found" repo add "$root/src/$repo" +force >/dev/null
-  done
-  printf '%s\n' "$steps" > "$root/.relay-setup"
+# Each step runs only as reviewed: its digest in the root now is the one the person saw.
+for step in $(printf '%s' "$steps" | tr , ' '); do
+  name=${step%@*} digest=${step##*@}
+  repo=${name%%.*} pkg=${name#*.}
+  dir=$(repo_paths | grep -E "/$repo\$" | tail -n 1) || dir=
+  [ -n "$dir" ] && [ -f "$dir/$repo/$pkg/pkg.py" ] \
+    || fail 66 "$name is not in the site's JARVIS root $root"
+  files=$(relay_files "$dir/$repo" "$pkg") || fail 65 "$name holds a symbolic link"
+  now=$(relay_digest "$files")
+  [ "$now" = "$digest" ] || fail 65 "$name's digest on the site is $now, not the reviewed $digest"
+done
+step requirements
+relay_provide "$steps" "$site" "$found" "$jarvis" || exit 1
+# What the pipeline writes is its directory in JARVIS's shared one, which setup put in
+# the site's outputs directory when it has one: <outputs>/<operation id>.
+pname=$(sed -n "s/^name:[[:space:]]*['\"]\{0,1\}\([A-Za-z0-9_.-]*\).*/\1/p" "$pipeline" \
+  | head -n 1)
+[ -n "$pname" ] || fail 66 "the pipeline $pipeline has no name"
+shared=$(root_shared)
+[ -n "$shared" ] || fail 66 "the site's JARVIS root $root names no shared directory"
+if [ -n "$outputs" ]; then
+  real=$(mkdir -p "$outputs" && cd "$outputs" && pwd -P) \
+    || fail 66 "cannot reach the site's outputs directory $outputs"
+  [ "$real" = "$shared" ] || fail 66 "the site's JARVIS root keeps outputs in $shared, \
+not in this site's outputs_dir $real; call install with this site to set it up again"
 fi
-# Where the outputs really are, so relay names them there, never through the link.
+shared="$shared/$pname"
+mkdir -p "$shared"
 printf '%s\n' "$shared" > "$job/relay.shared"
 printf '{"schema_version":"clio-relay.shared.v1","path":"%s"}\n' \
   "$(printf '%s' "$shared" | sed 's/[\\"]/\\&/g')"
 [ -f "$answers" ] && export JARVIS_INSTALL_ANSWERS="$answers"
-keep_report() {
-  printf '%s\n' "$1" | tail -n 1 > "$job/relay.install-report.json.tmp"
-  mv -f "$job/relay.install-report.json.tmp" "$job/relay.install-report.json"
-}
 light() {
   rc=0
+  step check
   out=$("$found" ppl install yaml "$pipeline" +check +json) || rc=$?
-  keep_report "$out"
   [ "$mode" = check ] || [ "$rc" -ne 0 ] || return 0
   printf '%s\n' "$out"
   exit "$rc"
@@ -268,10 +212,8 @@ route() {
   # install_unchecked, or for an install also not_installed with a compute_job build),
   # "login" (an install whose build JARVIS placed on this host, login_limited, with the
   # host free) or "here" (the report is the answer: all there, or a question).
-  py="${found%/*}/python"
-  [ -x "$py" ] || py="${found%/*}/venv/bin/python"
   [ "$2" -eq 3 ] || { echo here; return 0; }
-  [ -x "$py" ] || { echo job; return 0; }
+  [ -n "$py" ] || { echo job; return 0; }
   printf '%s\n' "$1" | tail -n 1 | "$py" -c 'import json, sys
 try:
     report = json.loads(sys.stdin.read())
@@ -294,6 +236,7 @@ login_build() {
   # JARVIS builds on this host under its own limits (ppl install --answers): relay starts
   # it detached and returns at once, sets no limits, and the person's cancel stops it.
   lb="$job/relay.login-build" report=$1
+  step login_build
   pid=$(cat "$lb/pid" 2>/dev/null) || pid=
   if [ -z "$pid" ] || [ -s "$lb/exit_code" ] || ! kill -0 "$pid" 2>/dev/null; then
     rm -rf "$lb"
@@ -307,7 +250,7 @@ st() {
     "$1" "$2" "$$" "${c:-null}" > state.json.tmp && mv -f state.json.tmp state.json
 }
 c=
-echo $$ > pid.tmp && mv -f pid.tmp pid
+printf '%s\n' "$$" > pid.tmp && mv -f pid.tmp pid
 st queued null
 if [ -e cancel ]; then
   echo 143 > exit_code.tmp && mv -f exit_code.tmp exit_code
@@ -320,15 +263,15 @@ else
   "$@" </dev/null >report.json 2>progress.log &
 fi
 c=$!
-echo "$c" > child_pid
-echo "$(ts) running pid $c" >> states
+printf '%s\n' "$c" > child_pid
+printf '%s\n' "$(ts) running pid $c" >> states
 st running null
 ec=0
 wait "$c" || ec=$?
 if [ -e cancel ] && [ "$ec" -ne 0 ]; then s=cancelled
 elif [ "$ec" -eq 0 ]; then s=completed
 else s=failed; fi
-echo "$ec" > exit_code.tmp && mv -f exit_code.tmp exit_code
+printf '%s\n' "$ec" > exit_code.tmp && mv -f exit_code.tmp exit_code
 st "$s" "$ec"
 SUPERVISE
     set -- sh "$lb/supervise.sh" "$lb" "$found" ppl install yaml "$pipeline" \
@@ -346,9 +289,7 @@ SUPERVISE
     [ -n "$pid" ] || fail 1 "JARVIS's build on this host did not start: $(cat "$lb/supervisor.log")"
   fi
   rm -f "$job/relay.install.json"
-  py="${found%/*}/python"
-  [ -x "$py" ] || py="${found%/*}/venv/bin/python"
-  "$py" -c 'import json, socket, sys
+  "${py:-python3}" -c 'import json, socket, sys
 try:
     log = json.loads(sys.argv[3]).get("log")
 except (ValueError, AttributeError):
@@ -364,19 +305,15 @@ if [ "$mode" = recheck ] || [ "$mode" = install ]; then
   # host, and under the site's login_limited choice checks here within its limits. Its
   # report says where the rest goes (route): a job, its build here, or nowhere.
   rc=0
+  step check
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" +check +json) || rc=$?
   where=$(route "$out" "$rc")
   [ "$where" != login ] || login_build "$out"
   if [ "$where" != job ]; then
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] && keep_report "$out"
     rm -f "$job/relay.install.json"
     printf '%s\n' "$out"
     exit "$rc"
   fi
-fi
-if [ "$mode" = run ]; then
-  "$found" ppl run yaml "$pipeline" ${execution:+--execution-id "$execution"} +json
-  exit 0
 fi
 plan() {
   # JARVIS plans the submit without making it: no Spack, no job and no record. The
@@ -389,7 +326,7 @@ plan() {
   if grep -qF '"schema_version":"jarvis.submit-plan.v1"' "$job/relay.plan.json.tmp"; then
     tail -n 1 "$job/relay.plan.json.tmp" > "$job/relay.plan.json"
   else
-    rm -f "$job/relay.plan.json"
+    rm -f "$job/relay.plan.json"; tail -n 1 "$job/relay.plan.json.tmp" >&2
   fi
   rm -f "$job/relay.plan.json.tmp"
 }
@@ -406,10 +343,11 @@ rc=0
 if [ "$mode" = install ] || [ "$mode" = recheck ]; then
   # Each install round is its own execution, as JARVIS refuses to reuse one.
   base=$execution n=1
-  while ls -d "$root"/shared/*/executions/"$execution" >/dev/null 2>&1; do
+  while [ -e "$shared/executions/$execution" ]; do
     n=$((n + 1)); execution=$base-$n
   done
   check=; [ "$mode" = install ] || check=+check
+  step install_submit
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" $check \
     +submit --execution-id "$execution" +json) || rc=$?
   saved=relay.install.json
@@ -417,15 +355,14 @@ else
   # JARVIS checks the pipeline's coupling and rules; relay keeps its answer, and the
   # connector starts on the first host of the service it names.
   crc=0
+  step pipeline_check
   "$found" ppl check yaml "$pipeline" +json > "$job/relay.check.json.tmp" || crc=$?
   mv -f "$job/relay.check.json.tmp" "$job/relay.check.json"
   if [ "$crc" -ne 0 ]; then
     cat "$job/relay.check.json"
     exit "$crc"
   fi
-  py="${found%/*}/python"
-  [ -x "$py" ] || py="${found%/*}/venv/bin/python"
-  if [ -x "$py" ]; then
+  if [ -n "$py" ]; then
     "$py" -c 'import json, sys
 d = json.load(open(sys.argv[1]))
 s = (d.get("services") or [{}])[0]
@@ -450,13 +387,14 @@ print(f if isinstance(f, int) and not isinstance(f, bool) else 0)' \
       ;;
   esac
   [ ! -f "$job/relay.plan.json" ] || cat "$job/relay.plan.json"
+  step submit
   out=$(JARVIS_INSTALL_ON_LOAD=check "$found" ppl submit "$pipeline" \
     --execution-id "$execution" ${sealed:+--plan_sha256 "$sealed"} +json) || rc=$?
   saved=relay.submission.json
 fi
 printf '%s\n' "$out"
 # Exit 3 stopped JARVIS before sbatch: its stdout is the jarvis.install report.
-if [ "$rc" -eq 3 ]; then keep_report "$out"; exit 3; fi
+if [ "$rc" -eq 3 ]; then exit 3; fi
 [ "$rc" -eq 0 ] || exit "$rc"
 printf '%s\n' "$out" | tail -n 1 > "$job/$saved.tmp"
 mv -f "$job/$saved.tmp" "$job/$saved"
@@ -464,42 +402,42 @@ mv -f "$job/$saved.tmp" "$job/$saved"
 )
 """The site script. ``bash -c SITE_SCRIPT <$0> <mode> <jarvis> <execution> <steps>
 [<answers JSON>] [<pipeline YAML>]``, run in the job directory. ``steps`` is
-``<repo>.<package>@<sha256>,...`` (:func:`steps_argument`).
+``<repo>.<package>@<digest>,...`` (:func:`steps_argument`).
 
-It checks each archive's SHA-256 against the reviewed one and picks JARVIS by
-absolute path, never from ``PATH``: the path the site's setting names when it
-names one, else ``$CLIO_RELAY_JARVIS_FALLBACK``, relay's pinned jarvis-cd,
-whose ``pin`` file must say ``$CLIO_RELAY_JARVIS_PIN``. When that JARVIS is
-missing or at another pin it writes ``relay.refusal.json`` (with ``explicit``
-or ``pin`` when they apply) and exits 69. A relative path is from the home
-directory. ``$CLIO_RELAY_JARVIS_GRAPH`` (the site's ``jarvis_graph`` setting) or,
-without it, the graph the site publishes as ``$JARVIS_RESOURCE_GRAPH``, else
-``$CLIO_RELAY_JARVIS_GRAPH_OWN`` (:data:`GRAPH_LOOKUP`), and
-``$CLIO_RELAY_JARVIS_DECISIONS``,
-``$CLIO_RELAY_JARVIS_SPACK_ENV`` and ``$CLIO_RELAY_JARVIS_INSTALL_ENV`` become
-``JARVIS_RESOURCE_GRAPH``, ``JARVIS_SPACK_DECISIONS``, ``JARVIS_SPACK_ENV_DIR``
-and ``JARVIS_INSTALL_ENV_DIR`` (:func:`site_environment`), and the directory of
-``$CLIO_RELAY_JARVIS_GRAPH_OWN`` becomes ``JARVIS_SITE_HOME``, where JARVIS keeps
-what it records over a named graph.
-When the CLIO Spack is on the site,
-``$CLIO_RELAY_SPACK_ROOT`` becomes ``JARVIS_SPACK_ROOT`` (only when its
-``bin/spack`` is there). The script unsets
-``JARVIS_ALLOW_LOCAL_BUILD`` and JARVIS's placement variables: where checks and
-builds run is the site's answer to JARVIS's ``install_placement`` question, and
-relay sets no placement and no limits. It unpacks the
-archives into the job's private
-JARVIS root and registers each repository once, once per set of archives. Before
-it registers one whose archive lists Python requirements
-(:data:`~clio_relay.jarvis_site.REQUIREMENTS_FILE`), it installs them with relay's
-jarvis-cd ``pip`` (only for relay's own JARVIS, logged in
-``relay.requirements.log``, under the ``.relay.lock`` the bootstrap holds, so
-two jobs never install into that venv at once), and fails with exit 1 when that
-install fails. It writes where JARVIS's shared directory really is (the site's
-outputs directory when it has one) to ``relay.shared`` and prints it as a
-``clio-relay.shared.v1`` line, so relay names outputs there and never through
-the job root's link (:func:`~clio_relay.jarvis_submit.shared_dir`).
+It picks JARVIS by absolute path, never from ``PATH``: the path the site's
+setting names when it names one, else ``<$CLIO_RELAY_JARVIS_HOME>/bin/jarvis``,
+relay's pinned jarvis-cd. It runs every JARVIS call in the site's one root,
+``<$CLIO_RELAY_JARVIS_HOME>/jarvis``, whose ``relay.pin`` must say
+``$CLIO_RELAY_JARVIS_PIN`` (:func:`clio_relay.jarvis_site.site_pin`). When that
+JARVIS is missing or the root is not set up at the pin it writes
+``relay.refusal.json`` (with ``explicit`` or ``pin`` when they apply) and exits
+69. Then it recomputes each step's digest in the root
+(:data:`clio_relay.jarvis_site.DIGEST_FUNCTIONS`) and exits 65 when one differs
+from the reviewed digest, or holds a symbolic link; 66 when the root has no
+such package. Then, as its ``requirements`` step, it provides each step's repository's Python
+requirements, which that digest covers (:data:`clio_relay.jarvis_site.REQUIREMENTS_FUNCTIONS`),
+so JARVIS's checks and the job's START see the same ones and none is installed before a review.
+A relative path is from the home directory. ``$CLIO_RELAY_JARVIS_GRAPH`` (the site's
+``jarvis_graph`` setting) or, without it, the graph the site publishes as
+``$JARVIS_RESOURCE_GRAPH``, else ``$CLIO_RELAY_JARVIS_GRAPH_OWN`` (:data:`GRAPH_LOOKUP`), and
+``$CLIO_RELAY_JARVIS_DECISIONS``, ``$CLIO_RELAY_JARVIS_SPACK_ENV`` and
+``$CLIO_RELAY_JARVIS_INSTALL_ENV`` become ``JARVIS_RESOURCE_GRAPH``, ``JARVIS_SPACK_DECISIONS``,
+``JARVIS_SPACK_ENV_DIR`` and ``JARVIS_INSTALL_ENV_DIR`` (:func:`site_environment`), and the
+directory of ``$CLIO_RELAY_JARVIS_GRAPH_OWN`` becomes ``JARVIS_SITE_HOME``, where JARVIS keeps
+what it records over a named graph. When the CLIO Spack is on the site,
+``$CLIO_RELAY_SPACK_ROOT`` becomes ``JARVIS_SPACK_ROOT`` (only when its ``bin/spack`` is there).
+The script unsets ``JARVIS_ALLOW_LOCAL_BUILD`` and JARVIS's placement variables: where checks
+and builds run is the site's answer to JARVIS's ``install_placement`` question, and relay sets
+no placement and no limits.
+It writes the pipeline's directory in JARVIS's shared one (which setup put in the site's outputs
+directory, and which it refuses when the site's outputs directory is now another) to
+``relay.shared`` and prints it as a ``clio-relay.shared.v1`` line, so relay names outputs there
+(:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
-resource graph selects. Then it hands the pipeline to JARVIS:
+resource graph selects. Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
+``step`` (``requirements``, ``check``, ``login_build``, ``install_submit``, ``pipeline_check``
+or ``submit``) and this ``host``, so a failure names the step it stopped at
+(:func:`~clio_relay.jarvis_exits.step_failed`). Then it hands the pipeline to JARVIS:
 
 - ``submit`` first runs the light ``ppl install +check`` and stops as below
   unless it says the software is all there. Then it runs ``ppl check +json``
@@ -541,20 +479,21 @@ resource graph selects. Then it hands the pipeline to JARVIS:
   line as ``relay.install.json``;
   ``recheck`` is ``install`` with ``+check``: the job only checks, and it never
   builds here;
-- ``run`` runs ``ppl run`` in place;
 - ``check`` runs only the light ``ppl install +check``, for an install ahead of
   any run: it exits 0 with the report when the software is all there, else 3.
+  Adapters run it in a scratch directory, never the job's: a check leaves no
+  record of the job.
 
 The light check runs no Spack: JARVIS answers from the ``install-check.json``
 record a job's check wrote, while its inputs match, else ``install_unchecked``.
 When it exits 3 (software to install, a question, or no record), the script
-writes its report to ``relay.install-report.json``, prints it and exits 3; a
+prints its report and exits 3; a
 site where JARVIS finds no Spack is one of those questions (``spack_missing``,
 whose candidates are the site's Spacks JARVIS found). ``ppl submit``'s own
-exit 3 prints the same report, kept the same way.
+exit 3 prints the same report.
 Answers already given reach every check through
 ``JARVIS_INSTALL_ANSWERS``. Exit 4 (JARVIS refused to build where it was asked,
 outside an allocation or on a login host too busy for its limits) passes through
-unchanged; relay reports it with :func:`build_refused` and never retries it. The
-exit code is also written to ``relay.exitcode``.
+unchanged; relay reports it with :func:`build_refused` and never retries it.
+The job's own outcome is JARVIS's execution record, never this script's exit.
 """

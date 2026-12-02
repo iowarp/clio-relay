@@ -35,6 +35,7 @@ from clio_relay.jobs.handles import FileAccess, JobHandle, JobState, JobStatus, 
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted
 
 log = logging.getLogger(__name__)
 
@@ -188,7 +189,7 @@ class IriAdapter(BaseAdapter[IriConfig]):
                 raise Refusal(
                     RefusalReason.NEEDS_SIGN_IN,
                     f"the token command {command[0]} gave no token: "
-                    f"{(result.stderr or result.stdout).strip()[-300:]}",
+                    f"{quoted(result.stderr or result.stdout, 'no output')}",
                     provider=self.config.identity,
                 )
             return token

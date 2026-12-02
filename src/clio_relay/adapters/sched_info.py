@@ -52,6 +52,23 @@ LIMIT_KEYS: tuple[str, ...] = (
 _STATES = {"up": "UP", "down": "DOWN", "drain": "DRAIN", "inact": "INACTIVE"}
 """sinfo's ``%a`` in Slurm's state words, which JARVIS uses for every scheduler."""
 
+NODE_KEYS: tuple[str, ...] = (
+    "allocated_nodes",
+    "idle_nodes",
+    "other_nodes",
+    "total_nodes",
+    "cpus_per_node",
+    "sockets_per_node",
+    "cores_per_socket",
+    "threads_per_core",
+    "physical_cores_per_node",
+    "memory_mb_per_node",
+    "gpus_per_node",
+    "heterogeneous",
+)
+"""The node keys JARVIS gives every partition on every scheduler (jarvis-cd's
+``queues.NODE_KEYS``). One it could not read is null and in ``nodes_unknown``, never 0."""
+
 
 def report(text: str) -> dict[str, Any] | None:
     """Return the ``jarvis.sched-info.v1`` document in ``text``, or None."""
@@ -96,29 +113,46 @@ def partitions(document: dict[str, Any] | None) -> list[PartitionInfo]:
         limits = cast(dict[str, Any], raw_limits) if isinstance(raw_limits, dict) else {}
         raw_unknown: object = entry.get("limits_unknown")
         raw_source: object = entry.get("limits_source")
+        raw_nodes_unknown: object = entry.get("nodes_unknown")
+        raw_nodes_source: object = entry.get("nodes_source")
+        scope: object = entry.get("nodes_scope")
+        heterogeneous: object = entry.get("heterogeneous")
         state: object = limits.get("state")
         min_nodes = _int(limits.get("min_nodes"))
         found.append(
             PartitionInfo(
                 name=name,
                 default=bool(entry.get("default")),
-                nodes=_int(entry.get("total_nodes")) or 0,
+                nodes=_int(entry.get("total_nodes")),
                 cpus_per_node=_int(entry.get("cpus_per_node")),
                 sockets=_int(entry.get("sockets_per_node")),
                 cores_per_socket=_int(entry.get("cores_per_socket")),
                 threads_per_core=_int(entry.get("threads_per_core")),
                 physical_cores=_int(entry.get("physical_cores_per_node")),
-                heterogeneous=entry.get("heterogeneous") is True,
+                heterogeneous=heterogeneous if isinstance(heterogeneous, bool) else None,
                 memory_mb=_int(entry.get("memory_mb_per_node")),
+                gpus_per_node=_int(entry.get("gpus_per_node")),
                 max_time=str(max_time) if max_time is not None else None,
                 max_time_s=_int(entry.get("max_time_s")),
                 # Slurm's MinNodes=0 means no minimum: a job still has one node.
                 min_nodes=max(min_nodes, 1) if min_nodes is not None else None,
                 # "UNLIMITED" is no per-job limit.
                 max_nodes=_int(limits.get("max_nodes")),
-                allocated=_int(entry.get("allocated_nodes")) or 0,
-                idle=_int(entry.get("idle_nodes")) or 0,
-                other=_int(entry.get("other_nodes")) or 0,
+                # An unread count stays None: 0 free nodes would read as a fact.
+                allocated=_int(entry.get("allocated_nodes")),
+                idle=_int(entry.get("idle_nodes")),
+                other=_int(entry.get("other_nodes")),
+                nodes_scope=scope if isinstance(scope, str) and scope else None,
+                nodes_unknown=(
+                    [str(key) for key in cast(list[object], raw_nodes_unknown)]
+                    if isinstance(raw_nodes_unknown, list)
+                    else None
+                ),
+                nodes_source=(
+                    cast(dict[str, Any], raw_nodes_source)
+                    if isinstance(raw_nodes_source, dict)
+                    else None
+                ),
                 gres=_names(entry.get("gres")),
                 state=state if isinstance(state, str) and state else None,
                 limits=limits,
@@ -142,11 +176,39 @@ The last field, ``%s``, is the nodes one job may ask for (``min-max``), which
 JARVIS reads from ``scontrol show partition`` into each partition's ``limits``.
 """
 SINFO_COMMAND = f"sinfo --noheader --format={SINFO_FORMAT}"
+SINFO_NODE_FIELDS = {
+    "allocated_nodes": "%F",
+    "idle_nodes": "%F",
+    "other_nodes": "%F",
+    "total_nodes": "%F",
+    "cpus_per_node": "%c",
+    "memory_mb_per_node": "%m",
+    "gpus_per_node": "%G",
+    "sockets_per_node": "%X",
+    "cores_per_socket": "%Y",
+    "threads_per_core": "%Z",
+    "physical_cores_per_node": "%X*%Y",
+}
+"""The sinfo field each node key comes from, as JARVIS's ``nodes_source`` names them."""
 
 
 def _count(text: str) -> int | None:
     text = text.rstrip("+")
     return int(text) if text.isdigit() else None
+
+
+def _gres_gpus(gres: str) -> int | None:
+    """GPUs in a Slurm GRES string (``gpu:a100:4(S:0-1),nvme:1`` is 4, ``(null)`` 0), as JARVIS."""
+    if gres in ("", "(null)"):
+        return 0
+    total = 0
+    for item in re.sub(r"\([^)]*\)", "", gres).split(","):
+        parts = item.strip().split(":")
+        if parts[0] == "gpu":
+            if len(parts) < 2 or not parts[-1].isdigit():
+                return None
+            total += int(parts[-1])
+    return total
 
 
 def _job_size(text: str) -> dict[str, Any]:
@@ -250,6 +312,7 @@ def sinfo_partitions(text: str) -> list[dict[str, Any]]:
                 "threads_per_core": None,
                 "physical_cores_per_node": None,
                 "memory_mb_per_node": None,
+                "gpus_per_node": None,
                 "gres": None,
                 "heterogeneous": False,
             },
@@ -264,6 +327,7 @@ def sinfo_partitions(text: str) -> list[dict[str, Any]]:
         line: dict[str, int | None] = {
             "cpus_per_node": _count(fields[4]),
             "memory_mb_per_node": _count(fields[5]),
+            "gpus_per_node": _gres_gpus(fields[6]),
         }
         if len(fields) >= 10:
             line["sockets_per_node"] = _count(fields[7])
@@ -284,6 +348,15 @@ def sinfo_partitions(text: str) -> list[dict[str, Any]]:
             entry["gres"] = fields[6]
     for name, entry in merged.items():
         entry.update(_finish_limits({**known[name], "total_nodes": (entry["total_nodes"], "%F")}))
+        entry["nodes_scope"] = "partition"
+        entry["nodes_unknown"] = [key for key in NODE_KEYS if entry[key] is None]
+        entry["nodes_source"] = {
+            "provider": "slurm",
+            "command": SINFO_COMMAND,
+            "fields": {
+                key: field for key, field in SINFO_NODE_FIELDS.items() if entry[key] is not None
+            },
+        }
     return list(merged.values())
 
 
@@ -298,6 +371,7 @@ def site_facts(document: dict[str, Any] | None) -> dict[str, Any]:
         "account",
         "in_allocation",
         "observed_at",
+        "installed",
     )
     facts: dict[str, Any] = {key: document.get(key) for key in keys if key in document}
     facts["site_skills"] = document.get("site_skills") or []

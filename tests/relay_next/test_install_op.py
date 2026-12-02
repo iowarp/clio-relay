@@ -16,8 +16,9 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from clio_relay import install_wording, jarvis_exits, jarvis_report, jarvis_submit
+from clio_relay import install_failures, install_wording, jarvis_exits, jarvis_report, jarvis_submit
 from clio_relay.adapters.hooks import ask_text
+from clio_relay.jarvis_site import site_pin
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -41,7 +42,7 @@ def _report(satisfied: bool) -> dict[str, Any]:
     return {
         "schema_version": jarvis_submit.INSTALL_REPORT_SCHEMA,
         "satisfied": satisfied,
-        "installers": {"spack": {"packages": {"pkg": package}}},
+        "installers": {"spack": {"packages": {"hello": package}}},
         "issues": [],
     }
 
@@ -93,10 +94,14 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Site]:
     async def run(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> JobHandle:
         raise AssertionError("an install launches no app")
 
+    async def site_packages(self: FixtureAdapter, add: str = "", *, force: bool = False) -> str:
+        return '@@repos {"schema_version": "jarvis.repos.v1", "repos": []}'
+
     for name, value in {
         "install_check": install_check,
         "install": install,
         "install_jarvis": install_jarvis,
+        "site_packages": site_packages,
         "status": status,
         "run": run,
     }.items():
@@ -194,7 +199,7 @@ def test_the_still_missing_refusal_keeps_jarvis_s_subject_and_question() -> None
     keys = jarvis_report.missing_keys(report)
     assert keys == ["container:pkg:docker.io/library/alpine:3.20"]
     refusal = jarvis_report.still_missing(report, keys, site="Ares")
-    assert refusal.reason == RefusalReason.SUBMIT_FAILED
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
     assert refusal.data["kind"] == jarvis_report.STILL_MISSING
     assert refusal.data["issues"] == [issue]
     assert refusal.message == (
@@ -213,8 +218,8 @@ def test_a_site_without_jarvis_gets_it_first(relay_paths: RelayPaths, site: _Sit
         service = RelayService(relay_paths)
         record = await install_op.start(service, "fx", SPEC)
         (ask,) = service.outstanding(service.operation(record.operation_id))
-        assert ask.binding["jarvis"] == jarvis_submit.JARVIS_PIN
-        assert ask.message == "Install jarvis-cd on fx?"
+        assert ask.binding["jarvis"] == site_pin()
+        assert ask.message == "Set up JARVIS on fx?"
         await _approve(service, record.operation_id)
         done = service.operation(record.operation_id)
         assert done.state == OperationState.COMPLETED, done
@@ -224,9 +229,9 @@ def test_a_site_without_jarvis_gets_it_first(relay_paths: RelayPaths, site: _Sit
     asyncio.run(scenario())
 
 
-def test_a_site_jarvis_cannot_submit_to_fails_typed(relay_paths: RelayPaths, site: _Site) -> None:
+def test_a_site_refusing_the_install_fails_typed(relay_paths: RelayPaths, site: _Site) -> None:
     async def scenario() -> None:
-        site.refuse = jarvis_exits.install_only_refused("local", site="fx")
+        site.refuse = Refusal(RefusalReason.ADAPTER_UNAVAILABLE, "fx cannot install")
         add_site(relay_paths)
         service = RelayService(relay_paths)
         record = await install_op.start(service, "fx", SPEC)
@@ -238,13 +243,10 @@ def test_a_site_jarvis_cannot_submit_to_fails_typed(relay_paths: RelayPaths, sit
     asyncio.run(scenario())
 
 
-def test_install_takes_a_package_and_an_adapter_that_installs(relay_paths: RelayPaths) -> None:
+def test_install_needs_an_adapter_that_installs(relay_paths: RelayPaths) -> None:
     async def scenario() -> None:
         add_site(relay_paths)
         service = RelayService(relay_paths)
-        with pytest.raises(Refusal) as no_steps:
-            await install_op.start(service, "fx", JobSpec(executable="echo"))
-        assert no_steps.value.reason == RefusalReason.INVALID_SPEC
         with pytest.raises(Refusal) as cannot:
             await install_op.start(service, "fx", SPEC)
         assert cannot.value.reason == RefusalReason.VERB_NOT_IMPLEMENTED
@@ -268,7 +270,7 @@ def test_install_is_a_task_tool_that_changes_the_site(relay_paths: RelayPaths) -
 
 def test_the_install_ask_says_no_run_follows() -> None:
     report = _report(False)
-    names = {"pkg": "demo.hello"}
+    names = {"hello": "demo.hello"}
     alone = install_wording.install_message(
         report, site="Ares", package="demo.hello", names=names, walltime=None, run=False
     )
@@ -305,6 +307,33 @@ def test_the_install_ask_names_each_method_jarvis_resolved() -> None:
     refusal = jarvis_report.install_needed(report, site="Ares")
     assert "JARVIS installs 3 package(s)" in refusal.message
     assert "relay asks them" in refusal.message
+
+
+def test_the_install_ask_names_the_provider_spack_picked_for_each_virtual() -> None:
+    picked = [
+        {"virtual": "fftw-api", "name": "fftw", "version": "2.1.5", "status": "installed"},
+        {"virtual": "mpi", "name": "openmpi", "version": "5.0.5", "status": "installed"},
+    ]
+    report: dict[str, Any] = {
+        "installers": {
+            "spack": {
+                "packages": {
+                    "mpb": {
+                        "status": "missing",
+                        "spec": "mpb",
+                        "mpi": {"name": "openmpi", "version": "5.0.5"},
+                        "providers": picked,
+                    }
+                }
+            }
+        },
+        "issues": [],
+    }
+    assert jarvis_report.build_facts(report)[0]["providers"] == picked
+    message = install_wording.install_message(
+        report, site="Ares", package="demo.mpb", names={}, walltime=None
+    )
+    assert "It builds against openmpi 5.0.5. Spack picks fftw 2.1.5 for fftw-api." in message
 
 
 def test_the_install_ask_states_jarvis_s_no_site_copy_fact() -> None:
@@ -485,14 +514,12 @@ def test_the_check_exit_is_the_install_report_or_a_typed_refusal() -> None:
     assert jarvis_exits.checked(f"noise\n{line}\n")["satisfied"] is True
     with pytest.raises(Refusal) as unreadable:
         jarvis_exits.checked("no report")
-    assert unreadable.value.reason == RefusalReason.SUBMIT_FAILED
+    assert unreadable.value.reason == RefusalReason.INSTALL_FAILED
     missing = line.replace("true", "false")
     with pytest.raises(Refusal) as needed:
         jarvis_exits.refuse(3, missing, "", spec=SPEC, site="fx", install_walltime_s=3600)
     assert needed.value.data["needs"] == jarvis_submit.NEEDS_INSTALL
     jarvis_exits.refuse(0, line, "", spec=SPEC, site="fx", install_walltime_s=3600)
-    refused = jarvis_exits.install_only_refused("local", site="fx")
-    assert refused.data["needs"] == "a Slurm site"
 
 
 def test_a_failed_jarvis_command_says_jarvis_error_not_its_notices() -> None:
@@ -506,6 +533,29 @@ def test_a_failed_jarvis_command_says_jarvis_error_not_its_notices() -> None:
     )
     assert jarvis_exits.failure_text("usage only", " stderr says why \n") == "stderr says why"
     assert jarvis_exits.failure_text(" only stdout \n", "") == "only stdout"
+    # +json sends JARVIS's logs, its error among them, to stderr
+    logged = "Error: Missing required configuration parameters for demo.req: input\n"
+    assert jarvis_exits.failure_text('{"report": 1}', logged) == logged.strip()
+
+
+def test_a_failed_step_quotes_jarvis_text_whole() -> None:
+    said = "Error: the cause\n" + "\n".join(f"  menu line {n:04d} " + "x" * 60 for n in range(60))
+    step = '{"schema_version":"clio-relay.step.v1","step":"check","host":"h"}'
+    refusal = jarvis_exits.step_failed(1, step, said, site="fx", install=True)
+    assert refusal.reason == RefusalReason.INSTALL_FAILED
+    assert refusal.message.endswith(said)
+    assert jarvis_exits.quoted(f"{step}\n{said}") == said
+
+
+def test_relay_quotes_a_failure_whole_wherever_the_cause_sits() -> None:
+    said = "Error: the cause\n" + "\n".join(f"  line {n:04d} " + "x" * 60 for n in range(60))
+    assert install_failures.outcome([], output=said)[0] == said
+    assert jarvis_submit.execution_failed("stop", said).message.endswith(said)
+    with pytest.raises(Refusal) as raised:
+        jarvis_submit.setup_result(1, said, site="fx")
+    assert raised.value.message.endswith(said)
+    assert jarvis_submit.jarvis_refused(said, site="fx", what="it").message.endswith(said)
+    assert jarvis_exits.quoted(b"", "no output") == "no output"
 
 
 @pytest.mark.parametrize("exit_code", [0, jarvis_submit.EXIT_DECISION])
@@ -596,7 +646,7 @@ def test_the_install_ask_names_the_install_settings_given() -> None:
         report,
         site="Ares",
         package="demo.hello",
-        names={"pkg": "demo.hello"},
+        names={"hello": "demo.hello"},
         settings=[(question, "/mnt/scratch/u/tmp")],
     )
     assert f"{question} /mnt/scratch/u/tmp" in said

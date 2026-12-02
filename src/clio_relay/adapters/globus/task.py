@@ -60,15 +60,22 @@ def relay_task(payload: "dict[str, Any]") -> "dict[str, Any]":  # noqa: C901, PL
         os.replace(tmp, state_path)
         return state
 
-    def tail(path: str, limit: int = 4096) -> str:
+    def tail(path: str, limit: int = 65536) -> str:
+        # The result travels through Globus Compute, so it carries at most ``limit``
+        # bytes and says so; the whole file is among the job's outputs.
         try:
             with open(path, "rb") as handle:
                 handle.seek(0, os.SEEK_END)
                 size = handle.tell()
                 handle.seek(max(0, size - limit))
-                return handle.read().decode("utf-8", errors="replace")
+                text = handle.read().decode("utf-8", errors="replace")
         except OSError:
             return ""
+        if size > limit:
+            return (
+                f"[the last {limit} of {size} bytes of {path}, which is among the outputs]\n{text}"
+            )
+        return text
 
     def outputs() -> "list[dict[str, Any]]":
         found: list[dict[str, Any]] = []

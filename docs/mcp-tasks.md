@@ -100,7 +100,7 @@ answered, and `clio-relay asks` answers it from a terminal.
 
 ## tools that confirm themselves
 
-`run`, `serve`, `exec` and `site_clean` confirm their own side effects. Each
+`run`, `serve`, `exec`, `cancel` and `site_clean` confirm their own side effects. Each
 declares it in its tool `_meta` as `io.iowarp/confirm: {"version": 1}`. A host
 can then skip its own permission prompt for such a call and say so in the
 request's `params._meta` with `io.iowarp/confirm: "server"`. For that call
@@ -111,8 +111,11 @@ relay asks the person exactly once, with a typed form:
   the job is submitted);
 - approval to spend an allocation and a package review fold into the same form;
   a sign-in stays its own ask, since it is a page, not a choice;
-- `run(cancel=...)` and `serve(stop=...)` get a form of their own, and `exec`
-  asks for that command on a site with no guard. `exec_read` never asks.
+- `cancel`, `run(cancel=...)` and `serve(stop=...)` get a form of their own,
+  except the cancel of a run with `pilot: true`: its card said it ends when
+  its rate settles, so that yes covers the end and the cancel settles
+  `not_needed`. `exec` asks for that command on a site with no guard.
+  `exec_read` never asks.
 - `site_clean` always asks, flagged or not, naming what goes and what stays.
 
 A declined form stops the job before anything is submitted. A client

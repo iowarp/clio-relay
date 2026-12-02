@@ -213,6 +213,14 @@ def register_adapter_routes(
 
         return await _answer(action)
 
+    @app.post(f"{prefix}/plan", dependencies=[auth_dependency])
+    async def adapter_plan(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            adapter, spec = _staged(ctx, body)
+            return await adapter.plan_job(spec, operation_id=_text(body, "operation_id"))
+
+        return await _answer(action)
+
     @app.post(f"{prefix}/status", dependencies=[auth_dependency])
     async def adapter_status(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
@@ -267,6 +275,14 @@ def register_adapter_routes(
     async def adapter_install_jarvis(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
             return await _site_adapter(ctx, body).install_jarvis()
+
+        return await _answer(action)
+
+    @app.post(f"{prefix}/packages", dependencies=[auth_dependency])
+    async def adapter_packages(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            add, force = str(body.get("add") or ""), body.get("force") is True
+            return await _site_adapter(ctx, body).site_packages(add, force=force)
 
         return await _answer(action)
 

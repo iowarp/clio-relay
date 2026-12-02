@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from clio_relay import jarvis_submit
-from clio_relay.adapters.base import BaseAdapter
-from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, charge_steps
+from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, charge_steps, explain_approval
 from clio_relay.jobs.records import OperationRecord
-from clio_relay.jobs.refusals import Refusal
 from clio_relay.jobs.spec import Layout, PackageRef
 from clio_relay.sites.models import SiteEntry
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
+
+PILOT_LINE = (
+    "- A pilot: it ends when its rate settles. This yes covers ending it then, so "
+    "the agent's cancel asks nothing more."
+)
 
 
 def _duration(seconds: float) -> str:
@@ -101,7 +103,12 @@ def _sizing_lines(charge: Charge) -> list[str]:
 
 
 def approval_message(
-    action: str, site: SiteEntry, charge: Charge, steps: Sequence[PackageRef] = ()
+    action: str,
+    site: SiteEntry,
+    charge: Charge,
+    steps: Sequence[PackageRef] = (),
+    *,
+    pilot: bool = False,
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
@@ -110,6 +117,8 @@ def approval_message(
     node-hours, queue). A pipeline's steps share the allocation; a list after
     the nodes line says which nodes (``host_slice``) each gets. When the job
     says why it asks for that layout, a "Why" line and its alternatives follow.
+    A pilot (``JobSpec.pilot``) says it ends when its rate settles, so the yes
+    covers the agent's cancel then (:data:`PILOT_LINE`).
     Then why relay asks and where the person changes that. It is plain
     Markdown, kept short so a client's question card shows it without
     scrolling.
@@ -160,35 +169,20 @@ def approval_message(
             walltime,
             queue,
             *_sizing_lines(charge),
+            *([PILOT_LINE] if pilot else []),
             "",
             f"{why} {change}",
         ]
     )
 
 
-def bootstraps_jarvis(service: RelayService, site: SiteEntry, adapter: str) -> bool:
-    """Say whether relay would install its own jarvis-cd for ``adapter`` on ``site``.
-
-    It does when the adapter has the hook and the site's settings name no
-    jarvis-cd of the site's own.
-    """
-    try:
-        found = service.adapter_named(site, adapter)
-    except Refusal:
-        return False
-    hook = "install_jarvis"
-    if getattr(type(found), hook, None) is getattr(BaseAdapter, hook):
-        return False
-    return not getattr(found.config, "jarvis", "x")
-
-
-def jarvis_line(site: SiteEntry) -> str:
-    """The sentence a package review adds when its yes also covers relay's jarvis-cd."""
-    return (
-        f"If {site.title} has no jarvis-cd of relay's yet, a yes also lets relay install "
-        f"jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} in a virtual environment under the CLIO "
-        "home there, which needs the site to reach github.com."
-    )
+def _review_title(binding: dict[str, Any], site: SiteEntry) -> str:
+    """Head a review's choice with what it reviews, such as ``Review lammps 1.2 on Ares``."""
+    listed = binding.get("packages")
+    if isinstance(listed, list):
+        return f"Review {len(cast(list[Any], listed))} packages on {site.title}"
+    named = " ".join(str(binding[key]) for key in ("package", "version") if binding.get(key))
+    return f"Review {named or 'the package'} on {site.title}"
 
 
 async def review_asks(
@@ -199,25 +193,30 @@ async def review_asks(
     Each review in ``decision.data["asks"]`` has a ``message`` and a ``binding``
     (``kind: "package_review"``, ``package``, ``version``, ``package_hash`` and
     ``source``). The ask binds it to the site and the spec the person sees, so
-    ``advance`` checks it like any approval. Where relay would install its own
-    jarvis-cd, the review says so and binds the pin: the person answers one
-    question, not a second one about jarvis-cd once the submit finds none.
+    ``advance`` checks it like any approval. JARVIS is set up on the site before
+    any review: the review content comes from the site's root. Each answer says what
+    it does, as the spend ask's does.
     """
     reviews: list[dict[str, Any]] = decision.data.get("asks", [])
-    jarvis = bool(reviews) and bootstraps_jarvis(service, site, record.adapter)
-    extra: dict[str, Any] = {"jarvis": jarvis_submit.JARVIS_PIN} if jarvis else {}
-    return [
-        await service.ask_provider.approve(
+    asks: list[Ask] = []
+    for review in reviews:
+        ask = await service.ask_provider.approve(
             site=site,
             operation_id=record.operation_id,
-            message=review["message"] + ("\n" + jarvis_line(site) if jarvis else ""),
+            message=review["message"],
             binding={
                 **review["binding"],
-                **extra,
                 "site": site.id,
                 "spec_digest": record.spec_digest,
             },
             plain=False,
         )
-        for review in reviews
-    ]
+        explain_approval(
+            ask,
+            title=_review_title(review["binding"], site),
+            yes="Relay runs what was reviewed.",
+            no="Nothing runs and nothing is spent.",
+        )
+        service.asks.put(ask.ask_id, ask)
+        asks.append(ask)
+    return asks

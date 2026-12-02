@@ -17,10 +17,11 @@ import json
 import re
 from typing import Any, cast
 
-from clio_relay import install_failures, install_time, jarvis_report, jarvis_submit
+from clio_relay import install_failures, jarvis_report, jarvis_submit
 from clio_relay.jobs.handles import JobHandle
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.quoting import quoted as quoted
 
 
 def refuse(
@@ -40,15 +41,12 @@ def refuse(
         raise jarvis_submit.missing_jarvis(error, site=site)
     install_failures.raise_for(code, both, site=site)
     if code == jarvis_submit.EXIT_DECISION:
-        exceeds = install_time.exceeds_issue(both)
-        if exceeds is not None:
-            raise install_time.refusal(exceeds, site=site)
         report = jarvis_report.parse_install_report(output)
         if report is None:
             raise Refusal(
-                RefusalReason.SUBMIT_FAILED,
+                RefusalReason.INSTALL_FAILED,
                 "JARVIS needs to install the package's software and printed no install "
-                f"report: {(error.strip() or output.strip())[-500:] or 'no output'}",
+                f"report: {quoted(error) or quoted(output) or 'no output'}",
                 needs=jarvis_submit.NEEDS_INSTALL,
             )
         raise jarvis_report.install_needed(
@@ -61,13 +59,80 @@ def refuse(
 
 
 def failure_text(output: str, error: str) -> str:
-    """Say why a JARVIS command failed: its ``Error:`` lines, else stderr, else stdout.
+    """Say why a JARVIS command failed: its ``Error:`` lines from either stream, else
+    stderr, else stdout, whole.
 
-    JARVIS prints a failed command's error on stdout, followed by the command's
-    usage, while stderr may hold only notices such as "Auto-built environment".
+    JARVIS prints a failed command's error followed by the command's usage, on
+    stdout, or on stderr where ``+json`` sends its logs; the other stream may hold
+    only notices such as "Auto-built environment".
     """
-    lines = [line.strip() for line in output.splitlines() if line.lstrip().startswith("Error:")]
-    return "\n".join(lines) or error.strip() or output.strip()
+    lines = [
+        line.strip()
+        for text in (output, error)
+        for line in text.splitlines()
+        if line.lstrip().startswith("Error:")
+    ]
+    return "\n".join(dict.fromkeys(lines)) or error.strip() or output.strip()
+
+
+STEP_SCHEMA = "clio-relay.step.v1"
+"""The line the site script prints as it starts each JARVIS step: ``step`` and ``host``."""
+
+_STEPS: dict[str | None, tuple[RefusalReason, str]] = {
+    "check": (
+        RefusalReason.INSTALL_FAILED,
+        "JARVIS's install check on {host} failed, and no job was submitted",
+    ),
+    "requirements": (
+        RefusalReason.INSTALL_FAILED,
+        "providing the reviewed packages' Python requirements on {host} failed, and no "
+        "job was submitted",
+    ),
+    "login_build": (
+        RefusalReason.INSTALL_FAILED,
+        "JARVIS's build on {host} did not start, and no job was submitted",
+    ),
+    "pipeline_check": (
+        RefusalReason.SUBMIT_FAILED,
+        "JARVIS's pipeline check on {host} failed, and no job was submitted",
+    ),
+    "install_submit": (
+        RefusalReason.SUBMIT_FAILED,
+        "submitting the install job from {host} failed",
+    ),
+    "submit": (RefusalReason.SUBMIT_FAILED, "submitting the job from {host} failed"),
+}
+
+
+def step_failed(
+    exit_code: int | str | None, output: str, said: str, *, site: str, install: bool
+) -> Refusal:
+    """The refusal for a site script that failed outside its typed exits.
+
+    It names the step the script was on (:data:`STEP_SCHEMA`, the last in
+    ``output``) and the host it ran on: a check or a build JARVIS ran there is
+    ``install_failed`` with no job submitted; the pipeline check and the submit
+    steps are ``submit_failed``, and only a submit step names the scheduler. With no
+    step, the script stopped before JARVIS ran.
+    ``said`` is what to quote; ``install`` is the reason when no step was named.
+    """
+    found = jarvis_submit.parse_document(output, STEP_SCHEMA) or {}
+    step = found.get("step") if isinstance(found.get("step"), str) else None
+    host = str(found.get("host") or "") or site
+    default = RefusalReason.INSTALL_FAILED if install else RefusalReason.SUBMIT_FAILED
+    reason, words = _STEPS.get(
+        step, (default, "relay's site script on {host} stopped before JARVIS ran")
+    )
+    code = str(exit_code) if exit_code is not None else ""
+    extra = {"scheduler": "jarvis"} if step in ("install_submit", "submit") else {}
+    return Refusal(
+        reason,
+        f"{words.format(host=host)}: {quoted(said) or 'no output'}",
+        step=step,
+        host=host,
+        exit_code=int(code) if code.lstrip("-").isdigit() else None,
+        **extra,
+    )
 
 
 def checked(output: str) -> dict[str, Any]:
@@ -75,9 +140,8 @@ def checked(output: str) -> dict[str, Any]:
     report = jarvis_report.parse_install_report(output)
     if report is None:
         raise Refusal(
-            RefusalReason.SUBMIT_FAILED,
-            "jarvis ppl install +check printed no install report: "
-            f"{output.strip()[-500:] or 'no output'}",
+            RefusalReason.INSTALL_FAILED,
+            f"jarvis ppl install +check printed no install report: {quoted(output) or 'no output'}",
             scheduler="jarvis",
         )
     return report
@@ -221,15 +285,3 @@ def _last_json(text: str) -> dict[str, Any]:
         if isinstance(found, dict) and "refused" in found:
             return cast(dict[str, Any], found)
     return {}
-
-
-def install_only_refused(scheduler: str | None, *, site: str) -> Refusal:
-    """An install ahead of a run on a site where JARVIS cannot submit its install job."""
-    return Refusal(
-        RefusalReason.ADAPTER_UNAVAILABLE,
-        f"installing a package's software ahead of a run is a job JARVIS submits to Slurm "
-        f"(ppl install +submit), and {site} has {scheduler or 'no batch scheduler'}; "
-        "run the package instead",
-        scheduler=scheduler,
-        needs="a Slurm site",
-    )

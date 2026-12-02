@@ -18,6 +18,7 @@ from typing import Any, Literal, cast
 import httpx
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.quoting import quoted
 
 ApiVersion = Literal["v1", "v2"]
 TokenFn = Callable[[], Awaitable[str]]
@@ -32,13 +33,13 @@ def problem_text(response: httpx.Response) -> str:
     try:
         body: Any = response.json()
     except (json.JSONDecodeError, ValueError):
-        return response.text[:500] or response.reason_phrase
+        return quoted(response.text) or response.reason_phrase
     if isinstance(body, dict):
         doc = cast(dict[str, Any], body)
         parts = [str(doc[key]) for key in ("title", "detail") if doc.get(key)]
         if parts:
             return ": ".join(parts)
-    return str(cast(object, body))[:500]
+    return str(cast(object, body))
 
 
 class IriClient:

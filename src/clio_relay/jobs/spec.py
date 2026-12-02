@@ -77,9 +77,10 @@ class JobResources(_Spec):
         default=None,
         ge=1,
         description=(
-            "Whole physical cores per rank, for a threaded rank. Leave it out for one: JARVIS "
-            "gives each rank a whole core by itself. Relay asks the scheduler for these cores "
-            "in its own unit (Slurm's hardware threads)"
+            "Whole physical cores per rank; each rank runs that many threads. Left out, JARVIS "
+            "threads each rank with the CPUs the allocation gives a node divided by its ranks "
+            "per node, so on an exclusive node the ranks share the whole node. Relay asks the "
+            "scheduler for these cores in its own unit (Slurm's hardware threads)"
         ),
     )
     gpu_cores_per_process: int | None = Field(default=None, ge=1)
@@ -271,11 +272,9 @@ class Coupling(_Spec):
 def step_ids(steps: list[PackageRef]) -> list[str]:
     """Return each step's ``pkg_name`` in the pipeline.
 
-    One step is ``pkg``. Several are named by their package, with ``_2``, ``_3``
-    for a package that appears again.
+    Each is named by its package, with ``_2``, ``_3`` for a package that appears
+    again.
     """
-    if len(steps) == 1:
-        return ["pkg"]
     names: list[str] = []
     for step in steps:
         base = step.name.partition(".")[2] or step.name
@@ -423,6 +422,22 @@ class JobSpec(_Spec):
             "install answers and records them for the site"
         ),
     )
+    pilot: bool = Field(
+        default=False,
+        description=(
+            "A short sizing run you end with cancel once its rate settles. The person's "
+            "yes to the run covers that end, so cancel asks nothing more"
+        ),
+    )
+
+    @field_validator("environment")
+    @classmethod
+    def _environment_names(cls, value: dict[str, str]) -> dict[str, str]:
+        # The site command passes each entry to env as NAME=VALUE; a name is never an option.
+        bad = [key for key in value if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
+        if bad:
+            raise ValueError(f"environment names must be shell variable names: {bad}")
+        return value
 
     @model_validator(mode="after")
     def _one_entry_point(self) -> Self:
@@ -431,7 +446,7 @@ class JobSpec(_Spec):
         if self.package is not None and self.packages:
             raise ValueError("give package or packages, not both")
         if (self.executable is None) == (not self.steps()):
-            raise ValueError("give exactly one of executable or package(s)")
+            raise ValueError("set package: {name: ...} or executable")
         if self.couplings:
             steps = self.steps()
             if len(steps) < 2:
@@ -455,9 +470,9 @@ class JobSpec(_Spec):
 
     def dump(self) -> dict[str, Any]:
         """Return the JSON form. Empty ``packages``, ``couplings``, ``sizing`` and
-        ``install_settings`` are left out, so older digests hold."""
+        ``install_settings``, and ``pilot`` false, are left out, so older digests hold."""
         data = self.model_dump(mode="json")
-        for key in ("packages", "couplings", "install_settings"):
+        for key in ("packages", "couplings", "install_settings", "pilot"):
             if not data.get(key):
                 data.pop(key, None)
         if data.get("sizing") is None:
