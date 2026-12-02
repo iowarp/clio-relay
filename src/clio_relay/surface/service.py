@@ -660,6 +660,7 @@ class RelayService:
                 if refusal is not None:
                     record.error = refusal.to_dict()
                 record.move(state, None if refusal is None else refusal.message)
+                held_services.settle_unsubmitted(self, record)
                 self.operations.put(operation_id, record)
                 drop_transient(self.content, self.operations, record)
         return record
@@ -1103,7 +1104,7 @@ class RelayService:
             "asks": asks,
             "steps": _steps_view(record),
             "couplings": _couplings_view(record),
-            "result": record.result,
+            "result": held_services.shown(self, record),
             "error": None if declined_as else record.error,
             "declined": declined_as,
             "spec_digest": record.spec_digest,

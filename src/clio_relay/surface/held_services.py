@@ -11,6 +11,14 @@ declined or cancelled ask. The choice rides in the job's own ask (its card, or
 the approval relay asks for it), so the person answers once; only a job that
 asks nothing else asks it on its own. The person still has each service's
 review until they choose to end it.
+
+The job's record keeps the choice under ``running_services_choice``: the
+services it was about (``services_asked_about``), what the person chose
+(``chosen``: ``end``, ``keep``, or null when nobody chose), and what relay did
+(``outcome``, with the services it ``ended`` and those it ``left_running``, and
+``said``, one sentence of it). The outcome is ``pending`` until the job is
+submitted or ends, then ``ended`` or ``kept`` at submission, or ``declined``,
+``cancelled`` or ``not_submitted`` when the job ends before it, which ends nothing.
 """
 
 from __future__ import annotations
@@ -25,6 +33,7 @@ from clio_relay.adapters.hooks import (
     choice_meta,
     with_choice_meta,
 )
+from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationKind, OperationRecord, OperationState
 from clio_relay.jobs.spec import ServiceSpec
 from clio_relay.sites.models import SiteEntry
@@ -35,16 +44,125 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-KEY = "held_services"
+KEY = "running_services_choice"
+LEGACY_KEY = "held_services"
+"""Where relay 2.0.0a85 and older kept the choice, with its services under ``operations``."""
 FIELD = "running_services"
 END = "end them when this job is submitted"
 KEEP = "keep them running"
+ABOUT = "services_asked_about"
 
 
 def state_of(record: OperationRecord) -> dict[str, Any]:
-    """Return the operation's held-services state, empty when it has none."""
-    found = (record.result or {}).get(KEY)
-    return cast(dict[str, Any], found) if isinstance(found, dict) else {}
+    """Return the operation's running-services choice, empty when it has none."""
+    result = record.result or {}
+    found = result.get(KEY)
+    if isinstance(found, dict):
+        return cast(dict[str, Any], found)
+    legacy = result.get(LEGACY_KEY)
+    if not isinstance(legacy, dict):
+        return {}
+    old = cast(dict[str, Any], legacy)
+    state = {k: v for k, v in old.items() if k != "operations"}
+    return {**state, ABOUT: list(cast(list[str], old.get("operations") or []))}
+
+
+def _with(record: OperationRecord, state: dict[str, Any]) -> dict[str, Any]:
+    result = {k: v for k, v in (record.result or {}).items() if k != LEGACY_KEY}
+    return {**result, KEY: state}
+
+
+def _chosen(service: RelayService, state: dict[str, Any]) -> str | None:
+    """Return ``end`` or ``keep`` as the person chose, or None when nobody chose."""
+    found = service.asks.get(str(state.get("ask_id")))
+    if found is None or found.state != "accepted":
+        return None
+    content = cast(dict[str, Any], (found.answer or {}).get("content") or {})
+    return {END: "end", KEEP: "keep"}.get(str(content.get(FIELD)))
+
+
+def _them(ids: list[str]) -> str:
+    return f"the service{'' if len(ids) == 1 else 's'} {', '.join(ids)}"
+
+
+def _running(ids: list[str]) -> str:
+    return f"{_them(ids)} {'is' if len(ids) == 1 else 'are'} left running"
+
+
+def _said(outcome: str, ended: list[str], left: list[str], chosen: str | None) -> str:
+    """One sentence, in relay's words, of what relay did with the services."""
+    if outcome == "pending":
+        one = len(left) == 1
+        return (
+            f"Relay asked whether to end {_them(left)} when this job is submitted; "
+            f"relay has ended nothing yet, so {'it is' if one else 'they are'} left running."
+        )
+    if outcome in ("declined", "cancelled", "not_submitted"):
+        why = {
+            "declined": "The person declined this job",
+            "cancelled": "This job was cancelled before it was submitted",
+            "not_submitted": "This job ended before it was submitted",
+        }[outcome]
+        return f"{why}, so relay ended nothing and {_running(left)}."
+    if chosen == "end":
+        done = f"Relay ended {_them(ended)} as this job was submitted, as the person chose"
+        if not ended:
+            done = "The person chose to end them as this job was submitted"
+        return done + (f", but could not end {_them(left)}, so {_running(left)}." if left else ".")
+    basis = "as the person chose" if chosen == "keep" else "the default, as nobody chose otherwise"
+    return f"Relay left {_them(left)} running, {basis}."
+
+
+def _settled(
+    state: dict[str, Any], outcome: str, chosen: str | None, ended: list[str]
+) -> dict[str, Any]:
+    about = list(cast(list[str], state.get(ABOUT) or []))
+    left = [item for item in about if item not in ended]
+    return {
+        **state,
+        "chosen": chosen,
+        "outcome": outcome,
+        "ended": ended,
+        "left_running": left,
+        "said": _said(outcome, ended, left, chosen),
+    }
+
+
+def shown(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:
+    """Return the record's result with its choice saying what relay asked and did.
+
+    A choice the job has not settled yet reads ``pending``, or, once the job
+    ended without being submitted, how it ended; neither ends anything.
+    """
+    state = state_of(record)
+    if not state:
+        return record.result
+    if "outcome" not in state:
+        chosen = _chosen(service, state)
+        ended = state.get("ended")
+        if isinstance(ended, list):  # settled at submission by relay 2.0.0a85 or older
+            done = list(cast(list[str], ended))
+            state = _settled(state, "ended" if done else "kept", "end" if done else chosen, done)
+        else:
+            state = _settled(state, _unsubmitted(record), chosen, [])
+    return _with(record, state)
+
+
+def _unsubmitted(record: OperationRecord) -> str:
+    if not record.state.final:
+        return "pending"
+    if declines.outcome(record) is not None:
+        return "declined"
+    return "cancelled" if record.state == OperationState.CANCELLED else "not_submitted"
+
+
+def settle_unsubmitted(service: RelayService, record: OperationRecord) -> None:
+    """Record, on a job that ended before submission, that relay ended none of its services."""
+    state = state_of(record)
+    if state and "outcome" not in state and record.state.final:
+        record.result = _with(
+            record, _settled(state, _unsubmitted(record), _chosen(service, state), [])
+        )
 
 
 def ask_ids(record: OperationRecord) -> set[str]:
@@ -160,8 +278,7 @@ def fold(
     into.requested_schema = schema
     into.meta = with_choice_meta(into.meta, choice_meta(into.ask_id, FIELD, OPTIONS, title=TITLE))
     service.asks.put(into.ask_id, into)
-    state = {"ask_id": into.ask_id, "operations": operations, "in_card": True}
-    record.result = {**(record.result or {}), KEY: state}
+    record.result = _with(record, {"ask_id": into.ask_id, ABOUT: operations, "in_card": True})
 
 
 async def ask(
@@ -180,10 +297,7 @@ async def ask(
         options=OPTIONS,
         title=TITLE,
     )
-    record.result = {
-        **(record.result or {}),
-        KEY: {"ask_id": asked.ask_id, "operations": operations},
-    }
+    record.result = _with(record, {"ask_id": asked.ask_id, ABOUT: operations, "in_card": False})
     return asked
 
 
@@ -191,13 +305,11 @@ async def end_chosen(service: RelayService, operation_id: str) -> None:
     """End the services the person chose to end, as this operation is submitted."""
     record = service.operation(operation_id)
     state = state_of(record)
-    if not state or state.get("ended") is not None:
+    if not state or state.get("outcome") is not None or state.get("ended") is not None:
         return
-    found = service.asks.get(str(state.get("ask_id")))
-    content = cast(dict[str, Any], ((found.answer if found else None) or {}).get("content") or {})
-    chosen = found is not None and found.state == "accepted" and content.get(FIELD) == END
+    chosen = _chosen(service, state)
     ended: list[str] = []
-    for other in cast(list[str], state.get("operations") or []) if chosen else []:
+    for other in cast(list[str], state.get(ABOUT) or []) if chosen == "end" else []:
         try:
             if not (await service.cancel(other)).state.final:
                 logger.info("ending %s as the person chose: still stopping", other)
@@ -206,5 +318,6 @@ async def end_chosen(service: RelayService, operation_id: str) -> None:
             logger.warning("ending %s as the person chose", other, exc_info=True)
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
-        record.result = {**(record.result or {}), KEY: {**state_of(record), "ended": ended}}
+        outcome = "ended" if chosen == "end" else "kept"
+        record.result = _with(record, _settled(state_of(record), outcome, chosen, ended))
         service.operations.put(operation_id, record)
