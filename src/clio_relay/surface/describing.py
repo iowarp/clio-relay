@@ -32,7 +32,7 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     except Refusal as refusal:
         return {"state": "unavailable", "reason": refusal.reason.value, "detail": refusal.message}
     if need is not None:
-        return {"state": "needs_sign_in", "provider": need.provider, "detail": need.message}
+        return {"state": "needs_sign_in", "provider": need.provider, "detail": need.text}
     return {"state": "ready"}
 
 

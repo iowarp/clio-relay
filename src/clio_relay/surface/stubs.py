@@ -99,7 +99,7 @@ class StubAskProvider:
             kind="url",
             site=site.id,
             operation_id=operation_id,
-            message=need.message,
+            message=need.text,
             url=need.url,
             binding={"provider": need.provider},
         )

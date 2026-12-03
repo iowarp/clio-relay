@@ -109,7 +109,7 @@ async def try_site(
         adapter = registry.build(entry.adapter, entry.config, context)
         need = await adapter.sign_in_needed()
         if need is not None:
-            return "needs_sign_in", need.message, None
+            return "needs_sign_in", need.text, None
         info = await adapter.describe()
     except Refusal as refusal:
         return _classify(refusal), refusal.message, None
