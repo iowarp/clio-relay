@@ -8,11 +8,10 @@ capped file has no room is a new, tightly-scoped owner module -- not a new
 baseline entry (baselines only ratchet down, per the cleanup program's
 ground rules) and not bolting one more concern onto an already-full file.
 
-Both ``frp_transport.py`` (the desktop-side ``brokered_tcp``/
-``udp_rendezvous`` transports) and ``frpc_unit.py`` (the cluster-side proxy
-TOML/unit renderer, clio-relay#279) import :func:`canonical_proxy_name` from
-here -- neither computes it inline any more -- so the two ends of one
-stcp/xtcp pairing can never silently diverge. This closes the trap
+``frpc_unit.py`` (the cluster-side proxy TOML/unit renderer, clio-relay#279)
+imports :func:`canonical_proxy_name` from here, and the worker adapter stores
+the same name in the cluster's ``frp_transport.proxy_name`` for the desktop's
+visitor, so the two ends of one stcp/xtcp pairing can never silently diverge. This closes the trap
 ``cli_relay_host.py``'s ``render-frpc-config`` command used to fall into:
 its ``--proxy-name`` option defaulted to the unrelated literal
 ``"relay-stcp"`` instead of this canonical form, so an operator who rendered

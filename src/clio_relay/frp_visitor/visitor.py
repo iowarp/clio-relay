@@ -339,10 +339,19 @@ class VisitorProcess:
         if direct is not None:
             route = self.config.fallback(visitor)
             wait_s = visitor.fallback_timeout_ms / 1000 if route is not None else OPEN_TUNNEL_S
+            # Once a punch has failed, a connection with a fallback goes there at once.
+            fast = route is not None and direct.failed
             try:
-                stream = await direct.open(wait_s)
+                stream = await direct.open(0 if fast else wait_s)
             except TimeoutError as exc:
-                log("E", f"[{visitor.name}] open tunnel error: {exc}")
+                if fast and route is not None:
+                    log(
+                        "I",
+                        f"[{visitor.name}] no direct path (the last punch failed); "
+                        f"fell back to {route.name}",
+                    )
+                else:
+                    log("E", f"[{visitor.name}] open tunnel error: {exc}")
             else:
                 if not visitor.use_encryption:
                     return stream

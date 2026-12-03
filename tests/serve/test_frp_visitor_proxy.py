@@ -8,8 +8,7 @@ from typing import Any
 
 import pytest
 
-from clio_relay import frp_transport
-from clio_relay.errors import RelayError
+from clio_relay import links
 from clio_relay.frp_visitor import dial
 from clio_relay.frp_visitor.config import ConfigError, parse
 from clio_relay.net import proxy
@@ -184,26 +183,15 @@ def test_an_unusable_proxy_variable_is_a_network_error(monkeypatch: pytest.Monke
 
 
 def test_a_failed_link_says_what_the_visitor_said() -> None:
-    detail = (
-        "2026-11-26 10:00:00.000 [I] [relay/visitor] start\n"
+    lines = [
+        "2026-11-26 10:00:00.000 [I] [relay/visitor] start",
         "2026-11-26 10:00:01.000 [E] [client/service.go:389] [relay/visitor] "
-        "login to the server failed: cannot reach the proxy at http://127.0.0.1:3128\n"
-        "exited 1"
+        "login to the server failed: cannot reach the proxy at http://127.0.0.1:3128",
+    ]
+    assert links.summarize(lines) == (
+        "login to the server failed: cannot reach the proxy at http://127.0.0.1:3128"
     )
-    reason = frp_transport._visitor_reason(detail)  # pyright: ignore[reportPrivateUsage]
-    assert reason == "login to the server failed: cannot reach the proxy at http://127.0.0.1:3128"
-    assert frp_transport._visitor_reason("no levels here") is None  # pyright: ignore[reportPrivateUsage]
-    link = object.__new__(frp_transport.BrokeredTcpTransport)
-    link._failure_detail = detail  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    told = link._translate_tunnel_failure(  # pyright: ignore[reportPrivateUsage]
-        RelayError("frp stcp link exited during bring-up: timed out")
-    )
-    assert str(told).startswith(
-        "frp stcp link exited during bring-up: timed out; the visitor said:"
-    )
-    assert "cannot reach the proxy" in str(told)
-    other = ValueError("x")
-    assert link._translate_tunnel_failure(other) is other  # pyright: ignore[reportPrivateUsage]
+    assert links.summarize(["no levels here"]) is None
 
 
 def test_a_failed_punch_names_each_visitor_line_once() -> None:
@@ -213,14 +201,5 @@ def test_a_failed_punch_names_each_visitor_line_once() -> None:
     lines.insert(
         1, "2026-11-26 16:41:53.604 [W] [relay/visitor]         [v] nathole prepare error: x"
     )
-    link = object.__new__(frp_transport.UdpRendezvousTransport)
-    link._cluster = "c"  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    link._failure_detail = "stdout: " + "\r\n".join(lines)  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    link._failed_cleanup = "could not remove the visitor config"  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-    told = str(link._translate_tunnel_failure(RelayError("timed out")))  # pyright: ignore[reportPrivateUsage]
-    assert (
-        "the visitor said: [v] open tunnel error: open tunnel timeout (3 times); "
-        "[v] nathole prepare error: x; could not remove the visitor config"
-    ) in told
-    assert "\r" not in told
-    assert "16:41" not in told
+    told = links.summarize(lines)
+    assert told == "open tunnel error: open tunnel timeout (3 times); nathole prepare error: x"

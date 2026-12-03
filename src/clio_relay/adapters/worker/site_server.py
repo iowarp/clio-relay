@@ -3,17 +3,18 @@
 ``clio-relay worker site-serve --state-dir D`` is what the ``worker`` adapter's
 placement starts on the site, detached, after its one ssh pass. It reads what
 placement wrote under ``D/run``, binds the worker's API on loopback,
-holds an frpc proxy to the rendezvous server (``stcp``, or ``xtcp`` when the
-link mode is ``udp_rendezvous``), and writes
-``D/run/ready.json`` once both are up. It needs no systemd user manager, so it
-runs on hosts that have none.
+holds the frpc proxies the link's protocol needs (:func:`clio_relay.links.site_proxies`:
+``stcp``, plus ``xtcp`` beside it for a direct link, none for an ``ssh`` link),
+and writes ``D/run/ready.json`` once both are up. It needs no systemd user
+manager, so it runs on hosts that have none.
 
 Files placement writes (all 0600):
 
 - ``run/settings.json``: cluster, session and generation ids, the API token,
-  the session owner token and the link mode.
-- ``run/registry.json``: a one-cluster registry, for the frp settings.
-- ``run/frp.env``: the rendezvous token and the stcp secret, ``NAME=value`` lines.
+  the session owner token and the link's protocol.
+- ``run/registry.json``: a one-cluster registry, for the frp settings (frp links only).
+- ``run/frp.env``: the rendezvous token and the stcp secret, ``NAME=value`` lines
+  (frp links only).
 
 It runs on a login node, so it stays light (:mod:`clio_relay.login_load`):
 placement starts it through ``clio_light``. One runs per user and site: it
@@ -35,20 +36,12 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
-
-LinkMode = Literal["brokered_tcp", "udp_rendezvous"]
-"""How relay reaches a placed worker: through the rendezvous, or by a UDP hole punch."""
-PROXY_TYPE: Final[dict[str, Literal["stcp", "xtcp"]]] = {
-    "brokered_tcp": "stcp",
-    "udp_rendezvous": "xtcp",
-}
-"""The frp proxy type site-serve holds for each link mode."""
 
 SETTINGS_FILE = "settings.json"
 REGISTRY_FILE = "registry.json"
@@ -191,18 +184,17 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
     from clio_relay.adapters.worker.frpc_unit import render_frpc_proxy_toml
     from clio_relay.adapters.worker.site_app import SiteSettings, site_app
     from clio_relay.cluster_config import ClusterRegistry
+    from clio_relay.links import protocol_of
 
     run = state_dir / "run"
     lock = _hold_lock(run)
     settings: dict[str, Any] = json.loads((run / SETTINGS_FILE).read_text(encoding="utf-8"))
-    registry = ClusterRegistry.model_validate_json((run / REGISTRY_FILE).read_bytes())
     cluster = str(settings["cluster"])
-    definition = registry.require(cluster)
-    frp_secrets = _read_env_file(run / FRP_ENV_FILE)
     port = _free_loopback_port()
-    mode = str(settings.get("link_mode") or "brokered_tcp")
-    if mode not in PROXY_TYPE:
-        raise SystemExit(f"unknown link mode {mode!r} in {run / SETTINGS_FILE}")
+    try:
+        protocol = protocol_of(str(settings.get("link_mode") or "stcp"))
+    except ValueError as exc:
+        raise SystemExit(f"{exc} in {run / SETTINGS_FILE}") from exc
     stopped = {"reason": "stopped"}
     server: uvicorn.Server | None = None
 
@@ -226,19 +218,21 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
         )
     )
 
-    frpc_toml = run / FRPC_TOML
-    _write_private(
-        frpc_toml,
-        render_frpc_proxy_toml(
-            definition, cluster=cluster, local_port=port, proxy_type=PROXY_TYPE[mode]
-        ),
-    )
-    frpc_bin = str(settings.get("frpc") or "frpc")
-    keeper = _FrpcKeeper(
-        [frpc_bin, "-c", str(frpc_toml)],
-        {**os.environ, **frp_secrets},
-        run / FRPC_LOG,
-    )
+    keeper: _FrpcKeeper | None = None
+    if protocol != "ssh":
+        registry = ClusterRegistry.model_validate_json((run / REGISTRY_FILE).read_bytes())
+        frpc_toml = run / FRPC_TOML
+        _write_private(
+            frpc_toml,
+            render_frpc_proxy_toml(
+                registry.require(cluster), cluster=cluster, local_port=port, protocol=protocol
+            ),
+        )
+        keeper = _FrpcKeeper(
+            [str(settings.get("frpc") or "frpc"), "-c", str(frpc_toml)],
+            {**os.environ, **_read_env_file(run / FRP_ENV_FILE)},
+            run / FRPC_LOG,
+        )
     # Relay keeps idle streams for 60 s, so the site must keep them longer.
     server = uvicorn.Server(
         uvicorn.Config(
@@ -252,7 +246,8 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
             if serving.should_exit:
                 return
             await asyncio.sleep(0.1)
-        keeper.start()
+        if keeper is not None:
+            keeper.start()
         _write_private(
             run / READY_FILE,
             json.dumps({"port": port, "pid": os.getpid(), "session_id": settings["session_id"]}),
@@ -274,7 +269,8 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
         finally:
             for task in tasks:
                 task.cancel()
-            keeper.stop()
+            if keeper is not None:
+                keeper.stop()
 
     with contextlib.suppress(OSError):
         (run / STOPPED_FILE).unlink()

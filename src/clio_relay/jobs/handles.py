@@ -10,6 +10,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, Field, computed_field
 
 from clio_relay.jobs.spec import PortProtocol
+from clio_relay.links import LinkPath
 
 
 def utc_now() -> datetime:
@@ -201,6 +202,10 @@ class Endpoint(BaseModel):
     durable: bool = True
     connect_command: str | None = None
     note: str | None = None
+    link: LinkPath | None = Field(
+        default=None,
+        description="Which protocol carries the desktop ports, and any fallback it is on",
+    )
 
 
 class FileEntry(BaseModel):

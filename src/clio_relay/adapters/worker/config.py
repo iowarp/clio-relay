@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from clio_relay import jarvis_submit, site_outputs
 from clio_relay.adapters.local import SchedulerChoice
-from clio_relay.adapters.worker.site_server import IDLE_EXIT_S, LinkMode
+from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
+from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
 from clio_relay.login_load import LoginLimits
 from clio_relay.serve.config import DEFAULT_STUN_SERVER
 
@@ -36,8 +37,16 @@ class Rendezvous(BaseModel):
         default=DEFAULT_STUN_SERVER,
         min_length=1,
         description=(
-            "The STUN server both ends ask in udp_rendezvous. It must support RFC 5780, "
-            "as frp needs"
+            "The STUN server both ends ask for an xtcp link. It must support RFC 5780, as frp needs"
+        ),
+    )
+    direct_wait_s: float = Field(
+        default=DEFAULT_WAIT_S,
+        gt=0,
+        le=19,
+        description=(
+            "For an xtcp link: how long a call waits for the direct path before it goes "
+            "through the rendezvous host"
         ),
     )
 
@@ -113,14 +122,20 @@ class WorkerConfig(BaseModel):
         default_factory=LoginLimits,
         description="What the worker may use on the site's login node",
     )
-    link_mode: LinkMode = Field(
-        default="brokered_tcp",
+    link_mode: LinkProtocol = Field(
+        default="stcp",
         description=(
-            "How relay reaches the worker. brokered_tcp carries every call through the "
-            "rendezvous (frp stcp). udp_rendezvous punches a UDP hole to the site (frp xtcp); "
-            "a failed punch is refused, and relay never switches to brokered_tcp on its own"
+            "How relay reaches the worker. stcp carries every call through the rendezvous "
+            "host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no "
+            "hole, carries calls through the rendezvous host and says so. ssh forwards the "
+            "worker's port over ssh and needs no rendezvous host"
         ),
     )
+
+    @field_validator("link_mode", mode="before")
+    @classmethod
+    def _link_protocol(cls, value: Any) -> Any:
+        return protocol_of(value) if isinstance(value, str) else value
 
     @field_validator("remote_dir")
     @classmethod
@@ -162,5 +177,10 @@ class WorkerLink(BaseModel):
     remote_dir: str
     # Links stored by an older relay lack it; their worker is placed again.
     session_owner_token: str | None = None
-    # The worker's proxy type follows it, so a changed link_mode places it again.
-    link_mode: LinkMode = "brokered_tcp"
+    # The worker's proxies follow it, so a changed link_mode places it again.
+    link_mode: LinkProtocol = "stcp"
+
+    @field_validator("link_mode", mode="before")
+    @classmethod
+    def _link_protocol(cls, value: Any) -> Any:
+        return protocol_of(value) if isinstance(value, str) else value

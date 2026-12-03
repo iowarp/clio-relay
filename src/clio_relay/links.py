@@ -1,0 +1,579 @@
+"""One factory for every link relay holds to a site: ``ssh``, frp ``stcp`` or frp ``xtcp``.
+
+A caller builds a :class:`LinkSpec`, and from then on it only calls
+:meth:`Link.start`, :meth:`Link.open` (a :class:`Stream` it can ``send`` on and
+``receive`` from) and :meth:`Link.stop`. Which protocol carries the bytes is the
+spec's business, never the caller's. The worker's control link holds a
+:class:`Link` in relay's process. A served port's forward runs the same
+:func:`launch` command as a detached process and reads its log with the same
+:func:`read_path`, so both pick, fall back and report alike.
+
+The one fallback rule (:data:`FALLBACK`): ``xtcp`` always runs with an ``stcp``
+visitor beside it, and the site always holds both proxies
+(:func:`site_proxies`). A call that finds no direct path waits ``wait_s`` for
+the punch, then goes through the rendezvous host. Once a punch has failed, a
+call goes through the rendezvous host at once while relay keeps punching. The
+fallback is never silent: :meth:`Link.path` returns a typed :class:`LinkPath`
+whose ``fallback`` says what carries the calls instead and why.
+
+This module stays light: the site process imports it for :func:`site_proxies`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import socket
+import subprocess
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Final, Literal, cast
+
+from pydantic import BaseModel, ConfigDict, computed_field
+
+from clio_relay.control_channel import ChannelEndpoint
+from clio_relay.errors import RelayError
+
+LinkProtocol = Literal["ssh", "stcp", "xtcp"]
+"""How relay reaches a site: an ssh forward, the frp rendezvous (stcp), or a UDP hole
+punched through it (xtcp)."""
+PROTOCOLS: Final[tuple[LinkProtocol, ...]] = ("ssh", "stcp", "xtcp")
+LEGACY_NAMES: Final[dict[str, LinkProtocol]] = {
+    "ssh_forward": "ssh",
+    "brokered_tcp": "stcp",
+    "udp_rendezvous": "xtcp",
+}
+"""Names older settings and stored links use for the same protocols."""
+FALLBACK: Final[dict[LinkProtocol, LinkProtocol]] = {"xtcp": "stcp"}
+"""What carries a link's calls while its own protocol cannot."""
+DEFAULT_WAIT_S: Final = 10.0
+"""How long a call waits for the direct path before it goes through the rendezvous host."""
+LOG_LINES: Final = 200
+
+# What relay's frp visitor (and frpc) log about the direct path.
+DIRECT_OPEN: Final = "establishing nat hole connection successful"
+DIRECT_FAILED: Final = (
+    "nathole precheck error",
+    "nathole prepare error",
+    "nathole exchange info error",
+    "make hole error",
+    "init tunnel session error",
+    "keepTunnelOpenWorker get tunnel connection error",
+)
+FELL_BACK: Final = ("open tunnel error", "fell back to")
+RESTARTED: Final = ("start frpc service", "start relay frp visitor", "relay: forward ended")
+
+LinkState = Literal["starting", "up", "down"]
+
+
+def protocol_of(name: str) -> LinkProtocol:
+    """Return the protocol ``name`` means, accepting the older names too."""
+    if name == "ssh" or name == "stcp" or name == "xtcp":
+        return name
+    if name in LEGACY_NAMES:
+        return LEGACY_NAMES[name]
+    raise ValueError(f"unknown link protocol {name!r}; use one of {', '.join(PROTOCOLS)}")
+
+
+def site_proxies(protocol: LinkProtocol, base: str) -> list[tuple[Literal["stcp", "xtcp"], str]]:
+    """Return the frp proxies the site holds for one port: none for ssh, stcp always,
+    and xtcp beside it for a direct link, so a failed punch has a path to fall back on."""
+    if protocol == "ssh":
+        return []
+    proxies: list[tuple[Literal["stcp", "xtcp"], str]] = [("stcp", base)]
+    if protocol == "xtcp":
+        proxies.append(("xtcp", f"{base}-p2p"))
+    return proxies
+
+
+class Fallback(BaseModel):
+    """A link whose own protocol does not carry its calls right now."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    to: LinkProtocol
+    reason: str
+
+
+class LinkPath(BaseModel):
+    """Which protocol carries a link's calls, as a record any caller can show."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    requested: LinkProtocol
+    carrying: LinkProtocol | None = None
+    """None while a direct link still waits for its first punch."""
+    state: LinkState = "starting"
+    fallback: Fallback | None = None
+    wait_s: float = DEFAULT_WAIT_S
+
+    @computed_field
+    @property
+    def note(self) -> str:
+        """Say the path plainly."""
+        if self.state == "down":
+            return f"the {self.requested} link is down"
+        if self.requested == "ssh":
+            return "over ssh"
+        if self.requested == "stcp":
+            return "through the rendezvous host (stcp)"
+        if self.fallback is not None:
+            because = f" ({self.fallback.reason})" if self.fallback.reason else ""
+            return (
+                f"the direct path (xtcp) is not open{because}; calls go through the "
+                "rendezvous host (stcp) while relay keeps trying it"
+            )
+        if self.carrying == "xtcp":
+            return "direct path (xtcp) open"
+        return (
+            f"trying the direct path (xtcp); a call waits up to {self.wait_s:g} s for it, "
+            "then goes through the rendezvous host (stcp)"
+        )
+
+
+class PathReader:
+    """Follow a link's log, line by line, to the path it is on."""
+
+    def __init__(self, requested: LinkProtocol, *, wait_s: float = DEFAULT_WAIT_S) -> None:
+        self.requested: LinkProtocol = requested
+        self.wait_s = wait_s
+        self._carrying: LinkProtocol | None = None if requested == "xtcp" else requested
+        self._reason = ""
+        self._fell_back = False
+
+    def feed(self, line: str) -> None:
+        """Take one log line."""
+        if self.requested != "xtcp":
+            return
+        if any(marker in line for marker in RESTARTED):
+            self._carrying, self._reason, self._fell_back = None, "", False
+        elif DIRECT_OPEN in line:
+            self._carrying, self._reason, self._fell_back = "xtcp", "", False
+        elif any(marker in line for marker in DIRECT_FAILED):
+            self._reason = _frp_message(line)
+            self._fell_back = True
+        elif any(marker in line for marker in FELL_BACK):
+            self._fell_back = True
+            if not self._reason:
+                self._reason = f"no direct path within {self.wait_s:g} s"
+
+    def path(self, state: LinkState) -> LinkPath:
+        """Return the path the lines so far show."""
+        carrying = self._carrying
+        fallback = None
+        if self._fell_back and carrying != "xtcp":
+            carrying = FALLBACK[self.requested]
+            fallback = Fallback(to=carrying, reason=self._reason)
+        return LinkPath(
+            requested=self.requested,
+            carrying=carrying,
+            state=state,
+            fallback=fallback,
+            wait_s=self.wait_s,
+        )
+
+
+def read_path(
+    requested: LinkProtocol,
+    lines: Iterable[str],
+    *,
+    wait_s: float = DEFAULT_WAIT_S,
+    state: LinkState = "up",
+) -> LinkPath:
+    """Return the path a link's whole log shows."""
+    reader = PathReader(requested, wait_s=wait_s)
+    for line in lines:
+        reader.feed(line)
+    return reader.path(state)
+
+
+def _frp_message(line: str) -> str:
+    """Drop frp's time, level and source prefix: ``... [W] [xtcp.go:1] [id] message``."""
+    return line.rsplit("] ", 1)[-1].strip()
+
+
+# --- what a link needs -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FrpRoute:
+    """The rendezvous host an frp link logs in to, and the link's pairing secret."""
+
+    address: str
+    port: int
+    protocol: Literal["tcp", "kcp", "quic", "websocket", "wss"]
+    token: str
+    secret: str
+    ca_file: str | None = None
+    server_name: str | None = None
+    stun_server: str | None = None
+
+
+@dataclass(frozen=True)
+class SshRoute:
+    """The ssh command an ssh link signs in with."""
+
+    base: tuple[str, ...]
+    """The ssh program and its options, without the destination."""
+    destination: str
+    node: str | None = None
+    """A compute node behind the destination, reached through it."""
+    known_hosts: Path | None = None
+    env: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class LinkPort:
+    """One port a link carries: its frp proxy name, its desktop port and the site's."""
+
+    name: str
+    local: int
+    remote: int
+
+
+@dataclass(frozen=True)
+class LinkSpec:
+    """Everything one link needs. Callers build it; nothing else depends on its protocol."""
+
+    protocol: LinkProtocol
+    ports: tuple[LinkPort, ...]
+    frp: FrpRoute | None = None
+    ssh: SshRoute | None = None
+    wait_s: float = DEFAULT_WAIT_S
+    label: str = "link"
+
+    def __post_init__(self) -> None:
+        if not self.ports:
+            raise ValueError("a link carries at least one port")
+        if self.protocol == "ssh" and self.ssh is None:
+            raise ValueError("an ssh link needs its ssh command")
+        if self.protocol != "ssh" and self.frp is None:
+            raise ValueError(f"an {self.protocol} link needs its rendezvous host")
+
+
+def launch(spec: LinkSpec, directory: Path) -> tuple[list[str], dict[str, str]]:
+    """Return the argv and environment of the process that holds ``spec``'s ports.
+
+    The one way relay starts a link: relay's frp visitor on a configuration it
+    writes in ``directory`` (secrets stay in the environment), or relay's ssh
+    forwarder. A held :class:`Link` and a served port's detached forward both
+    start it.
+    """
+    env = dict(os.environ)
+    if spec.protocol == "ssh":
+        from clio_relay.adapters.ssh import forwarder
+
+        assert spec.ssh is not None
+        env.update(dict(spec.ssh.env))
+        argv = forwarder.command(
+            list(spec.ssh.base),
+            spec.ssh.destination,
+            [(port.local, port.remote) for port in spec.ports],
+            spec.ssh.node,
+            spec.ssh.known_hosts,
+        )
+        return argv, env
+    from clio_relay import frp_visitor
+    from clio_relay.serve import frp
+
+    route = spec.frp
+    assert route is not None
+    ca_file = route.ca_file
+    if route.protocol == "wss" and not ca_file:
+        ca_file = frp.default_ca_file()
+    common = frp.Common(
+        address=route.address,
+        port=route.port,
+        protocol=route.protocol,
+        ca_file=ca_file,
+        server_name=route.server_name,
+        stun_server=route.stun_server if spec.protocol == "xtcp" else None,
+    )
+    config = frp.render_visitors(
+        common,
+        [(port.name, port.local) for port in spec.ports],
+        direct=spec.protocol == "xtcp",
+        direct_wait_s=spec.wait_s,
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "visitor.toml"
+    path.write_text(config, encoding="utf-8")
+    env[frp.ENV_TOKEN] = route.token
+    env[frp.ENV_SECRET_KEY] = route.secret
+    return frp_visitor.command(path), env
+
+
+# --- a link held in relay's process --------------------------------------------
+
+
+class LinkFailed(RelayError):
+    """A link did not come up, or neither its protocol nor its fallback carries it."""
+
+    def __init__(self, message: str, path: LinkPath) -> None:
+        super().__init__(message)
+        self.path = path
+
+
+class Stream:
+    """One connection over a link: what a caller sends goes to the site's port."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.socket = sock
+
+    def send(self, data: bytes) -> None:
+        """Send all of ``data``."""
+        self.socket.sendall(data)
+
+    def receive(self, limit: int = 65_536) -> bytes:
+        """Return what has arrived, up to ``limit`` bytes; empty once the site closed."""
+        return self.socket.recv(limit)
+
+    def close(self) -> None:
+        """Close the connection."""
+        with contextlib.suppress(OSError):
+            self.socket.close()
+
+
+Check = Callable[[ChannelEndpoint, float], None]
+"""Raise unless the site answers at the endpoint; the float is how long one try may take."""
+
+
+def connects(endpoint: ChannelEndpoint, timeout_s: float) -> None:
+    """The plainest check: a TCP connection to the endpoint opens."""
+    with socket.create_connection((endpoint.host, endpoint.port), timeout=timeout_s):
+        pass
+
+
+ProcessFactory = Callable[..., "subprocess.Popen[bytes]"]
+
+
+@dataclass
+class _Held:
+    process: subprocess.Popen[bytes]
+    directory: object | None
+    lines: deque[str] = field(default_factory=lambda: deque[str](maxlen=LOG_LINES))
+    pump: threading.Thread | None = None
+
+
+class Link:
+    """One link held by relay's process: ``start``, then ``open`` streams, then ``stop``."""
+
+    def __init__(self, spec: LinkSpec, *, process_factory: ProcessFactory | None = None) -> None:
+        self.spec = spec
+        self._spawn = process_factory or _spawn
+        self._held: _Held | None = None
+        self._reader = PathReader(spec.protocol, wait_s=spec.wait_s)
+        self._lock = threading.Lock()
+        self._up = False
+        self._ports: list[LinkPort] = []
+
+    @property
+    def protocol(self) -> LinkProtocol:
+        """Return the protocol the link asks for."""
+        return self.spec.protocol
+
+    @property
+    def endpoint(self) -> ChannelEndpoint:
+        """Return where the link's first port answers on this computer."""
+        if not self._ports:
+            raise RelayError(f"the {self.spec.label} is not started")
+        return ChannelEndpoint(host="127.0.0.1", port=self._ports[0].local)
+
+    def start(self, *, check: Check = connects, timeout_s: float = 30.0) -> ChannelEndpoint:
+        """Start the link and wait until ``check`` passes through it.
+
+        A direct link's first call may wait ``wait_s`` for the punch before its
+        fallback carries it, so each try gets that long.
+        """
+        if self._held is not None:
+            raise RelayError(f"the {self.spec.label} was already started")
+        self._ports = [
+            LinkPort(port.name, port.local or _free_port(), port.remote) for port in self.spec.ports
+        ]
+        spec = LinkSpec(
+            protocol=self.spec.protocol,
+            ports=tuple(self._ports),
+            frp=self.spec.frp,
+            ssh=self.spec.ssh,
+            wait_s=self.spec.wait_s,
+            label=self.spec.label,
+        )
+        directory = None
+        if spec.protocol != "ssh":
+            from clio_relay.frp_link import VISITOR_CONFIG_DIR_PREFIX
+            from clio_relay.frp_visitor_reconciliation import reconcile_stale_frp_visitors
+            from clio_relay.scratch import ScratchDir
+
+            reconcile_stale_frp_visitors()
+            directory = ScratchDir(VISITOR_CONFIG_DIR_PREFIX)
+            argv, env = launch(spec, Path(directory.name))
+        else:
+            argv, env = launch(spec, Path.cwd())
+            argv.append("--tether")
+        try:
+            process = self._spawn(argv, env)
+        except BaseException:
+            if directory is not None:
+                with contextlib.suppress(OSError):
+                    directory.cleanup()
+            raise
+        held = _Held(process=process, directory=directory)
+        self._held = held
+        if process.stdout is not None:
+            held.pump = threading.Thread(
+                target=self._pump,
+                args=(process.stdout, held),
+                name=f"clio-relay-{spec.protocol}-link",
+                daemon=True,
+            )
+            held.pump.start()
+        try:
+            self._wait(check, timeout_s)
+        except BaseException:
+            self.stop()
+            raise
+        self._up = True
+        return self.endpoint
+
+    def _wait(self, check: Check, timeout_s: float) -> None:
+        held = self._held
+        assert held is not None
+        attempt_s = self.spec.wait_s + 5.0 if self.protocol == "xtcp" else 5.0
+        deadline = time.monotonic() + timeout_s + (attempt_s if self.protocol == "xtcp" else 0)
+        last = "it did not answer"
+        while True:
+            if held.process.poll() is not None:
+                raise self._failed("exited while it came up")
+            try:
+                check(self.endpoint, min(attempt_s, max(deadline - time.monotonic(), 0.5)))
+            except Exception as exc:  # noqa: BLE001 - the check's own words go in the refusal
+                last = str(exc) or type(exc).__name__
+            else:
+                return
+            if time.monotonic() >= deadline:
+                raise self._failed(f"did not come up in {timeout_s:g} s ({last})")
+            time.sleep(0.2)
+
+    def _failed(self, what: str) -> LinkFailed:
+        path = self.path()
+        said = self.said()
+        message = f"the {self.spec.protocol} {self.spec.label} {what}; {path.note}"
+        if said:
+            message += f". It said: {said}"
+        return LinkFailed(message, path)
+
+    def _pump(self, stream: IO[bytes], held: _Held) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            for raw in stream:
+                line = raw.decode("utf-8", errors="replace").rstrip()
+                with self._lock:
+                    held.lines.append(line)
+                    self._reader.feed(line)
+
+    def open(self, *, timeout_s: float = 30.0) -> Stream:
+        """Open one stream to the site's first port over the link."""
+        if not self.alive():
+            raise LinkFailed(f"the {self.spec.label} is down", self.path())
+        endpoint = self.endpoint
+        sock = socket.create_connection((endpoint.host, endpoint.port), timeout=timeout_s)
+        return Stream(sock)
+
+    def alive(self) -> bool:
+        """Return whether the process holding the link still runs."""
+        held = self._held
+        return held is not None and held.process.poll() is None
+
+    def path(self) -> LinkPath:
+        """Return which protocol carries the link's calls now."""
+        state: LinkState = "starting"
+        if self._held is not None and not self.alive():
+            state = "down"
+        elif self._up:
+            state = "up"
+        with self._lock:
+            return self._reader.path(state)
+
+    def said(self) -> str | None:
+        """Return the link's last distinct warnings and errors, once each."""
+        held = self._held
+        if held is None:
+            return None
+        if held.pump is not None and not self.alive():
+            held.pump.join(timeout=2.0)
+        with self._lock:
+            lines = list(held.lines)
+        return summarize(lines)
+
+    def stop(self) -> None:
+        """Stop the link's process and remove what it wrote."""
+        held, self._held = self._held, None
+        self._up = False
+        if held is None:
+            return
+        process = held.process
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                if process.stdin is not None:
+                    process.stdin.close()
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                process.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    process.wait(timeout=5)
+        if process.stdout is not None:
+            with contextlib.suppress(OSError):
+                process.stdout.close()
+        directory = held.directory
+        if directory is not None:
+            from clio_relay.scratch import ScratchDir
+
+            with contextlib.suppress(OSError):
+                cast(ScratchDir, directory).cleanup()
+        self._held = _Held(process=process, directory=None, lines=held.lines, pump=held.pump)
+
+
+def summarize(lines: Sequence[str]) -> str | None:
+    """Return each distinct warning or error line, without frp's stamp, with its count."""
+    counts: dict[str, int] = {}
+    for line in lines:
+        for level in ("[E]", "[W]"):
+            if level in line:
+                reason = _frp_message(line.split(level, 1)[1])
+                if reason:
+                    counts[reason] = counts.get(reason, 0) + 1
+                break
+        else:
+            if line.startswith(("ssh:", "Connection ", "channel ", "bind ")) or "denied" in line:
+                counts[line.strip()] = counts.get(line.strip(), 0) + 1
+    if not counts:
+        return None
+    return "; ".join(
+        reason if count == 1 else f"{reason} ({count} times)" for reason, count in counts.items()
+    )
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _spawn(argv: list[str], env: dict[str, str]) -> subprocess.Popen[bytes]:
+    from clio_relay import programs
+
+    program = programs.resolved(argv, env)
+    if program is None:
+        raise RelayError(programs.missing(argv[0]))
+    return subprocess.Popen(  # noqa: S603 - relay's own interpreter and modules
+        program,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+    )

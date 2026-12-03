@@ -94,7 +94,7 @@
   "How many times relay repeats a call or copy whose connection failed or dropped, waiting 2, 4, 8, 16, then 30 seconds. exec is repeated only when the connection never opened": "Cuántas veces repite relay una llamada o copia cuya conexión falló o se cortó, esperando 2, 4, 8, 16 y luego 30 segundos. exec solo se repite si la conexión nunca se abrió",
   "How often a running job checks for a cancel": "Con qué frecuencia un trabajo en marcha comprueba si se canceló",
   "How relay reaches the endpoint.": "Cómo llega relay al endpoint.",
-  "How relay reaches the worker. brokered_tcp carries every call through the rendezvous (frp stcp). udp_rendezvous punches a UDP hole to the site (frp xtcp); a failed punch is refused, and relay never switches to brokered_tcp on its own": "Cómo llega relay al worker. brokered_tcp lleva cada llamada por el punto de encuentro (frp stcp). udp_rendezvous abre un agujero UDP hasta el sitio (frp xtcp); si falla, se rechaza, y relay nunca cambia a brokered_tcp por su cuenta",
+  "How relay reaches the worker. stcp carries every call through the rendezvous host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls through the rendezvous host and says so. ssh forwards the worker's port over ssh and needs no rendezvous host": "C?mo llega relay al worker. stcp lleva cada llamada por el host de encuentro (frp). xtcp abre un agujero UDP hasta el sitio (frp) y, mientras no hay agujero, lleva las llamadas por el host de encuentro y lo indica. ssh reenv?a el puerto del worker por ssh y no necesita host de encuentro",
   "Identity": "Identidad",
   "Idle exit (seconds)": "Salida por inactividad (segundos)",
   "Illinois Tech, Slurm": "Illinois Tech, Slurm",

@@ -1,11 +1,9 @@
 """Stale frp visitor reconciliation: reap prior-process orphans, sweep crumb dirs.
 
-iowarp/clio-relay#285: a ``brokered_tcp``/``udp_rendezvous`` connection's held
-frp visitor (:class:`~clio_relay.frp_link.HeldFrpVisitor`, relay's own
-``python -m clio_relay.frp_visitor``) has no
-self-tearing-down tether the way ``ssh_forward``'s held stdin pipe does
-(``control_channel.py``'s own module docstring) -- nothing closes it when the
-owning CLI process exits. The worker adapter's atexit hook
+iowarp/clio-relay#285: an frp link's held visitor (:class:`clio_relay.links.Link`
+runs relay's own ``python -m clio_relay.frp_visitor``) has no self-tearing-down
+tether the way the ssh forwarder's ``--tether`` stdin pipe does -- nothing
+closes it when the owning CLI process exits. The worker adapter's atexit hook
 (``_close_all_connections`` in :mod:`clio_relay.adapters.worker.adapter`) covers
 the ordinary-exit case;
 this module covers what an atexit hook structurally cannot -- a ``kill -9``'d
@@ -21,7 +19,7 @@ of OUR visitors, when to reap one, when to sweep a config dir).
 
 :func:`reconcile_stale_frp_visitors` is the one entry point production code
 calls, at the START of every new visitor spawn
-(``frp_transport._FrpChannelTransport.establish``, before the new visitor is
+(``links.Link.start``, before the new visitor is
 even rendered). It takes ONE process-table snapshot
 (:func:`~clio_relay.frp_visitor_process_inspection.default_process_snapshot`,
 the injectable seam every test in this module's own suite replaces with
@@ -30,7 +28,7 @@ and:
 
 * :func:`reap_stale_frp_visitors` reaps every candidate row whose cmdline
   runs relay's own visitor (``-m clio_relay.frp_visitor``) and carries the
-  ``HeldFrpVisitor.establish``-rendered config's directory-naming convention
+  ``links.Link.start``-rendered config's directory-naming convention
   (:data:`~clio_relay.frp_link.VISITOR_CONFIG_DIR_PREFIX` in its ``-c`` path),
   AND whose parent pid is absent from that SAME snapshot -- a live parent
   means a concurrent CLI still legitimately holds that visitor, and it is
@@ -170,7 +168,7 @@ def reconcile_stale_frp_visitors(
 ) -> ReconciliationResult:
     """Reap relay's orphaned frp visitors AND sweep stale crumb dirs.
 
-    The one entry point ``frp_transport._FrpChannelTransport.establish``
+    The one entry point ``links.Link.start``
     calls at the start of every visitor spawn -- production code never calls
     :func:`reap_stale_frp_visitors`/:func:`sweep_stale_visitor_config_dirs`
     directly; this module's own test suite does, to keep each concern's unit
@@ -382,7 +380,7 @@ def _tokenize_command(command: str) -> list[str]:
 def _extract_config_path(command: str) -> str | None:
     """Return the ``-c <path>`` argument of a visitor cmdline, or ``None``.
 
-    ``HeldFrpVisitor.establish``'s spawn convention is exactly
+    ``links.Link.start``'s spawn convention is exactly
     :func:`clio_relay.frp_visitor.command`, ending in ``-c <config_path>``,
     so the path is whatever token immediately follows ``-c``.
     """
@@ -424,7 +422,7 @@ def _terminate_pid(pid: int) -> None:
     Injectable via :func:`reap_stale_frp_visitors`'s ``terminate_process`` --
     this, the real implementation, is deliberately the ONLY call site here
     that ever reaches the OS to kill anything. POSIX: SIGTERM then SIGKILL,
-    matching ``HeldFrpVisitor.close``'s own escalation. Windows: ``taskkill
+    matching ``links.Link.stop``'s own escalation. Windows: ``taskkill
     /PID <pid> /F`` -- deliberately WITHOUT ``/T`` (D1 adversarial-review
     fix): descending the process tree only ever adds blast radius; the
     reviewer's own repro fed a stale row and watched ``/T`` amplify the

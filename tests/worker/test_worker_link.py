@@ -83,8 +83,8 @@ def test_identity_document_refuses_a_nonce_that_is_not_256_bit_lowercase_hex(non
 
 
 def test_site_answers_the_link_health_probe_without_a_credential(tmp_path: Path) -> None:
-    # frp_link.wait_for_channel_health polls /healthz for {"ok": true} before
-    # the identity check; without it the link never comes up.
+    # links.Link.start polls /healthz (worker.link._healthy) before the identity
+    # check; without it the link never comes up.
     client = TestClient(site_app(_settings(tmp_path)))
 
     response = client.get("/healthz")
@@ -341,6 +341,26 @@ def test_placement_fetches_the_sites_own_frpc_url(tmp_path: Path) -> None:
     assert "FRPC_URL=https://mirror.example.test/frpc.tgz" in script
     assert f"FRPC_SHA={digest}" in script
     assert "uname -m" not in script
+
+
+@pytest.mark.parametrize("frpc_url", [None, "https://mirror.example.test/frpc.tgz"])
+def test_placement_script_parses_in_bash(tmp_path: Path, frpc_url: str | None) -> None:
+    """The site runs the script with bash, so a stray brace or ``;;`` breaks every placement."""
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    assert bash is not None, "bash is needed to parse the placement script"
+    adapter, link = _placing(
+        tmp_path, frpc_url=frpc_url, frpc_sha256="ab" * 32 if frpc_url else None
+    )
+
+    script = adapter.placement_script(link, session_owner_token="owner-token")
+
+    parsed = subprocess.run(
+        [bash, "-n"], input=script.encode(), capture_output=True, check=False, timeout=30
+    )
+    assert parsed.returncode == 0, parsed.stderr.decode(errors="replace")
 
 
 def test_placement_refuses_an_frpc_url_without_its_sha256(tmp_path: Path) -> None:

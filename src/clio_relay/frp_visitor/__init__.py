@@ -21,9 +21,11 @@ punches a UDP hole to the peer frpc through frps (``nathole.py``) and carries
 each connection as one stream of a QUIC tunnel over it (``quic.py``), as frp's
 own visitor does. When there is no hole within ``fallbackTimeoutMs`` a
 connection goes to the visitor's STCP ``fallbackTo``, and the log says so in
-frpc's words; ``visitor.py`` only picks that route. Nothing else in relay knows
-these details. Relay starts it with :func:`command`, both for a served port
-(``serve.forward``) and for the worker's link (``frp_link``).
+frpc's words. Once a punch has failed, a connection goes there at once and the
+log says ``fell back to``, while the path keeps punching; ``visitor.py`` only
+picks that route. Nothing else in relay knows these details. Relay starts it
+through :func:`clio_relay.links.launch`, for a served port and for the worker's
+link alike.
 """
 
 from __future__ import annotations

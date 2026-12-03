@@ -24,8 +24,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from clio_relay import frp_visitor, programs
+from clio_relay import programs
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.links import (
+    DEFAULT_WAIT_S,
+    FrpRoute,
+    LinkPath,
+    LinkPort,
+    LinkProtocol,
+    LinkSpec,
+    LinkState,
+    SshRoute,
+    launch,
+    read_path,
+)
 from clio_relay.serve import detach, frp
 from clio_relay.serve.forward_exit import (
     classify_exit,
@@ -43,12 +55,25 @@ CLOSED_MARKER = "closed"
 """In a forward's directory: relay shut, stopped or cancelled it, so no process restarts it."""
 
 
-def visitor_command(plan: ServePlan, directory: Path) -> tuple[list[str], dict[str, str]]:
-    """Write the visitor configuration and return the visitor's argv and environment.
-
-    The visitor is relay's own (``clio_relay.frp_visitor``), run by this interpreter,
-    so the desktop needs no frpc program.
-    """
+def link_spec(
+    plan: ServePlan, env: dict[str, str] | None = None, known_hosts: Path | None = None
+) -> LinkSpec:
+    """Return the link that holds every port of the plan's service (:mod:`clio_relay.links`)."""
+    ports = tuple(
+        LinkPort(frp.proxy_name(plan.operation_id, port.name), port.local_port, port.remote_port)
+        for port in plan.ports
+    )
+    if plan.mode == "ssh":
+        if not plan.ssh_argv:
+            raise Refusal(RefusalReason.INVALID_CONFIG, "the adapter gave no ssh command")
+        route = SshRoute(
+            base=tuple(plan.ssh_argv[:-1]),
+            destination=plan.ssh_argv[-1],
+            node=_node(plan),
+            known_hosts=known_hosts,
+            env=tuple((env or {}).items()),
+        )
+        return LinkSpec(protocol="ssh", ports=ports, ssh=route, label="forward")
     rendezvous = plan.rendezvous
     if rendezvous is None:
         raise Refusal(RefusalReason.INVALID_CONFIG, "no rendezvous host is set")
@@ -57,21 +82,32 @@ def visitor_command(plan: ServePlan, directory: Path) -> tuple[list[str], dict[s
         ca_file = (
             os.path.expanduser(rendezvous.ca_file) if rendezvous.ca_file else frp.default_ca_file()
         )
-    common = frp.desktop_common(rendezvous, ca_file)
-    config = frp.render_visitor(
-        common,
-        [(port.name, port.local_port) for port in plan.ports],
-        plan.operation_id,
-        direct=rendezvous.direct,
-        direct_wait_s=rendezvous.direct_wait_s,
+    frp_route = FrpRoute(
+        address=rendezvous.address,
+        port=rendezvous.port,
+        protocol=rendezvous.protocol,
+        token=rendezvous.token(),
+        secret=plan.secret_key,
+        ca_file=ca_file,
+        server_name=rendezvous.tls_name(),
+        stun_server=rendezvous.stun_server,
     )
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "visitor.toml"
-    path.write_text(config, encoding="utf-8")
-    env = dict(os.environ)
-    env[frp.ENV_TOKEN] = rendezvous.token()
-    env[frp.ENV_SECRET_KEY] = plan.secret_key
-    return frp_visitor.command(path), env
+    return LinkSpec(
+        protocol="xtcp" if rendezvous.direct else "stcp",
+        ports=ports,
+        frp=frp_route,
+        wait_s=rendezvous.direct_wait_s,
+        label="forward",
+    )
+
+
+def visitor_command(plan: ServePlan, directory: Path) -> tuple[list[str], dict[str, str]]:
+    """Write the visitor configuration and return the visitor's argv and environment.
+
+    The visitor is relay's own (``clio_relay.frp_visitor``), run by this interpreter,
+    so the desktop needs no frpc program.
+    """
+    return launch(link_spec(plan), directory)
 
 
 def ssh_command(
@@ -82,15 +118,7 @@ def ssh_command(
     ``known_hosts`` holds the compute node's keys read on the login host; the
     forwarder checks it after the person's own known_hosts.
     """
-    from clio_relay.adapters.ssh import forwarder
-
-    if not plan.ssh_argv:
-        raise Refusal(RefusalReason.INVALID_CONFIG, "the adapter gave no ssh command")
-    merged = {**os.environ, **(env or {})}
-    base, destination = plan.ssh_argv[:-1], plan.ssh_argv[-1]
-    ports = [(port.local_port, port.remote_port) for port in plan.ports]
-    argv = forwarder.command(base, destination, ports, _node(plan), known_hosts)
-    return argv, merged
+    return launch(link_spec(plan, env, known_hosts), Path.cwd())
 
 
 def _node(plan: ServePlan) -> str | None:
@@ -211,16 +239,25 @@ class Forward:
             return None
         return lines[-1] if lines else None
 
-    def direct_note(self) -> str | None:
-        """Return which path an XTCP forward is on, or None when it is not direct."""
+    def path(self) -> LinkPath:
+        """Return which protocol carries the forward's connections, read from its log."""
         rendezvous = self.plan.rendezvous
-        if self.plan.mode != "frp" or rendezvous is None or not rendezvous.direct:
-            return None
+        if self.plan.mode == "ssh":
+            protocol: LinkProtocol = "ssh"
+        else:
+            protocol = "xtcp" if rendezvous is not None and rendezvous.direct else "stcp"
         try:
             lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             lines = []
-        return frp.direct_note(lines, rendezvous.direct_wait_s)
+        wait_s = rendezvous.direct_wait_s if rendezvous is not None else DEFAULT_WAIT_S
+        state: LinkState = "up" if self.serving() else ("down" if self.failure else "starting")
+        return read_path(protocol, lines, wait_s=wait_s, state=state)
+
+    def direct_note(self) -> str | None:
+        """Return which path an XTCP forward is on, or None when it is not direct."""
+        path = self.path()
+        return path.note if path.requested == "xtcp" else None
 
     def _known_hosts(self) -> Path | None:
         if not self.plan.host_keys:
