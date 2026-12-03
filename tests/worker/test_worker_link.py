@@ -302,6 +302,27 @@ def test_a_serve_forward_from_a_worker_site_gets_a_plain_ssh_ending_at_the_host(
     assert adapter.sign_in_argv()[-3:] == ["site-login", "bash", "-s"]
 
 
+def test_two_relays_naming_one_site_alike_place_two_workers(tmp_path: Path) -> None:
+    # Placing a worker stops the one in its directory, so one name must not mean one place.
+    first = _adapter(tmp_path / "home-1")
+    second = _adapter(tmp_path / "home-2")
+
+    assert first._remote_dir() != second._remote_dir()  # pyright: ignore[reportPrivateUsage]
+    assert first._remote_dir() == _adapter(tmp_path / "home-1")._remote_dir()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_site_placed_before_the_key_was_kept_keeps_its_worker_directory(
+    tmp_path: Path,
+) -> None:
+    adapter = _adapter(tmp_path)
+    adapter.context.state_dir.mkdir(parents=True)
+    (adapter.context.state_dir / WORKER_LINK_FILE).write_text("{}", encoding="utf-8")
+
+    assert adapter._remote_dir().endswith(  # pyright: ignore[reportPrivateUsage]
+        "/" + hashlib.sha256(b"site").hexdigest()[:12]
+    )
+
+
 def test_no_stored_link_asks_for_sign_in(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path)
 

@@ -11,7 +11,9 @@ and how to look after it.
 ## What the worker leaves on the cluster
 
 The worker's own runtime lives in the worker directory, `remote_dir` in the
-site's settings (by default `~/.local/share/clio-relay/worker/<site>`):
+site's settings (by default `~/.local/share/clio-relay/worker/<key>`). The key
+is 12 hex characters relay keeps in the site's state as `worker-key`, so two
+relays that both name a site `ares` place two workers, not one:
 
 | Path | What it is |
 | --- | --- |
@@ -36,7 +38,7 @@ holds them.
 On the cluster:
 
 ```bash
-D=~/.local/share/clio-relay/worker/my-site
+D=~/.local/share/clio-relay/worker/<key>
 kill -0 "$(cat "$D/run/site.pid")" && cat "$D/run/ready.json"
 tail -n 40 "$D/run/site.log" "$D/run/frpc.log"
 ```
@@ -70,7 +72,7 @@ down, the link comes back once it is up again.
 To stop the worker on the cluster:
 
 ```bash
-D=~/.local/share/clio-relay/worker/my-site
+D=~/.local/share/clio-relay/worker/<key>
 kill "$(cat "$D/run/site.pid")"
 ```
 
