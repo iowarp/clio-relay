@@ -187,6 +187,7 @@ async def resolve(base: list[str], destination: str, env: dict[str, str] | None 
         done = await asyncio.to_thread(
             subprocess.run,
             resolved,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,

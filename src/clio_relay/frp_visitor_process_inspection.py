@@ -185,6 +185,7 @@ def _windows_process_snapshot() -> ProcessSnapshot:
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-Command", command],
+            stdin=subprocess.DEVNULL,
             check=False,
             capture_output=True,
             text=True,
@@ -273,6 +274,7 @@ def _windows_single_process_record(pid: int) -> ProcessRecord | None:
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-Command", command],
+            stdin=subprocess.DEVNULL,
             check=False,
             capture_output=True,
             text=True,

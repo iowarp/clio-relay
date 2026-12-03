@@ -115,7 +115,11 @@ def _cmdline(pid: int) -> str | None:
         return raw.replace(b"\0", b" ").decode(errors="replace")
     try:
         result = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, check=False
+            ["ps", "-o", "command=", "-p", str(pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
         )
     except OSError:
         return None
@@ -188,7 +192,11 @@ def _terminate(pid: int) -> str | None:
     if os.name == "nt":
         try:
             result = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"], capture_output=True, text=True, check=False
+                ["taskkill", "/PID", str(pid), "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
             )
         except OSError as exc:
             return f"taskkill could not run: {exc}"

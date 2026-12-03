@@ -14,6 +14,7 @@ def _windows_command_line(pid: int) -> str | None:
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=20,
@@ -39,6 +40,7 @@ def is_ours(pid: int, marker: str) -> bool:
             return marker in command_line
         result = subprocess.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
@@ -46,7 +48,11 @@ def is_ours(pid: int, marker: str) -> bool:
         return any(name in result.stdout.lower() for name in ("python", "ssh"))
     try:
         result = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, check=False
+            ["ps", "-o", "command=", "-p", str(pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
         )
     except OSError:
         return False

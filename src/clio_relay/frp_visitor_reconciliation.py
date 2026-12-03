@@ -441,6 +441,7 @@ def _terminate_pid(pid: int) -> None:
         with suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/F"],
+                stdin=subprocess.DEVNULL,
                 check=False,
                 capture_output=True,
                 timeout=DEFAULT_RECONCILE_TIMEOUT_SECONDS,
