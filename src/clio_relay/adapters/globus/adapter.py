@@ -212,11 +212,13 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
         )
 
     async def sign_in_needed(self) -> SignInNeed | None:
-        if await tokens.status_of(self.identity) == "signed_in":
+        state = await tokens.status_of(self.identity)
+        if state == "signed_in":
             return None
         return SignInNeed(
             provider="globus",
             message="Sign in to Globus so relay can use the site's Compute endpoint and collection",
+            reason="your earlier Globus sign-in has expired" if state == "expired" else None,
         )
 
     def _argv(self, spec: JobSpec) -> list[str]:

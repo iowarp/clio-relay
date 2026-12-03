@@ -253,12 +253,14 @@ class IriAdapter(BaseAdapter[IriConfig]):
     async def sign_in_needed(self) -> SignInNeed | None:
         if self.config.token_command is not None:
             return None
-        if await tokens.status_of(self.identity) == "signed_in":
+        state = await tokens.status_of(self.identity)
+        if state == "signed_in":
             return None
         return SignInNeed(
             provider=self.config.identity,
             message=f"Sign in so relay can use the IRI API at {self.config.base_url}"
             + (f" (scope {self.config.scope})" if self.config.scope else ""),
+            reason="your earlier sign-in has expired" if state == "expired" else None,
         )
 
     def _record_path(self, operation_id: str) -> Path:

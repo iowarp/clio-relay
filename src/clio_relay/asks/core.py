@@ -24,6 +24,7 @@ from clio_relay.asks.pages import (
     hidden,
     option_rows,
     options,
+    outcome,
     response,
 )
 from clio_relay.asks.signin import SignIn, mode_of
@@ -122,12 +123,14 @@ class PageCore:
     # GET
 
     async def get(self, ask_id: str, token: str) -> PageResponse:
-        """Show an ask."""
+        """Show an ask. A spent or expired address of a finished ask shows what happened."""
         check = self.tokens.check(ask_id, token)
+        ask = self.owner.context.asks.get(ask_id) if check != "unknown" else None
+        if ask is not None and check != "ok" and self.finished(ask):
+            return self._done(ask)
         if check == "expired":
             return self._expired(ask_id)
-        ask = self.owner.context.asks.get(ask_id) if check == "ok" else None
-        if ask is None:
+        if ask is None or check != "ok":
             return self._unknown()
         return self.render(ask, token)
 
@@ -147,23 +150,25 @@ class PageCore:
             "<p>It was already used, or it is not one of relay's.</p>",
         )
 
-    def _done(self, ask: Ask, text: str | None = None) -> PageResponse:
-        if text is None:
-            text = {
-                "accepted": "Done. You can close this page.",
-                "declined": "Declined. Relay will not go ahead.",
-                "cancelled": "Cancelled.",
-            }.get(ask.state, "Done. You can close this page.")
-            if ask.kind == "url" and ask.completed_at is not None and ask.state != "declined":
-                text = "Signed in. You can close this page."
-        return response(200, "Relay", f"<p>{e(ask.message)}</p><p>{e(text)}</p>")
+    def _done(self, ask: Ask) -> PageResponse:
+        title, text = self._outcome(ask) or ("Relay", "Done. You can close this page.")
+        return response(200, title, f"<p>{e(ask.message)}</p><p>{e(text)}</p>")
 
-    @staticmethod
-    def finished(ask: Ask) -> bool:
+    def _outcome(self, ask: Ask) -> tuple[str, str] | None:
+        return outcome(ask, self._ended(ask))
+
+    def _ended(self, ask: Ask) -> str | None:
+        """Return the final state of the operation a sign-in was for, if it ended first."""
+        if ask.kind != "url" or not ask.operation_id:
+            return None
+        record = self.owner.operations().get(ask.operation_id)
+        if record is None or not record.state.final:
+            return None
+        return record.state.value
+
+    def finished(self, ask: Ask) -> bool:
         """Return whether nothing more can be done on an ask's page."""
-        if ask.kind == "url":
-            return ask.completed_at is not None or ask.state in ("declined", "cancelled")
-        return ask.state != "pending"
+        return self._outcome(ask) is not None
 
     def render(self, ask: Ask, token: str) -> PageResponse:
         """Return the page for an ask."""
@@ -297,6 +302,12 @@ class PageCore:
         """Act on a page's form."""
         token = fields.get("t", "")
         check = self.tokens.check(ask_id, token)
+        if check in ("spent", "expired"):
+            # A form sent again from a used address (a refresh after the answer) acts on
+            # nothing; it shows what happened to the ask.
+            spent = self.owner.context.asks.get(ask_id)
+            if spent is not None and self.finished(spent):
+                return self._done(spent)
         if check == "expired":
             return self._expired(ask_id)
         if check != "ok" or not self.tokens.check_form(ask_id, token, fields.get("csrf", "")):

@@ -556,10 +556,14 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 provider="ssh",
             )
         if link.session_owner_token is None:
-            raise self._outdated("its link was stored by an older relay")
+            raise self._outdated(
+                "its link was stored by an older relay", "was placed by an older relay"
+            )
         if link.placed_by != await asyncio.to_thread(relay_code):
             # Releases can share a protocol; each still runs its own worker code.
-            raise self._outdated(f"its code is not relay {clio_relay.__version__}'s")
+            raise self._outdated(
+                f"its code is not relay {clio_relay.__version__}'s", "runs other relay code"
+            )
         if link.link_mode != self.config.link_mode:
             raise Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
@@ -567,6 +571,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 f"the site now asks for {self.config.link_mode}; sign in again so relay can "
                 "place it for the new link",
                 provider="ssh",
+                why=f"the worker there was placed for the {link.link_mode} link, and the site "
+                f"now uses {self.config.link_mode}",
             )
         key = self._connection_key(link)
         with _connections_lock:
@@ -586,7 +592,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 connection.close()
                 raise
             except WorkerOutdated as exc:
-                raise self._outdated(str(exc)) from exc
+                raise self._outdated(str(exc), "was placed by an older relay") from exc
             except Exception as exc:  # noqa: BLE001 - every failure is the same refusal
                 last = exc
                 if attempt + 1 < attempts:
@@ -606,6 +612,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 f"failed and its {last.path.fallback.to} fallback did not answer either ({last})",
                 link_mode=link.link_mode,
                 link=last.path.model_dump(mode="json"),
+                why=f"relay could not reach the worker there: the hole punch failed and its "
+                f"{last.path.fallback.to} fallback did not answer either",
             )
         idle = (
             f" It exits after {self.config.idle_exit_s} s with no request from relay."
@@ -617,14 +625,17 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             f"the worker on {self.context.title} did not answer over its {link.link_mode} "
             f"link ({last}).{idle} Sign in again so relay can place it",
             provider="ssh",
+            why=f"the worker there did not answer over its {link.link_mode} link",
         )
 
-    def _outdated(self, why: str) -> Refusal:
+    def _outdated(self, why: str, plain: str) -> Refusal:
+        """Refuse a worker another relay placed; ``plain`` finishes "the worker there …"."""
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
             f"the worker on {self.context.title} was placed by another relay ({why}); sign in "
             "again so relay can replace it",
             provider="ssh",
+            why=f"the worker there {plain}, so relay replaces it",
         )
 
     def _new_connection(self, link: WorkerLink) -> WorkerConnection:
@@ -975,11 +986,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     # --- sign-in ----------------------------------------------------------
 
     async def sign_in_needed(self) -> SignInNeed | None:
+        reason: str | None = None
         if self.load_link() is not None:
             try:
                 await self._connection()
-            except Refusal:
-                pass
+            except Refusal as refusal:
+                why = refusal.data.get("why")
+                reason = why if isinstance(why, str) else None
             else:
                 return None
 
@@ -991,6 +1004,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             provider="ssh",
             message=f"Sign in to {self._who} so relay can place its worker there",
             url=None,
+            reason=reason,
         )
 
     async def sign_in_done(self, answer: dict[str, Any]) -> None:

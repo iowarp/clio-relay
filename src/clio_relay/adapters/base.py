@@ -244,7 +244,10 @@ class SignInNeed(BaseModel):
     """An adapter needs the person to sign in before it can act.
 
     ``url`` is the provider's own ``https`` page, or ``None`` when relay should
-    serve its own single-use page through the ask provider.
+    serve its own single-use page through the ask provider. ``reason`` says, in
+    plain words, why the adapter asks again when it knows (the earlier sign-in
+    expired, the worker there runs other relay code); :attr:`text` puts it after
+    ``message``, and that is what the person reads.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -252,6 +255,15 @@ class SignInNeed(BaseModel):
     provider: str
     message: str
     url: str | None = None
+    reason: str | None = None
+
+    @property
+    def text(self) -> str:
+        """Return what the person is asked, with the reason when there is one."""
+        reason = (self.reason or "").strip().rstrip(".")
+        if not reason:
+            return self.message
+        return f"{self.message.strip().rstrip('.')}. {reason[:1].upper()}{reason[1:]}."
 
 
 @dataclass(frozen=True)

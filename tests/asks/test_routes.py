@@ -64,7 +64,9 @@ async def test_page_on_relays_origin(
         assert service.asks.get(ask.ask_id).state == "pending"  # type: ignore[union-attr]
         posted = client.post(target, data=form, headers={"Origin": PUBLIC, **_basic(token)})
         assert posted.status_code == 200, posted.text
-        assert client.get(path, headers=_basic(token)).status_code == 404
+        reopened = client.get(path, headers=_basic(token))
+        assert reopened.status_code == 200
+        assert "Approved" in reopened.text and "<form" not in reopened.text
     advanced = await service.advance(record.operation_id)
     assert advanced.state == OperationState.QUEUED
     await service.close()

@@ -167,6 +167,11 @@ def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
         assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
         assert "its code is not relay" in refusal.value.message
 
+        # The person reads why relay asks again, not only that it asks.
+        need = asyncio.run(adapter.sign_in_needed())
+        assert need is not None
+        assert need.text.endswith(". The worker there runs other relay code, so relay replaces it.")
+
 
 def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:
     # The ssh adapter set JARVIS, Spack and the packages up there; a worker on the

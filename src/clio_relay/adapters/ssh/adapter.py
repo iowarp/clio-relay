@@ -908,13 +908,13 @@ class SshAdapter(BaseAdapter[SshConfig]):
         await self.transport.holds()
         if self.transport.signed_in():
             return None
-        failed = ""
+        failed: str | None = None
         if self.config.askpass:
             # A configured program answers the prompts, so try it before asking anyone.
             try:
                 await self.transport.starter()(self.transport.environment() or {})
             except RuntimeError as exc:
-                failed = f". The askpass program could not sign in: {exc}"
+                failed = f"the askpass program could not sign in: {exc}"
             if not failed and self.transport.signed_in():
                 return None
         self.transport.register_sign_in()
@@ -922,9 +922,10 @@ class SshAdapter(BaseAdapter[SshConfig]):
             provider="ssh",
             message=(
                 f"Sign in to {self.transport.who}. Relay keeps that connection "
-                f"and reuses it, so you sign in once{failed}"
+                "and reuses it, so you sign in once"
             ),
             url=None,
+            reason=failed,
         )
 
     async def sign_in_done(self, answer: dict[str, Any]) -> None:

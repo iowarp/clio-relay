@@ -135,7 +135,13 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             if result.state == "done":
                 return None
         step = await self.identity.begin()
-        return SignInNeed(provider=PROVIDER, message=self.identity.message(step), url=step.url)
+        expired = (await self.identity.status()).state == "expired"
+        return SignInNeed(
+            provider=PROVIDER,
+            message=self.identity.message(step),
+            url=step.url,
+            reason="your earlier TACC sign-in has expired" if expired else None,
+        )
 
     async def sign_in_done(self, answer: dict[str, Any]) -> None:
         if self.identity.pending() is not None:
@@ -147,7 +153,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             return Refusal(RefusalReason.UNREACHABLE, "the TACC sign-in changed; try again")
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            need.message,
+            need.text,
             provider=PROVIDER,
             url=need.url,
         )

@@ -77,14 +77,18 @@ async def test_approve_on_the_page_once(relay_paths: RelayPaths) -> None:
     assert ask.operation_id is not None
     advanced = await service.advance(ask.operation_id)
     assert advanced.state == OperationState.QUEUED
-    # The address dies with the answer, so a replayed form does nothing.
-    assert httpx.get(url, timeout=30).status_code == 404
+    # The address is spent with the answer: it shows what happened, and a replayed form
+    # (a refresh after the answer) acts on nothing.
+    reopened = httpx.get(url, timeout=30)
+    assert reopened.status_code == 200
+    assert "Approved" in reopened.text and "<form" not in reopened.text
     replay = httpx.post(
         url.split("?", 1)[0],
         data={"t": url.split("t=", 1)[1], "csrf": "x", "action": "decline"},
         timeout=30,
     )
-    assert replay.status_code == 404
+    assert replay.status_code == 200
+    assert "Approved" in replay.text and "<form" not in replay.text
     assert _state(service, ask.ask_id).state == "accepted"
     done = await service.wait(ask.operation_id, 60, poll_s=0.1)
     assert done.state == OperationState.COMPLETED
@@ -215,6 +219,9 @@ async def test_decline_on_the_page_cancels(relay_paths: RelayPaths) -> None:
     service, ask, url = await _approval(relay_paths)
     assert submit(url, "decline").status_code == 200
     assert _state(service, ask.ask_id).state == "declined"
+    reopened = httpx.get(url, timeout=30)
+    assert reopened.status_code == 200
+    assert "Declined. Relay will not go ahead." in reopened.text and "<form" not in reopened.text
     assert ask.operation_id is not None
     final = await service.advance(ask.operation_id)
     assert final.state == OperationState.CANCELLED

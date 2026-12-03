@@ -17,6 +17,7 @@ from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 from clio_relay.adapters.hooks import Ask, ask_text, schema_options
+from clio_relay.asks.pages import outcome
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.records import RecordStore
 
@@ -27,6 +28,7 @@ _MAX_BODY = 16 * 1024
 class _PageTokens:
     page: str
     form: str
+    spent: bool = False
 
 
 class LoopbackPages:
@@ -76,8 +78,11 @@ class LoopbackPages:
         return tokens
 
     def spend(self, ask_id: str) -> None:
+        """Spend the address: from now on it only shows what happened to the ask."""
         with self._lock:
-            self._tokens.pop(ask_id, None)
+            tokens = self._tokens.get(ask_id)
+            if tokens is not None:
+                tokens.spent = True
 
     def answer(self, ask_id: str, action: str, value: str | None) -> Ask | None:
         """Record an answer from the page. Returns the ask, or ``None`` if gone."""
@@ -159,6 +164,9 @@ class _Handler(BaseHTTPRequestHandler):
         if ask is None or tokens is None:
             self._send(HTTPStatus.NOT_FOUND, _page("Not found", "<p>This page has expired.</p>"))
             return
+        if tokens.spent:
+            self._send(HTTPStatus.OK, _outcome_page(ask))
+            return
         self._send(HTTPStatus.OK, _form(ask, page, tokens.form))
 
     def do_POST(self) -> None:  # noqa: N802
@@ -170,18 +178,22 @@ class _Handler(BaseHTTPRequestHandler):
         fields = parse_qs(self.rfile.read(length).decode("utf-8", errors="replace"))
         page = (fields.get("t") or [""])[0]
         form = (fields.get("csrf") or [""])[0]
-        if self.owner.check(ask_id, page, form) is None:
+        tokens = self.owner.check(ask_id, page, form)
+        if tokens is None:
             self._send(HTTPStatus.FORBIDDEN, _page("Expired", "<p>This page has expired.</p>"))
             return
-        action = (fields.get("action") or ["decline"])[0]
-        value = (fields.get("value") or [None])[0]
-        ask = self.owner.answer(ask_id, action, value)
-        self.owner.spend(ask_id)
+        if tokens.spent:
+            # Sent again from a used page (a refresh after the answer): act on nothing.
+            ask = self.owner.asks.get(ask_id)
+        else:
+            action = (fields.get("action") or ["decline"])[0]
+            value = (fields.get("value") or [None])[0]
+            ask = self.owner.answer(ask_id, action, value)
+            self.owner.spend(ask_id)
         if ask is None:
             self._send(HTTPStatus.NOT_FOUND, _page("Not found", "<p>This ask is gone.</p>"))
             return
-        done = "Done. You can close this page." if action == "accept" else "Declined."
-        self._send(HTTPStatus.OK, _page("Thanks", f"<p>{html.escape(done)}</p>"))
+        self._send(HTTPStatus.OK, _outcome_page(ask))
 
 
 def _page(title: str, body: str) -> str:
@@ -192,14 +204,19 @@ def _page(title: str, body: str) -> str:
     )
 
 
+def _outcome_page(ask: Ask) -> str:
+    title, text = outcome(ask) or ("Relay", "Done. You can close this page.")
+    return _page(title, f"<p>{html.escape(ask_text(ask))}</p><p>{html.escape(text)}</p>")
+
+
 def _form(ask: Ask, page: str, form: str) -> str:
     hidden = (
         f"<input type='hidden' name='t' value='{html.escape(page)}'>"
         f"<input type='hidden' name='csrf' value='{html.escape(form)}'>"
     )
     body = f"<p>{html.escape(ask_text(ask))}</p>"
-    if ask.state != "pending" and not (ask.kind == "url" and ask.completed_at is None):
-        return _page("Already answered", body + f"<p>Answer: {html.escape(ask.state)}</p>")
+    if outcome(ask) is not None:
+        return _outcome_page(ask)
     choice = ""
     if ask.kind == "choose":
         typed = schema_options(ask.requested_schema)

@@ -283,7 +283,7 @@ class RelayAskProvider:
             ask_id=new_id("ask"),
             site=site.id,
             operation_id=operation_id,
-            message=need.message,
+            message=need.text,
             binding={"provider": need.provider, "mode": mode, "relay_page": mode != "external"},
             url=need.url,
         )

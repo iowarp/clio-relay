@@ -3,8 +3,9 @@
 An address carries a random token. Only its SHA-256 is written down, under
 ``<state>/pages/``, so a second relay process (``clio-relay asks page``) can
 mint an address the serving process accepts, and nothing on disk opens a page.
-An address dies when it expires or when its ask is finished. The ask itself
-never expires: a fresh address is one call away.
+An address acts once: when its ask is finished it is spent, and from then on it
+only shows what happened to the ask (signed in, declined, stopped) until it
+expires. The ask itself never expires: a fresh address is one call away.
 
 The form token that guards each POST is an HMAC of the page token under a key
 kept in the same private directory.
@@ -32,7 +33,7 @@ DEFAULT_PAGE_TTL_S = 24 * 3600.0
 MAX_LIVE_TOKENS = 8
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
-TokenCheck = Literal["ok", "expired", "unknown"]
+TokenCheck = Literal["ok", "spent", "expired", "unknown"]
 
 
 def _hash(token: str) -> str:
@@ -90,21 +91,32 @@ class PageTokens:
         return token
 
     def check(self, ask_id: str, token: str) -> TokenCheck:
-        """Return whether ``token`` opens ``ask_id``'s page."""
+        """Return whether ``token`` opens ``ask_id``'s page, and whether it can still act."""
         if not token or not _ID.match(ask_id):
             return "unknown"
         wanted = _hash(token)
         for item in self._read(ask_id):
             if hmac.compare_digest(str(item.get("h", "")), wanted):
-                return "ok" if float(item.get("exp", 0)) > time.time() else "expired"
+                if float(item.get("exp", 0)) <= time.time():
+                    return "expired"
+                return "spent" if item.get("spent") else "ok"
         return "unknown"
 
     def spend(self, ask_id: str) -> None:
-        """Kill every address of ``ask_id``."""
+        """Spend every address of ``ask_id``: each only shows the outcome from now on."""
         if not _ID.match(ask_id):
             return
+        now = time.time()
         with self._lock(ask_id):
-            self._path(ask_id).unlink(missing_ok=True)
+            tokens = [
+                item | {"spent": True}
+                for item in self._read(ask_id)
+                if float(item.get("exp", 0)) > now
+            ]
+            if tokens:
+                self._write(ask_id, tokens)
+            else:
+                self._path(ask_id).unlink(missing_ok=True)
 
     def _secret(self) -> bytes:
         if self._key is None:
@@ -184,6 +196,36 @@ def page(title: str, body: str, *, refresh_s: int | None = None) -> str:
 def response(status: int, title: str, body: str, *, refresh_s: int | None = None) -> PageResponse:
     """Return a page response with relay's headers."""
     return PageResponse(status, page(title, body, refresh_s=refresh_s), dict(SECURITY_HEADERS))
+
+
+def outcome(ask: Ask, ended: str | None = None) -> tuple[str, str] | None:
+    """Return what happened to an ask, as a page title and a sentence, or ``None`` if open.
+
+    A used or reopened address shows this instead of an error. ``ended`` is the
+    final state of the operation the ask was for, when it ended with the ask
+    still open: relay no longer waits on that ask.
+    """
+    if ask.state == "declined":
+        return "Declined", "Declined. Relay will not go ahead."
+    if ask.state == "cancelled":
+        return "Stopped", "Stopped before it was answered. Relay will not go ahead."
+    if ask.kind == "url" and ask.completed_at is not None:
+        return "Signed in", "Signed in. You can close this page."
+    if ask.state == "accepted" and ask.kind != "url":
+        if ask.kind == "approve":
+            return "Approved", "Approved. You can close this page."
+        content = (ask.answer or {}).get("content")
+        values = (
+            list(cast("dict[str, object]", content).values()) if isinstance(content, dict) else []
+        )
+        said = f"You chose {values[0]}. " if values else ""
+        return "Answered", f"Answered. {said}You can close this page."
+    if ended is not None:
+        return (
+            "Stopped",
+            f"Stopped. The operation this was for is {ended}, so relay no longer needs it.",
+        )
+    return None
 
 
 def hidden(ask: Ask, token: str, form: str) -> str:

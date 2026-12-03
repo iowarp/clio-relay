@@ -293,14 +293,17 @@ async def test_sign_in_page_completes_the_url_ask(relay_paths: RelayPaths) -> No
     assert stored is not None and stored.completed_at is not None
     done = await service.wait(record.operation_id, 20, poll_s=0.1)
     assert done.state == OperationState.COMPLETED
-    assert await asyncio.to_thread(answer_page_status, ask.url) == 404
+    reopened = await asyncio.to_thread(answer_page_text, ask.url)
+    assert reopened[0] == 200
+    assert "Signed in" in reopened[1] and "<form" not in reopened[1]
     await service.close()
 
 
-def answer_page_status(url: str) -> int:
+def answer_page_text(url: str) -> tuple[int, str]:
     import httpx
 
-    return httpx.get(url, timeout=10).status_code
+    page = httpx.get(url, timeout=10)
+    return page.status_code, page.text
 
 
 async def test_a_sign_in_finished_elsewhere_closes_the_url_ask(relay_paths: RelayPaths) -> None:
