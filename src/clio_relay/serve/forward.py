@@ -152,7 +152,12 @@ def kill_recorded(pid: int | None, marker: str) -> bool:
         return False
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+            )
         else:
             import signal
 

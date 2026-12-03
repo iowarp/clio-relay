@@ -193,6 +193,7 @@ def _wmi(launcher: list[str], cwd: Path) -> None:
     try:
         done = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", WMI_CREATE],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             env=env,

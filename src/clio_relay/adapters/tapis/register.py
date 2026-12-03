@@ -93,7 +93,9 @@ class SshHost:
                 profile=self.ssh_profile,
                 command=argv[0],
             )
-        done = subprocess.run(program, capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            program, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+        )
         if done.returncode != 0:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
@@ -197,7 +199,9 @@ def make_key_pair(comment: str) -> KeyPair:
     if program is None:
         shutil.rmtree(directory, ignore_errors=True)
         raise Refusal(RefusalReason.ADAPTER_UNAVAILABLE, programs.missing(argv[0]), command=argv[0])
-    done = subprocess.run(program, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        program, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+    )
     if done.returncode != 0:
         shutil.rmtree(directory, ignore_errors=True)
         raise Refusal(
