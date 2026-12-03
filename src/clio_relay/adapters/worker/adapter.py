@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     from clio_relay.adapters.worker.link import WorkerConnection
 
 WORKER_LINK_FILE = "worker-link.json"
+WORKER_KEY_FILE = "worker-key"
 ADAPTER_ROUTE_PREFIX = "/adapter"
 READY_MARKER = "CLIO_RELAY_WORKER_READY "
 # The worker's API answers at most 8 MiB per response; base64 adds a third.
@@ -210,7 +211,27 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         os.replace(tmp, self.link_path)
 
     def _site_key(self) -> str:
-        return _env_key(self.context.site_id).lower()
+        """Return the name of this site's worker on the site, kept in relay's state for it.
+
+        A site id is a name in one relay's ``sites.yaml``, so two relays (two CLIO homes)
+        can both name an account's site ``ares``. A key made from the id put both workers
+        in one directory, and placing one stopped the other. A site with a link placed
+        before the key was kept goes on with the id's key, so its worker keeps its place.
+        """
+        path = self.context.state_dir / WORKER_KEY_FILE
+        try:
+            key = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            key = ""
+        if re.fullmatch(r"[0-9a-f]{12}", key):
+            return key
+        if self.link_path.exists():
+            key = _env_key(self.context.site_id).lower()
+        else:
+            key = secrets.token_hex(6)
+        self.context.state_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(key, encoding="utf-8")
+        return key
 
     @property
     def _who(self) -> str:

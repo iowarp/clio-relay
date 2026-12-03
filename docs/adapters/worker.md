@@ -123,7 +123,7 @@ serves over ssh. A rendezvous or a site `frpc` set as in
 | `scheduler` | `auto` | `slurm`, `pbs`, `lsf`, `cobalt`, `none`, or `auto` to pick the one whose submit command is on the cluster's `PATH` |
 | `work_dir` | `.clio-relay` | Relay's own directory on the cluster account, relative to the home directory or absolute: JARVIS, Spack, jobs and staged content. The [ssh adapter](ssh.md#settings)'s `remote_dir` is the same directory, so switching a site between the two, or between links, finds the same JARVIS and packages. Site clean deletes it but the Spack store and JARVIS's answers |
 | `rendezvous` | relay's `CLIO_RELAY_FRPS_ADDR` and `CLIO_RELAY_FRP_TOKEN` | The frps server, as below |
-| `remote_dir` | `~/.local/share/clio-relay/worker/<site>` | The worker's own runtime directory on the cluster: its program, settings, pid and frpc |
+| `remote_dir` | `~/.local/share/clio-relay/worker/<key>` | The worker's own runtime directory on the cluster: its program, settings, pid and frpc. `<key>` is 12 hex characters kept in the site's relay state (`worker-key`), so another relay's site of the same name gets its own worker |
 | `outputs_dir` | `clio-relay-runs` | Where runs write, outside relay's directories, as in the [ssh adapter](ssh.md#settings) |
 | `relay_wheel` | none | A local clio-relay wheel to install on the cluster |
 | `relay_requirement` | none | What `uv` installs on the cluster instead, such as `clio-relay==<version>` from an index |
