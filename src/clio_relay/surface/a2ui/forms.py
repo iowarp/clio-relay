@@ -182,6 +182,9 @@ def draft_value(item: Field, value: Any) -> Any:
     if item.kind == "lines" and isinstance(current, list):
         return "\n".join(str(line) for line in cast(list[Any], current))
     if item.kind == "yaml":
+        if isinstance(current, str):
+            # A draft the client sent back is already the person's text.
+            return current
         return yaml.safe_dump(current, sort_keys=False).strip() if current else ""
     return str(current)
 

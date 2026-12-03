@@ -43,6 +43,14 @@ def test_a_picker_list_sent_back_stays_one_list() -> None:
     assert draft_value(item, "open") == ["open"]
 
 
+def test_yaml_text_sent_back_stays_the_text_typed() -> None:
+    """A re-render keeps a YAML field's text, so it still parses to a mapping and its test holds."""
+    item = Field("rendezvous", "Rendezvous", "yaml")
+    text = "address: frps.example.org\nport: 443"
+    assert draft_value(item, text) == text
+    assert draft_value(item, {"address": "frps.example.org", "port": 443}) == text
+
+
 def test_globus_names_its_compute_endpoint() -> None:
     """Globus's ``endpoint`` would read as the page's own word, so its label says which."""
     schema = {"properties": {"endpoint": {"type": "string"}}, "required": ["endpoint"]}
