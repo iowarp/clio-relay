@@ -186,14 +186,17 @@ def test_direct_note_reads_the_visitors_own_xtcp_lines() -> None:
     )
     failed = _line("W", "[v] make hole error: wait detect message error: i/o timeout")
     fell = _line("E", "[v] open tunnel error: open tunnel timeout")
-    assert frp.direct_note([start], 10) == "trying the direct path (XTCP)"
-    assert frp.direct_note([start, opened], 10) == "direct path (XTCP) open"
+    trying = "trying the direct path (xtcp); a call waits up to 10 s for it"
+    assert frp.direct_note([start], 10).startswith(trying)
+    assert frp.direct_note([start, opened], 10) == "direct path (xtcp) open"
     assert frp.direct_note([start, failed], 10) == (
-        "the direct path (XTCP) failed (make hole error: wait detect message error: i/o "
-        "timeout); a connection waits 10 s for it, then goes through the rendezvous host (STCP)"
+        "the direct path (xtcp) is not open (make hole error: wait detect message error: i/o "
+        "timeout); calls go through the rendezvous host (stcp) while relay keeps trying it"
     )
-    assert "went through the rendezvous host (STCP)" in frp.direct_note([start, failed, fell], 10)
-    assert frp.direct_note([start, failed, start], 10) == "trying the direct path (XTCP)"
+    assert "calls go through the rendezvous host (stcp)" in frp.direct_note(
+        [start, failed, fell], 10
+    )
+    assert frp.direct_note([start, failed, start], 10).startswith(trying)
 
 
 def _xtcp(**extra: object) -> dict[str, object]:

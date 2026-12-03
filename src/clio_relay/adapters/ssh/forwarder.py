@@ -276,6 +276,14 @@ def _port(spec: str) -> tuple[int, int]:
     return int(parts[1]), int(parts[3])
 
 
+def _end_with_parent() -> None:
+    """Exit once relay closes our stdin: on purpose, or because its process is gone."""
+    with contextlib.suppress(OSError, ValueError):
+        while sys.stdin.buffer.read(4096):
+            pass
+    os._exit(0)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Hold the forwards until the connection drops; exit 255 then, as ssh does."""
     parser = argparse.ArgumentParser(prog="clio-relay-forwarder")
@@ -284,7 +292,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--node")
     parser.add_argument("--known-hosts")
     parser.add_argument("-L", action="append", default=[])
+    parser.add_argument("--tether", action="store_true")
     args = parser.parse_args(argv)
+    if args.tether:
+        threading.Thread(target=_end_with_parent, name="tether", daemon=True).start()
     try:
         return asyncio.run(_detached(args))
     except KeyboardInterrupt:

@@ -88,8 +88,10 @@ An older file may still name a desktop `"frpc"`. Relay ignores it.
 
 Set `"direct": true` to try a direct peer-to-peer path (XTCP) first. When it
 can't be made, frp falls back to the path through the rendezvous host. Relay
-never switches silently: the service's status and `clio-relay connect` say
-which path is in use, and why the direct one failed. Relay's desktop visitor
+never switches silently: the service's status, its endpoint's `link` record
+and `clio-relay connect` say which path is in use, and why the direct one
+failed. A worker site's own link follows the same rule, from the same code
+(see [the worker's link](adapters/worker.md#the-link)). Relay's desktop visitor
 punches the hole and carries the direct path over QUIC itself, as frpc
 does, so no frp program runs on the desktop.
 

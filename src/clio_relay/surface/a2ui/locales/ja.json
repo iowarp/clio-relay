@@ -94,7 +94,7 @@
   "How many times relay repeats a call or copy whose connection failed or dropped, waiting 2, 4, 8, 16, then 30 seconds. exec is repeated only when the connection never opened": "接続が失敗または切断した呼び出しやコピーを relay が繰り返す回数。待ち時間は 2、4、8、16、その後 30 秒です。exec は接続が一度も開かなかった場合のみ繰り返します",
   "How often a running job checks for a cancel": "実行中のジョブがキャンセルを確認する頻度",
   "How relay reaches the endpoint.": "relay がエンドポイントに接続する方法。",
-  "How relay reaches the worker. brokered_tcp carries every call through the rendezvous (frp stcp). udp_rendezvous punches a UDP hole to the site (frp xtcp); a failed punch is refused, and relay never switches to brokered_tcp on its own": "relay がワーカーに接続する方法。brokered_tcp はすべての呼び出しをランデブー経由で運びます (frp stcp)。udp_rendezvous はサイトへの UDP ホールを開けます (frp xtcp)。失敗した場合は拒否され、relay が勝手に brokered_tcp に切り替えることはありません",
+  "How relay reaches the worker. stcp carries every call through the rendezvous host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls through the rendezvous host and says so. ssh forwards the worker's port over ssh and needs no rendezvous host": "relay ?????????????stcp ????????????????????????? (frp)?xtcp ?????? UDP ?????? (frp)??????????????????????????????????????ssh ?????????? ssh ?????????????????????",
   "Identity": "ID",
   "Idle exit (seconds)": "アイドル終了 (秒)",
   "Illinois Tech, Slurm": "Illinois Tech、Slurm",

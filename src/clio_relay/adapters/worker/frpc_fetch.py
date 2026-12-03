@@ -80,7 +80,7 @@ def fetch_script(target: str, *, url: str | None = None, sha256: str | None = No
         '      f=""',
         f'      for c in {t}/frpc {t}/*/frpc; do [ -f "$c" ] && {{ f="$c"; break; }}; done',
         f'      [ -n "$f" ] || {{ rm -rf {t}; printf "%s\\n" "no frpc in $FRPC_URL" >&2; '
-        "exit 5; }} ;;",
+        "exit 5; } ;;",
         f"    *) f={t}/download ;;",
         "  esac",
         '  chmod 700 "$f"',

@@ -32,7 +32,7 @@ def _linked(tmp_path: Path, *, stored: bool = True, **config: Any) -> WorkerAdap
         proxy_name="p",
         port=8765,
         remote_dir="/home/u/.clio-relay-w/",
-        link_mode="udp_rendezvous",
+        link_mode="xtcp",
     )
     if stored:
         adapter._store_link(link)  # pyright: ignore[reportPrivateUsage]

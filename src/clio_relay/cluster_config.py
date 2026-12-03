@@ -13,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from clio_relay.errors import ConfigurationError
 
-# The bring-up identity anchor for ``brokered_tcp`` and ``udp_rendezvous``. Those
-# modes have no ssh-authenticated act to carry the identity document, so a site
+# The bring-up identity anchor for an frp link (``stcp`` or ``xtcp``). Those
+# links have no ssh-authenticated act to carry the identity document, so a site
 # must opt into the preshared link secret explicitly. ``None`` means not opted in.
 IdentityAnchor = Literal["preshared_link_secret"]
 

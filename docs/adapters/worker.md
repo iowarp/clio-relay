@@ -40,13 +40,16 @@ In that one ssh pass relay:
 
 1. installs `uv` on the cluster if it is missing;
 2. installs `clio-relay` into the worker directory with `uv tool install`;
-3. fetches frpc on the cluster and checks its sha256, unless the site has its
-   own frpc (`site_frpc`) or you give relay one to copy in (`frpc_binary`);
+3. for an frp link, fetches frpc on the cluster and checks its sha256, unless
+   the site has its own frpc (`site_frpc`) or you give relay one to copy in
+   (`frpc_binary`);
 4. writes the worker's settings and starts it in the background;
 5. waits for the worker to report ready, then closes ssh.
 
-The worker then dials out to the rendezvous and keeps that link up. Relay dials
-the same rendezvous and reaches the worker through it. Each sign-in places a
+On an frp link the worker then dials out to the rendezvous and keeps that link
+up, and relay dials the same rendezvous to reach it. On an ssh link the worker
+only listens on the login node's loopback, and relay forwards a port to it over
+ssh. Each sign-in places a
 fresh worker generation with new secrets and stops the previous one.
 
 The frpc the cluster fetches is relay's pin: one frp release, picked for the
@@ -57,32 +60,58 @@ reuses the download while its sha256 still matches. A cluster with no internet
 access, or another platform, sets `site_frpc`, `frpc_url` with `frpc_sha256`
 (such as a mirror), or `frpc_binary`.
 
-Relay's end of the link is its own frp visitor, the same one a served port
-uses (see [running a rendezvous host](../rendezvous-host.md)), so the desktop
-needs no `frpc`. When the link drops, calls are refused with `unreachable`. If
+Relay's end of the link is the same one a served port uses: its own frp
+visitor (see [running a rendezvous host](../rendezvous-host.md)), so the desktop
+needs no `frpc`, or its ssh forwarder. When the link drops, calls are refused with `unreachable`. If
 the worker is gone, sign in again.
 
 ## The link
 
 `link_mode` picks how relay reaches the worker:
 
-| `link_mode` | frp type | How calls travel |
-| --- | --- | --- |
-| `brokered_tcp` (default) | `stcp` | Through the rendezvous server. Works wherever both ends reach frps |
-| `udp_rendezvous` | `xtcp` | Straight to the cluster, once a UDP hole punch through the rendezvous succeeds |
+| `link_mode` | How calls travel |
+| --- | --- |
+| `stcp` (default) | Through the rendezvous host. Works wherever both ends reach frps |
+| `xtcp` | Straight to the cluster through a UDP hole punched via the rendezvous host, and through the rendezvous host while there is none |
+| `ssh` | Over an ssh port forward to the login node. Needs no rendezvous host |
+
+The older names `brokered_tcp`, `udp_rendezvous` and `ssh_forward` still work
+and mean `stcp`, `xtcp` and `ssh`.
 
 Set it in the site's config, or pick it on the Compute page, where the site's
-form shows it as a choice. The worker's proxy follows the mode, so changing it
+form shows it as a choice. The worker's proxies follow the mode, so changing it
 asks for a sign-in, which places the worker again.
 
-A punch that fails is refused with `punch_failed`, with frp's reason. Relay
-does not switch to `brokered_tcp` on its own. Retrying tries the same punch.
-To go through the rendezvous, set `link_mode: brokered_tcp`.
+Every link, and every port `serve` forwards, comes from one place in relay
+(`clio_relay.links`). Callers start a link, then send and receive on it. Only
+the protocol underneath changes, so `describe`, `run`, `exec`, `files` and
+`serve` behave the same on each.
+
+An `xtcp` site holds an `stcp` proxy beside its direct one. Relay starts
+punching when the link starts. A call that arrives while there is no direct
+path waits up to `rendezvous.direct_wait_s` (10 s by default), then goes
+through the rendezvous host, and once a punch has failed, calls go there at
+once while relay keeps trying. The fallback is never silent: `describe` shows
+the link's path under `link`, for example
+
+```json
+{"requested": "xtcp", "carrying": "stcp", "state": "up",
+ "fallback": {"to": "stcp", "reason": "make hole error: timeout"},
+ "note": "the direct path (xtcp) is not open (make hole error: timeout); ..."}
+```
+
+and a served port's endpoint carries the same record. A link that cannot start
+on either path is refused with `punch_failed` and frp's reason.
+
+An `ssh` link reaches the login node relay placed the worker on. If
+`ssh_profile` names a round-robin address that can land on another login node,
+the worker's identity check refuses the link, so name one login node. The
+forward ends when relay ends.
 
 Services that `serve` starts get their own tunnels, through the same frps as
 the link and with the frpc the sign-in placed, so a worker site needs no serve
-settings. They try the direct path when the link is `udp_rendezvous`. A
-rendezvous or a site `frpc` set as in
+settings. They try the direct path when the link is `xtcp`, and an `ssh` link
+serves over ssh. A rendezvous or a site `frpc` set as in
 [running a rendezvous host](../rendezvous-host.md#point-relay-at-it) wins.
 
 ## Settings
@@ -106,7 +135,7 @@ rendezvous or a site `frpc` set as in
 | `submit_timeout_s` | 60 | How long one scheduler submit command may take |
 | `jarvis_graph` | empty | The cluster's published JARVIS resource graph, as in the [ssh adapter](ssh.md#settings) |
 | `install_walltime_s` | unset | The walltime of the job that builds a package's software, as in the [ssh adapter](ssh.md#settings) |
-| `link_mode` | `brokered_tcp` | `brokered_tcp` or `udp_rendezvous`; see [the link](#the-link) |
+| `link_mode` | `stcp` | `stcp`, `xtcp` or `ssh`; see [the link](#the-link) |
 
 With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the relay this computer runs. If that relay came from a wheel URL, as the plugin installs it, the same wheel goes to the cluster once its files match the installed ones. If it came from an index, the cluster installs `clio-relay==<this version>`. An editable checkout, a local directory or a git source has no wheel to send, so the sign-in stops and says to set `relay_wheel` or `relay_requirement`.
 
@@ -118,7 +147,8 @@ With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the rel
 | `protocol` | `wss` (default), `websocket` or `tcp` |
 | `site_address`, `site_port` | frps as the cluster reaches it, when that differs |
 | `token_env` or `token_file` | Where relay reads the frps token |
-| `stun_server` | The STUN server both ends ask in `udp_rendezvous`; `stun.nextcloud.com:3478` by default. It must support RFC 5780 |
+| `stun_server` | The STUN server both ends ask in `xtcp`; `stun.nextcloud.com:3478` by default. It must support RFC 5780 |
+| `direct_wait_s` | In `xtcp`, how long a call waits for the direct path before it goes through the rendezvous host; 10 s by default, at most 19 |
 
 ## How a job runs
 

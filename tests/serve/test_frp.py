@@ -79,6 +79,12 @@ def test_direct_wait_stays_under_frps_own_limit(tmp_path: Path) -> None:
         frp_plan(tmp_path, direct=True, direct_wait_s=20)
 
 
+TRYING = (
+    "trying the direct path (xtcp); a call waits up to 10 s for it, then goes through the "
+    "rendezvous host (stcp)"
+)
+
+
 def test_direct_note_names_the_path_and_never_falls_back_silently() -> None:
     start = "2026-01-01 00:00:00.000 [I] [sub/root.go:1] start frpc service for config file"
     opened = (
@@ -90,19 +96,17 @@ def test_direct_note_names_the_path_and_never_falls_back_silently() -> None:
         "2026-01-01 00:00:12.000 [E] [visitor/xtcp.go:1] [abc] open tunnel error: "
         "context deadline exceeded"
     )
-    assert frp.direct_note([start], 10) == "trying the direct path (XTCP)"
-    assert frp.direct_note([start, opened], 10) == "direct path (XTCP) open"
-    assert frp.direct_note([start, failed], 10) == (
-        "the direct path (XTCP) failed (make hole error: timeout); a connection waits 10 s "
-        "for it, then goes through the rendezvous host (STCP)"
+    fell_back = (
+        "the direct path (xtcp) is not open (make hole error: timeout); calls go through "
+        "the rendezvous host (stcp) while relay keeps trying it"
     )
-    assert frp.direct_note([start, failed, fell], 10) == (
-        "a connection waited 10 s for the direct path (XTCP) (make hole error: timeout) "
-        "and went through the rendezvous host (STCP)"
-    )
-    assert frp.direct_note([start, failed, fell, start], 10) == "trying the direct path (XTCP)"
+    assert frp.direct_note([start], 10) == TRYING
+    assert frp.direct_note([start, opened], 10) == "direct path (xtcp) open"
+    assert frp.direct_note([start, failed], 10) == fell_back
+    assert frp.direct_note([start, failed, fell], 10) == fell_back
+    assert frp.direct_note([start, failed, fell, start], 10) == TRYING
     assert frp.direct_note([start, opened, "relay: forward ended, starting it again"], 10) == (
-        "trying the direct path (XTCP)"
+        TRYING
     )
 
 
@@ -110,7 +114,7 @@ def test_forward_reports_the_direct_path_only_when_direct(tmp_path: Path) -> Non
     plain = Forward(frp_plan(tmp_path), tmp_path / "plain", lambda _c, _p: None)
     assert plain.direct_note() is None
     forward = Forward(frp_plan(tmp_path, direct=True), tmp_path / "fwd", lambda _c, _p: None)
-    assert forward.direct_note() == "trying the direct path (XTCP)"
+    assert forward.direct_note() == TRYING
     (tmp_path / "fwd").mkdir()
     forward.log_path.write_text(
         "x [W] [visitor/xtcp.go:1] [abc] nathole prepare error: can not get enough addresses\n"
@@ -118,9 +122,13 @@ def test_forward_reports_the_direct_path_only_when_direct(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     assert forward.direct_note() == (
-        "a connection waited 10 s for the direct path (XTCP) (nathole prepare error: can not "
-        "get enough addresses) and went through the rendezvous host (STCP)"
+        "the direct path (xtcp) is not open (nathole prepare error: can not get enough "
+        "addresses); calls go through the rendezvous host (stcp) while relay keeps trying it"
     )
+    path = forward.path()
+    assert path.carrying == "stcp"
+    assert path.fallback is not None
+    assert path.fallback.to == "stcp"
 
 
 def test_wss_always_verifies_the_server() -> None:

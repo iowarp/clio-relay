@@ -704,14 +704,14 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             notes.append(mount_note)
         if plan.rebinds:
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
-        direct = forward.direct_note()
-        if direct:
-            notes.append(redact(plan, direct))
+        link = forward.path()
+        notes += [redact(plan, link.note)] if link.requested == "xtcp" else []
         extra = self.notes.get(plan.operation_id)
         if extra:
             notes.append(extra)
         message = "serving" + (f": {'; '.join(notes)}" if notes else "")
-        endpoint = plan.endpoint(note=message, connect_command=self.connect_command(plan))
+        command = self.connect_command(plan)
+        endpoint = plan.endpoint(note=message, connect_command=command, link=link)
         return status.model_copy(update={"message": message}), endpoint
 
     def _following(self, plan: ServePlan) -> JobStatus | None:

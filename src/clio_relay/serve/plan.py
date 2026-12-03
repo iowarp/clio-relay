@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from clio_relay.jobs.handles import Endpoint, EndpointPort, JobHandle, utc_now
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import CustomValue, InputRef, JobSpec, PortProtocol, ServiceSpec
+from clio_relay.links import LinkPath
 from clio_relay.serve import frp
 from clio_relay.serve.config import Rendezvous, SiteServe
 
@@ -166,7 +167,9 @@ class ServePlan(BaseModel):
         """Return the frp proxy names, one per port."""
         return [frp.proxy_name(self.operation_id, port.name) for port in self.ports]
 
-    def endpoint(self, *, note: str | None, connect_command: str | None) -> Endpoint:
+    def endpoint(
+        self, *, note: str | None, connect_command: str | None, link: LinkPath | None = None
+    ) -> Endpoint:
         """Return the endpoint as any client may see it: no secret in it."""
         return Endpoint(
             service=self.service,
@@ -184,6 +187,7 @@ class ServePlan(BaseModel):
             durable=self.mode == "frp" or not self.forward_in_relay,
             connect_command=connect_command,
             note=note,
+            link=link,
         )
 
     def service_env(self) -> dict[str, str]:

@@ -434,6 +434,8 @@ class DirectPath:
         self._wanted = asyncio.Event()
         self._idle = True
         self._tasks: list[asyncio.Task[None]] = []
+        self.failed = False
+        """The last punch ended with no tunnel; a connection need not wait for this path."""
 
     def start(self) -> None:
         """Start the punch runner and, with ``keepTunnelOpen``, the upkeep."""
@@ -506,6 +508,7 @@ class DirectPath:
                 await self._punch()
             except Exception as exc:  # noqa: BLE001 - one punch must never end the path
                 self._say("W", f"make hole error: {type(exc).__name__}: {exc}")
+            self.failed = self.tunnel is None
             spent = loop.time() - began
             if spent < PUNCH_SPACING_S:
                 await asyncio.sleep(PUNCH_SPACING_S - spent)

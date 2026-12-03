@@ -3,11 +3,12 @@
 The person signs in to the site once. In that one ssh pass relay installs
 itself in a private directory on the site, writes the worker's identity and
 starts ``clio-relay worker site-serve`` detached. That process serves the
-worker's API on loopback and holds an frpc ``stcp`` proxy to the
-rendezvous server. It runs on the login node, so it starts light and exits
-after ``idle_exit_s`` with no request from relay; the next sign-in places it
-again (:mod:`clio_relay.login_load`). Relay then reaches it over the one held link
-(``brokered_tcp``), and nothing uses SSH after that.
+worker's API on loopback and, for an frp link, holds the frpc proxies the
+link needs at the rendezvous server. It runs on the login node, so it starts
+light and exits after ``idle_exit_s`` with no request from relay; the next
+sign-in places it again (:mod:`clio_relay.login_load`). Relay then reaches it
+over one held :class:`~clio_relay.links.Link` whose protocol ``link_mode``
+names (``ssh``, ``stcp`` or ``xtcp``); over frp nothing uses SSH after that.
 
 On the site the verbs run through the ``local`` adapter, so scheduler coverage
 is psij's (RL18). Every verb crosses the link as one POST to the worker's
@@ -16,9 +17,9 @@ here.
 
 What relay keeps between restarts is ``worker-link.json`` in the adapter's
 state directory (0600): ids, the API token, the session owner token, the stcp
-secret and the port. A restarted relay reconnects from it over frp, again
-without SSH. A worker an older relay placed is refused with a sign-in, which
-places a current one (:mod:`clio_relay.adapters.worker.link`).
+secret and the port. A restarted relay reconnects from it over the same link.
+A worker an older relay placed is refused with a sign-in, which places a
+current one (:mod:`clio_relay.adapters.worker.link`).
 """
 
 from __future__ import annotations
@@ -244,29 +245,20 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             )
         return rendezvous, token
 
-    def _definition(self, link: WorkerLink, *, site_view: bool) -> Any:
+    def _site_definition(self, link: WorkerLink) -> Any:
+        """Return the frp settings the site's frpc proxies log in with."""
         from clio_relay.cluster_config import ClusterDefinition, FrpTransportConfig
 
         rendezvous, _ = self._rendezvous()
-        address = rendezvous.address
-        port = rendezvous.port
-        if site_view:
-            address = rendezvous.site_address or address
-            port = rendezvous.site_port or port
-            token_env, secret_env = "CLIO_RELAY_FRP_TOKEN", "CLIO_RELAY_STCP_SECRET"
-        else:
-            key = _env_key(link.proxy_name)
-            token_env = f"CLIO_RELAY_WORKER_{key}_FRP_TOKEN"
-            secret_env = f"CLIO_RELAY_WORKER_{key}_STCP_SECRET"
         return ClusterDefinition(
             name=link.cluster,
             ssh_host=self.config.ssh_profile,
             frp_transport=FrpTransportConfig(
                 protocol=rendezvous.protocol,
-                server_addr=address,
-                server_port=port,
-                token_env=token_env,
-                stcp_secret_env=secret_env,
+                server_addr=rendezvous.site_address or rendezvous.address,
+                server_port=rendezvous.site_port or rendezvous.port,
+                token_env="CLIO_RELAY_FRP_TOKEN",
+                stcp_secret_env="CLIO_RELAY_STCP_SECRET",
                 proxy_name=link.proxy_name,
                 identity_anchor="preshared_link_secret",
                 stun_server=rendezvous.stun_server,
@@ -300,7 +292,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """Return the bash script the one ssh pass runs on the site."""
         from clio_relay.cluster_config import ClusterRegistry
 
-        _, token = self._rendezvous()
+        frp = link.link_mode != "ssh"
+        token = self._rendezvous()[1] if frp else ""
         remote_dir = self._remote_dir()
         shell_dir = '"$HOME"/' + remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
         parts = [
@@ -344,7 +337,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             'UV_TOOL_DIR="$D/tools" UV_TOOL_BIN_DIR="$D/bin" "$UV" tool install --force '
             f"--python {self.config.python} {install} >&2"
         )
-        if self.config.site_frpc:
+        if not frp:
+            frpc = ""
+        elif self.config.site_frpc:
             frpc = self.config.site_frpc
         elif self.config.frpc_binary:
             try:
@@ -368,7 +363,6 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 "$D/bin/frpc", url=self.config.frpc_url, sha256=self.config.frpc_sha256
             )
             frpc = "$D/bin/frpc"
-        registry = ClusterRegistry(clusters={link.cluster: self._definition(link, site_view=True)})
         settings = {
             "cluster": link.cluster,
             "session_id": link.session_id,
@@ -378,17 +372,23 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             "frpc": "__FRPC__",
             "link_mode": link.link_mode,
         }
+        if frp:
+            registry = ClusterRegistry(clusters={link.cluster: self._site_definition(link)})
+            parts += [
+                self._text_file("REGISTRY", "$D/run/registry.json", registry.model_dump_json()),
+                self._text_file(
+                    "FRPENV",
+                    "$D/run/frp.env",
+                    f"CLIO_RELAY_FRP_TOKEN={token}\nCLIO_RELAY_STCP_SECRET={link.stcp_secret}\n",
+                ),
+            ]
+        else:
+            parts.append('rm -f "$D/run/registry.json" "$D/run/frp.env" "$D/run/frpc.toml"')
         parts += [
-            self._text_file("REGISTRY", "$D/run/registry.json", registry.model_dump_json()),
             f'FRPC_PATH="{frpc}"',
             self._text_file("SETTINGS", "$D/run/settings.tmpl", json.dumps(settings)),
             'sed "s#__FRPC__#$FRPC_PATH#" "$D/run/settings.tmpl" > "$D/run/settings.json"',
             'rm -f "$D/run/settings.tmpl"',
-            self._text_file(
-                "FRPENV",
-                "$D/run/frp.env",
-                f"CLIO_RELAY_FRP_TOKEN={token}\nCLIO_RELAY_STCP_SECRET={link.stcp_secret}\n",
-            ),
             light_function(self.config.login_limits).rstrip("\n"),
             # In a subshell, so that clio_light's ulimit fallback limits only the worker.
             '( clio_light setsid nohup "$D/bin/clio-relay" worker site-serve --state-dir "$D" '
@@ -430,11 +430,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
         A service on this site then meets the desktop through the same frps the
         worker's link uses, with the frpc the sign-in placed, and tries the
-        direct path when the link does (``udp_rendezvous``). Before the first
-        sign-in, or with no rendezvous for the link, there is none.
+        direct path when the link does (``xtcp``). Before the first sign-in,
+        for an ``ssh`` link, or with no rendezvous for the link, there is none,
+        and the serve settings choose.
         """
         link = self.load_link()
-        if link is None:
+        if link is None or link.link_mode == "ssh":
             return None
         try:
             rendezvous = self._link_rendezvous()
@@ -450,7 +451,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 protocol=rendezvous.protocol,
                 token_file=rendezvous.token_file,
                 token_env=token_env,
-                direct=link.link_mode == "udp_rendezvous",
+                direct=link.link_mode == "xtcp",
                 stun_server=rendezvous.stun_server,
             ),
             frpc=self.config.site_frpc or f"{link.remote_dir.rstrip('/')}/bin/frpc",
@@ -459,7 +460,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     async def connect(self, env: Mapping[str, str] | None = None) -> WorkerLink:
-        """Place the worker in one ssh pass, then hold the link to it over frp.
+        """Place the worker in one ssh pass, then hold the link to it.
 
         ``env`` is the askpass environment the sign-in page hands over. The
         script goes on stdin, so the ssh's stdin carries it and nothing else;
@@ -533,7 +534,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     async def _connection(self, *, attempts: int = 1) -> WorkerConnection:
         from clio_relay.adapters.worker.link import WorkerOutdated
-        from clio_relay.frp_transport import TransportPunchFailed
+        from clio_relay.links import LinkFailed
 
         link = self.load_link()
         if link is None:
@@ -559,10 +560,6 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             return held
         if held is not None:
             self._drop_connection()
-        _, token = self._rendezvous()
-        local = self._definition(link, site_view=False)
-        os.environ[local.frp_transport.token_env] = token
-        os.environ[local.frp_transport.stcp_secret_env] = link.stcp_secret
         last: Exception | None = None
         for attempt in range(attempts):
             connection = self._new_connection(link)
@@ -578,13 +575,17 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             with _connections_lock:
                 _connections[key] = connection
             return connection
-        if isinstance(last, TransportPunchFailed):
+        if (
+            isinstance(last, LinkFailed)
+            and last.path.requested == "xtcp"
+            and last.path.fallback is not None
+        ):
             raise Refusal(
                 RefusalReason.PUNCH_FAILED,
-                f"relay could not hole punch to the worker on {self.context.title} "
-                f"({last}). Relay does not fall back to the rendezvous on its own; set the "
-                "site's link_mode to brokered_tcp to carry calls through it",
+                f"relay could not reach the worker on {self.context.title}: the hole punch "
+                f"failed and its {last.path.fallback.to} fallback did not answer either ({last})",
                 link_mode=link.link_mode,
+                link=last.path.model_dump(mode="json"),
             )
         idle = (
             f" It exits after {self.config.idle_exit_s} s with no request from relay."
@@ -593,8 +594,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
         raise Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            f"the worker on {self.context.title} did not answer over the rendezvous "
-            f"({last}).{idle} Sign in again so relay can place it",
+            f"the worker on {self.context.title} did not answer over its {link.link_mode} "
+            f"link ({last}).{idle} Sign in again so relay can place it",
             provider="ssh",
         )
 
@@ -607,23 +608,11 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     def _new_connection(self, link: WorkerLink) -> WorkerConnection:
-        """Return an unconnected link to the placed worker, its secrets in the environment."""
-        from clio_relay.adapters.worker.link import WorkerConnection
+        """Return an unconnected link to the placed worker."""
+        from clio_relay.adapters.worker.link import connection_for
 
-        assert link.session_owner_token is not None
-        _, token = self._rendezvous()
-        local = self._definition(link, site_view=False)
-        os.environ[local.frp_transport.token_env] = token
-        os.environ[local.frp_transport.stcp_secret_env] = link.stcp_secret
-        return WorkerConnection(
-            definition=local,
-            session_id=link.session_id,
-            generation_id=link.generation_id,
-            remote_api_port=link.port,
-            api_token=link.api_token,
-            session_owner_token=link.session_owner_token,
-            mode=link.link_mode,
-        )
+        label = f"link to the worker on {self.context.title}"
+        return connection_for(link, label, ssh_argv=self.ssh_argv, rendezvous=self._rendezvous)
 
     async def shutdown(self) -> list[dict[str, Any]]:
         """Stop the placed worker and relay's link to it. Jobs keep running.
@@ -670,13 +659,17 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         pid = answered.get("pid")
         stopped: dict[str, Any] = {
             "kind": "site_serve",
-            "detail": f"worker site-serve in {link.remote_dir} and its frpc proxy",
+            "detail": f"worker site-serve in {link.remote_dir}"
+            + (" and its frpc proxies" if link.link_mode != "ssh" else ""),
         }
         if isinstance(pid, int):
             stopped["pid"] = pid
         if held is None:
             return [stopped]
-        return [stopped, {"kind": "frp visitor", "detail": "relay's link visitor to the worker"}]
+        return [
+            stopped,
+            {"kind": f"{link.link_mode} link", "detail": "relay's link to the worker"},
+        ]
 
     def clean_targets(self) -> tuple[list[str], list[str]]:
         """The worker's directory and job homes; each home's Spack store and JARVIS answers stay,
@@ -774,6 +767,10 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         info = SiteInfo.model_validate(reported)
         facts = dict(info.facts)
         facts["ssh_profile"] = self.config.ssh_profile
+        connection = await self._connection()
+        path = connection.path()
+        if path is not None:
+            facts["link"] = path.model_dump(mode="json")
         return info.model_copy(
             update={
                 "adapter": self.name,

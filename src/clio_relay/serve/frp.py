@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from clio_relay.frp_visitor import START_MARKER
+from clio_relay.links import LinkProtocol, read_path, site_proxies
 from clio_relay.serve.config import Rendezvous
 
 ENV_TOKEN = "CLIO_RELAY_FRP_TOKEN"
@@ -80,12 +80,19 @@ def proxy_name(operation_id: str, port_name: str) -> str:
 def render_site(
     common: Common, ports: list[tuple[str, int]], operation_id: str, *, direct: bool
 ) -> str:
-    """The frpc beside the service: one STCP proxy per port, plus XTCP when direct."""
+    """The frpc beside the service: the proxies :func:`clio_relay.links.site_proxies` names."""
+    return render_proxies(
+        common,
+        [(proxy_name(operation_id, name), port) for name, port in ports],
+        "xtcp" if direct else "stcp",
+    )
+
+
+def render_proxies(common: Common, ports: list[tuple[str, int]], protocol: LinkProtocol) -> str:
+    """An frpc holding each ``(base name, local port)`` as ``protocol`` needs it."""
     lines = common.render()
-    for name, port in ports:
-        base = proxy_name(operation_id, name)
-        kinds = [("stcp", base)] + ([("xtcp", f"{base}-p2p")] if direct else [])
-        for kind, proxy in kinds:
+    for base, port in ports:
+        for kind, proxy in site_proxies(protocol, base):
             lines += [
                 "",
                 "[[proxies]]",
@@ -106,16 +113,31 @@ def render_visitor(
     direct: bool,
     direct_wait_s: float = 10,
 ) -> str:
-    """The desktop frpc: one visitor per port, bound to loopback only (RL22).
+    """The desktop end of a served port: :func:`render_visitors` on its proxy names."""
+    return render_visitors(
+        common,
+        [(proxy_name(operation_id, name), port) for name, port in ports],
+        direct=direct,
+        direct_wait_s=direct_wait_s,
+    )
+
+
+def render_visitors(
+    common: Common,
+    ports: list[tuple[str, int]],
+    *,
+    direct: bool,
+    direct_wait_s: float = 10,
+) -> str:
+    """The desktop visitor: one per ``(base name, local port)``, bound to loopback only (RL22).
 
     When direct, the XTCP visitor starts its punch as soon as it starts, so the
     path is usually open before the first connection. A connection that arrives
     while there is no direct path waits ``direct_wait_s``, then goes through
-    the rendezvous host.
+    the rendezvous host; once a punch has failed, it goes there at once.
     """
     lines = common.render()
-    for name, local_port in ports:
-        base = proxy_name(operation_id, name)
+    for base, local_port in ports:
         stcp = f"{base}-visitor"
         if direct:
             lines += [
@@ -156,53 +178,9 @@ def desktop_common(rendezvous: Rendezvous, ca_file: str | None) -> Common:
     )
 
 
-DIRECT_OPEN = "establishing nat hole connection successful"
-DIRECT_FAILED = (
-    "nathole precheck error",
-    "nathole prepare error",
-    "nathole exchange info error",
-    "make hole error",
-    "init tunnel session error",
-    "keepTunnelOpenWorker get tunnel connection error",
-)
-FELL_BACK = "open tunnel error"
-RESTARTED = ("start frpc service", START_MARKER, "relay: forward ended")
-
-
 def direct_note(log_lines: list[str], wait_s: float) -> str:
     """Say plainly which path the desktop visitor's log shows, so a fallback is never silent."""
-    state = "trying"
-    reason = ""
-    for line in log_lines:
-        if any(marker in line for marker in RESTARTED):
-            state, reason = "trying", ""
-        elif DIRECT_OPEN in line:
-            state, reason = "open", ""
-        elif FELL_BACK in line:
-            state = "fell_back"
-        elif any(marker in line for marker in DIRECT_FAILED):
-            state = "failed"
-            reason = _frp_message(line)
-    wait = f"{wait_s:g} s"
-    if state == "open":
-        return "direct path (XTCP) open"
-    if state == "trying":
-        return "trying the direct path (XTCP)"
-    because = f" ({reason})" if reason else ""
-    if state == "failed":
-        return (
-            f"the direct path (XTCP) failed{because}; a connection waits {wait} for it, "
-            "then goes through the rendezvous host (STCP)"
-        )
-    return (
-        f"a connection waited {wait} for the direct path (XTCP){because} and went "
-        "through the rendezvous host (STCP)"
-    )
-
-
-def _frp_message(line: str) -> str:
-    """Drop frp's time, level and source prefix: ``... [W] [xtcp.go:1] [id] message``."""
-    return line.rsplit("] ", 1)[-1].strip()
+    return read_path("xtcp", log_lines, wait_s=wait_s).note
 
 
 def default_ca_file() -> str | None:

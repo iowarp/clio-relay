@@ -1,19 +1,18 @@
 """The held link to one placed worker, from relay's side.
 
-One frp visitor carries every call: ``stcp`` through the rendezvous
-(``brokered_tcp``, :class:`~clio_relay.frp_transport.BrokeredTcpTransport`), or
-``xtcp`` straight to the site once a UDP hole punch succeeds (``udp_rendezvous``,
-:class:`~clio_relay.frp_transport.UdpRendezvousTransport`). A failed punch is
-:class:`~clio_relay.frp_transport.TransportPunchFailed`; the link never switches
-to the other mode on its own. Bring-up fetches the
-worker's identity and status over it. After that, each HTTP stream proves the
-worker's identity before it carries the bearer token: the worker signs a fresh
-nonce with the session owner token, which relay minted at placement and keeps
-in the link file, so relay checks the signature itself.
+One :class:`~clio_relay.links.Link` carries every call, whatever its protocol:
+an ssh forward, frp ``stcp`` through the rendezvous host, or frp ``xtcp``
+straight to the site with ``stcp`` carrying calls while there is no hole
+(:mod:`clio_relay.links` picks, falls back and says so in :meth:`WorkerConnection.path`).
+Bring-up waits for the worker's ``/healthz`` through the link, then reads its
+status. Each HTTP stream proves the worker's identity before it carries the
+bearer token: the worker signs a fresh nonce with the session owner token,
+which relay minted at placement and keeps in the link file, so relay checks
+the signature itself.
 
 A worker that does not report :data:`WORKER_PROTOCOL` was placed by an older
 relay. The link refuses it with :class:`WorkerOutdated`, and the adapter asks
-for a sign-in, which places a current worker in its stead.
+for a sign-in, which places a current one in its stead.
 """
 
 from __future__ import annotations
@@ -25,30 +24,35 @@ import secrets
 import threading
 import time
 import urllib.parse
-from typing import Final, cast
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Final, cast
 
-from clio_relay.adapters.worker.site_server import LinkMode
-from clio_relay.cluster_config import ClusterDefinition
 from clio_relay.control_channel import ChannelDropped, ChannelEndpoint
 from clio_relay.errors import RelayError
-from clio_relay.frp_transport import BrokeredTcpTransport, UdpRendezvousTransport
+from clio_relay.links import FrpRoute, Link, LinkPath, LinkPort, LinkSpec, SshRoute
 from clio_relay.session_api import (
     OWNER_SESSION_ID_HEADER,
     SESSION_GENERATION_ID_HEADER,
     session_identity_document,
 )
 
-WORKER_PROTOCOL: Final = 5
+if TYPE_CHECKING:
+    from clio_relay.adapters.worker.config import Rendezvous, WorkerLink
+
+WORKER_PROTOCOL: Final = 6
 """3: the site's local adapter hands package jobs to ``jarvis ppl submit``. 4: it also
 stops them, installs their software and installs jarvis-cd (``/stop``, ``/install``,
 ``/install-jarvis``), and takes multi-package pipelines. 5: it runs light on the login
 node, one per user and site, exits when idle, refuses direct jobs on a batch host, stops
-on ``/shutdown``, and holds an ``stcp`` or ``xtcp`` proxy as placement chose."""
+on ``/shutdown``, and holds an ``stcp`` or ``xtcp`` proxy as placement chose. 6: its
+link is one of ``ssh``, ``stcp`` or ``xtcp`` (:mod:`clio_relay.links`); for ``xtcp`` it
+holds the ``stcp`` proxy too, so calls have a path while the punch fails."""
 MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
 _IDLE_STREAMS: Final = 4
 # The site keeps an idle stream open for 300 s; relay drops its own sooner.
 _IDLE_STREAM_S: Final = 60.0
 _STREAM_CONNECT_S: Final = 30.0
+_READY_S: Final = 30.0
 
 
 class WorkerOutdated(RelayError):
@@ -61,23 +65,22 @@ class WorkerConnection:
     def __init__(
         self,
         *,
-        definition: ClusterDefinition,
+        spec: LinkSpec,
+        cluster: str,
         session_id: str,
         generation_id: str,
         remote_api_port: int,
         api_token: str,
         session_owner_token: str,
-        mode: LinkMode = "brokered_tcp",
     ) -> None:
-        self._definition = definition
-        self._cluster = definition.name
+        self._spec = spec
+        self._cluster = cluster
         self._session_id = session_id
         self._generation_id = generation_id
         self._port = remote_api_port
         self._api_token = api_token
         self._owner_token = session_owner_token
-        self._mode: LinkMode = mode
-        self._transport: BrokeredTcpTransport | UdpRendezvousTransport | None = None
+        self._link: Link | None = None
         self._endpoint: ChannelEndpoint | None = None
         self._lock = threading.Lock()
         self._idle: list[tuple[float, http.client.HTTPConnection]] = []
@@ -88,34 +91,33 @@ class WorkerConnection:
 
     @property
     def connected(self) -> bool:
-        transport = self._transport
-        return transport is not None and transport.is_alive()
+        link = self._link
+        return link is not None and link.alive()
+
+    def path(self) -> LinkPath | None:
+        """Return which protocol carries the calls, or None before ``connect``."""
+        link = self._link
+        return link.path() if link is not None else None
 
     def connect(self) -> None:
-        """Hold the visitor, then check the worker's identity and status.
+        """Start the link, wait for the worker through it, then check who answers.
 
-        In ``udp_rendezvous`` a failed punch raises ``TransportPunchFailed``.
+        A link that does not come up raises :class:`~clio_relay.links.LinkFailed`
+        with the path it reached.
         """
-        kind = UdpRendezvousTransport if self._mode == "udp_rendezvous" else BrokeredTcpTransport
-        transport = kind(
-            definition=self._definition,
-            cluster=self._cluster,
-            session_id=self._session_id,
-            session_generation_id=self._generation_id,
-            remote_api_port=self._port,
-            api_token=self._api_token,
-            identity_anchor="preshared_link_secret",
-        )
-        nonce = secrets.token_hex(32)
+        link = Link(self._spec)
+        self._endpoint = link.start(check=_healthy, timeout_s=_READY_S)
+        self._link = link
         try:
-            channel = transport.establish(nonce=nonce)
-            self._check_identity(channel.bootstrap.identity, nonce)
-            self._check_status(channel.bootstrap.status)
+            status = self.request_json(
+                method="GET", path="/session-status", response_timeout_seconds=_READY_S
+            )
+            if not isinstance(status, dict):
+                raise RelayError(f"the worker for {self._cluster} sent no status")
+            self._check_status(cast("dict[str, object]", status))
         except BaseException:
-            transport.close()
+            self.close()
             raise
-        self._transport = transport
-        self._endpoint = channel.control_endpoint
 
     def _check_identity(self, observed: dict[str, object], nonce: str) -> None:
         expected = session_identity_document(
@@ -160,12 +162,12 @@ class WorkerConnection:
     # --- streams --------------------------------------------------------
 
     def _new_stream(self) -> http.client.HTTPConnection:
-        endpoint = self._endpoint
-        if endpoint is None or not self.connected:
+        endpoint, link = self._endpoint, self._link
+        if endpoint is None or link is None or not link.alive():
             raise ChannelDropped(f"the link to the worker for {self._cluster} is down")
         stream = http.client.HTTPConnection(endpoint.host, endpoint.port, timeout=_STREAM_CONNECT_S)
         try:
-            stream.connect()
+            stream.sock = link.open(timeout_s=_STREAM_CONNECT_S).socket
             stream.auto_open = 0
             nonce = secrets.token_hex(32)
             stream.request(
@@ -200,7 +202,7 @@ class WorkerConnection:
 
     def _return_stream(self, stream: http.client.HTTPConnection) -> None:
         with self._lock:
-            if len(self._idle) < _IDLE_STREAMS and self._transport is not None:
+            if len(self._idle) < _IDLE_STREAMS and self._link is not None:
                 self._idle.append((time.monotonic(), stream))
                 return
         stream.close()
@@ -251,15 +253,67 @@ class WorkerConnection:
                 stream.close()
 
     def close(self, *, at_exit: bool = False) -> None:  # noqa: ARG002 - same call at exit
-        """Release the streams and the visitor."""
+        """Release the streams and the link."""
         with self._lock:
             idle, self._idle = self._idle, []
         for _, stream in idle:
             stream.close()
-        transport, self._transport = self._transport, None
+        link, self._link = self._link, None
         self._endpoint = None
-        if transport is not None:
-            transport.close()
+        if link is not None:
+            link.stop()
+
+
+def connection_for(
+    link: WorkerLink,
+    label: str,
+    *,
+    ssh_argv: Callable[[], list[str]],
+    rendezvous: Callable[[], tuple[Rendezvous, str]],
+) -> WorkerConnection:
+    """Return an unconnected connection to a placed worker over its ``link_mode``."""
+    assert link.session_owner_token is not None
+    port = LinkPort(link.proxy_name, 0, link.port)
+    if link.link_mode == "ssh":
+        argv = ssh_argv()
+        route = SshRoute(base=tuple(argv[:-1]), destination=argv[-1])
+        spec = LinkSpec(protocol="ssh", ports=(port,), ssh=route, label=label)
+    else:
+        host, token = rendezvous()
+        frp = FrpRoute(
+            address=host.address,
+            port=host.port,
+            protocol=host.protocol,
+            token=token,
+            secret=link.stcp_secret,
+            server_name=host.address,
+            stun_server=host.stun_server,
+        )
+        spec = LinkSpec(
+            protocol=link.link_mode, ports=(port,), frp=frp, wait_s=host.direct_wait_s, label=label
+        )
+    return WorkerConnection(
+        spec=spec,
+        cluster=link.cluster,
+        session_id=link.session_id,
+        generation_id=link.generation_id,
+        remote_api_port=link.port,
+        api_token=link.api_token,
+        session_owner_token=link.session_owner_token,
+    )
+
+
+def _healthy(endpoint: ChannelEndpoint, timeout_s: float) -> None:
+    """Raise unless the worker's ``/healthz`` answers 200 at ``endpoint``."""
+    stream = http.client.HTTPConnection(endpoint.host, endpoint.port, timeout=timeout_s)
+    try:
+        stream.request("GET", "/healthz")
+        response = stream.getresponse()
+        response.read(4096)
+        if response.status != 200:
+            raise RelayError(f"the worker's /healthz answered {response.status}")
+    finally:
+        stream.close()
 
 
 def _read_json(response: http.client.HTTPResponse, *, label: str) -> object:
