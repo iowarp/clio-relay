@@ -15,7 +15,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
-import re
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,9 +47,6 @@ class _RunningExec:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-_NAMESPACE = re.compile(r"^[0-9a-f]{8,64}$")
-
-
 @dataclass(frozen=True)
 class SiteContext:
     """What the site's routes need: whose worker this is, and where it keeps state."""
@@ -58,15 +55,16 @@ class SiteContext:
     state_dir: Path
 
 
-def worker_adapter_root(ctx: SiteContext, namespace: str) -> Path:
-    """Return where one relay's jobs and content live on this site.
+def site_area(ctx: SiteContext, config: LocalConfig) -> Path:
+    """Return relay's directory on this site account, where jobs, JARVIS and content live.
 
-    Each relay that holds a link here sends its own namespace, so two relays
-    sharing a site never see each other's jobs.
+    It is the ``work_dir`` relay sends (the account's own area, which every adapter
+    on the account shares), so the worker finds what the ``ssh`` adapter set up. A
+    call that names none works in the worker's state directory.
     """
-    if _NAMESPACE.fullmatch(namespace) is None:
-        raise Refusal(RefusalReason.INVALID_ARGUMENTS, "namespace is not valid")
-    return ctx.state_dir / "adapter" / namespace
+    if config.work_dir:
+        return Path(os.path.expanduser(config.work_dir))
+    return ctx.state_dir
 
 
 def _site_adapter(ctx: SiteContext, body: dict[str, Any]) -> LocalAdapter:
@@ -77,7 +75,12 @@ def _site_adapter(ctx: SiteContext, body: dict[str, Any]) -> LocalAdapter:
         config = LocalConfig.model_validate(raw)
     except ValidationError as exc:
         raise Refusal(RefusalReason.INVALID_CONFIG, str(exc)) from exc
-    root = worker_adapter_root(ctx, str(body.get("namespace") or ""))
+    root = site_area(ctx, config)
+    if not root.is_absolute():
+        raise Refusal(
+            RefusalReason.INVALID_CONFIG,
+            f"work_dir {config.work_dir} is not absolute or under ~ on the site",
+        )
     context = AdapterContext(
         site_id=ctx.cluster,
         state_dir=root,

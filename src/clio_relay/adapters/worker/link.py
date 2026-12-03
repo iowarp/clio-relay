@@ -12,11 +12,15 @@ the signature itself.
 
 A worker that does not report :data:`WORKER_PROTOCOL` was placed by an older
 relay. The link refuses it with :class:`WorkerOutdated`, and the adapter asks
-for a sign-in, which places a current one in its stead.
+for a sign-in, which places a current one in its stead. The adapter also places
+the worker again when its link was stored by other relay code
+(:func:`relay_code`), so a release never keeps a worker an earlier one placed.
 """
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import hmac
 import http.client
 import json
@@ -25,8 +29,10 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
+import clio_relay
 from clio_relay.control_channel import ChannelDropped, ChannelEndpoint
 from clio_relay.errors import RelayError
 from clio_relay.links import FrpRoute, Link, LinkPath, LinkPort, LinkSpec, SshRoute
@@ -39,14 +45,16 @@ from clio_relay.session_api import (
 if TYPE_CHECKING:
     from clio_relay.adapters.worker.config import Rendezvous, WorkerLink
 
-WORKER_PROTOCOL: Final = 6
+WORKER_PROTOCOL: Final = 7
 """3: the site's local adapter hands package jobs to ``jarvis ppl submit``. 4: it also
 stops them, installs their software and installs jarvis-cd (``/stop``, ``/install``,
 ``/install-jarvis``), and takes multi-package pipelines. 5: it runs light on the login
 node, one per user and site, exits when idle, refuses direct jobs on a batch host, stops
 on ``/shutdown``, and holds an ``stcp`` or ``xtcp`` proxy as placement chose. 6: its
 link is one of ``ssh``, ``stcp`` or ``xtcp`` (:mod:`clio_relay.links`); for ``xtcp`` it
-holds the ``stcp`` proxy too, so calls have a path while the punch fails."""
+holds the ``stcp`` proxy too, so calls have a path while the punch fails. 7: it reports
+its :func:`relay_code`, and works in the ``work_dir`` relay sends, relay's directory on
+the account, which the ``ssh`` adapter shares."""
 MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
 _IDLE_STREAMS: Final = 4
 # The site keeps an idle stream open for 300 s; relay drops its own sooner.
@@ -57,6 +65,32 @@ _READY_S: Final = 30.0
 
 class WorkerOutdated(RelayError):
     """The worker was placed by an older relay and has to be placed again."""
+
+
+_NOT_CODE = {"__pycache__", "_build_info.json"}
+
+
+@functools.cache
+def relay_code() -> str:
+    """Return a digest of the relay code this process runs.
+
+    It covers every file of the ``clio_relay`` package but compiled files and the
+    build stamp, with line ends made LF, so a wheel and the tree it was built
+    from agree. A worker link stored by other code places the worker again.
+    """
+    root = Path(clio_relay.__file__).resolve().parent
+    digest = hashlib.sha256()
+    found = sorted(
+        (path.relative_to(root).as_posix(), path)
+        for path in root.rglob("*")
+        if path.is_file()
+        and path.suffix != ".pyc"
+        and not _NOT_CODE.intersection(path.relative_to(root).parts)
+    )
+    for name, path in found:
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
 
 
 class WorkerConnection:

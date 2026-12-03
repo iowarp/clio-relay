@@ -13,13 +13,18 @@ names (``ssh``, ``stcp`` or ``xtcp``); over frp nothing uses SSH after that.
 On the site the verbs run through the ``local`` adapter, so scheduler coverage
 is psij's (RL18). Every verb crosses the link as one POST to the worker's
 ``/adapter`` routes; a refusal on the site comes back as the same typed refusal
-here.
+here. They work in relay's directory on the account (``work_dir``, by default
+:data:`~clio_relay.site_outputs.SITE_AREA`, the ``ssh`` adapter's too), so the
+site's JARVIS, Spack, packages and jobs are the same whatever adapter or link
+reaches it. Only the worker's own runtime (``remote_dir``: its program, settings,
+pid and frpc) is apart.
 
 What relay keeps between restarts is ``worker-link.json`` in the adapter's
 state directory (0600): ids, the API token, the session owner token, the stcp
 secret and the port. A restarted relay reconnects from it over the same link.
-A worker an older relay placed is refused with a sign-in, which places a
-current one (:mod:`clio_relay.adapters.worker.link`).
+A worker an older relay placed, or one built from other relay code, is refused
+with a sign-in, which places a current one
+(:mod:`clio_relay.adapters.worker.link`).
 """
 
 from __future__ import annotations
@@ -43,7 +48,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pydantic import BaseModel, ValidationError
 
-from clio_relay import jarvis_site, jarvis_submit, programs
+import clio_relay
+from clio_relay import programs
 from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
@@ -201,9 +207,6 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(link.model_dump_json())
         os.replace(tmp, self.link_path)
-
-    def _namespace(self) -> str:
-        return hashlib.sha256(str(self.context.state_dir.resolve()).encode()).hexdigest()[:24]
 
     def _site_key(self) -> str:
         return _env_key(self.context.site_id).lower()
@@ -466,6 +469,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         script goes on stdin, so the ssh's stdin carries it and nothing else;
         the prompts go to askpass, never to a terminal.
         """
+        from clio_relay.adapters.worker.link import relay_code
+
         link = WorkerLink(
             cluster=f"worker-{self._site_key()}",
             session_id=new_id("session"),
@@ -477,6 +482,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             remote_dir=self._remote_dir(),
             session_owner_token=secrets.token_urlsafe(48),
             link_mode=self.config.link_mode,
+            placed_by=await asyncio.to_thread(relay_code),
         )
         assert link.session_owner_token is not None
         # It may fetch relay's own wheel, so off the event loop.
@@ -539,7 +545,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             held.close()
 
     async def _connection(self, *, attempts: int = 1) -> WorkerConnection:
-        from clio_relay.adapters.worker.link import WorkerOutdated
+        from clio_relay.adapters.worker.link import WorkerOutdated, relay_code
         from clio_relay.links import LinkFailed
 
         link = self.load_link()
@@ -551,6 +557,11 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             )
         if link.session_owner_token is None:
             raise self._outdated("its link was stored by an older relay")
+        if link.placed_by != await asyncio.to_thread(relay_code):
+            # Releases can share a protocol; each still runs its own worker code.
+            raise self._outdated(
+                f"it was placed by other relay code, and this is relay {clio_relay.__version__}"
+            )
         if link.link_mode != self.config.link_mode:
             raise Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
@@ -613,7 +624,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     def _outdated(self, why: str) -> Refusal:
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            f"the worker on {self.context.title} is from an older relay ({why}); sign in "
+            f"the worker on {self.context.title} was placed by another relay ({why}); sign in "
             "again so relay can replace it",
             provider="ssh",
         )
@@ -683,19 +694,17 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         ]
 
     def clean_targets(self) -> tuple[list[str], list[str]]:
-        """The worker's directory and job homes; each home's Spack store and JARVIS answers stay,
-        and so does a published resource graph."""
+        """The worker's runtime directory and relay's directory on the account, as the ssh
+        adapter cleans it; the Spack store and JARVIS answers stay, and so does a published
+        resource graph. Homes an older worker kept under its runtime directory keep theirs."""
         link = self.load_link()
         remote_dir = link.remote_dir if link is not None and link.remote_dir else self._remote_dir()
-        targets = [remote_dir]
+        area = self.config.site_work_dir()
         graph = self.config.jarvis_graph
-        keep = site_keeps(posixpath.join(remote_dir, "adapter", "*"), graph)
-        if self.config.work_dir is not None:
-            work_dir = self.config.work_dir
-            owned = (jarvis_submit.BOOTSTRAP_DIR, *jarvis_site.SETUP_DIRS, "jobs", "psij")
-            targets += [posixpath.join(work_dir, name) for name in owned]
-            keep += site_keeps(work_dir, graph)
-        return targets, list(dict.fromkeys(keep))
+        keep = site_keeps(area, graph) + site_keeps(
+            posixpath.join(remote_dir, "adapter", "*"), graph
+        )
+        return [remote_dir, area], list(dict.fromkeys(keep))
 
     async def clean(self, targets: list[str], keep: list[str]) -> dict[str, Any]:
         """Prune over a plain ``ssh``: the worker is stopped by then, so its link is gone."""
@@ -718,13 +727,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             "submit_timeout_s": self.config.submit_timeout_s,
             "jarvis": self.config.jarvis,
             "outputs_dir": self.config.outputs_dir,
+            "work_dir": self.config.site_work_dir(),
         }
         if self.config.jarvis_graph:
             config["jarvis_graph"] = self.config.jarvis_graph
         if self.config.install_walltime_s is not None:
             config["install_walltime_s"] = self.config.install_walltime_s
-        if self.config.work_dir is not None:
-            config["work_dir"] = self.config.work_dir
         return config
 
     async def call(self, path: str, body: dict[str, Any], *, timeout_s: float) -> Any:
@@ -732,11 +740,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         from clio_relay.control_channel import ChannelDropped
 
         connection = await self._connection()
-        payload: dict[str, object] = {
-            "config": self._site_config(),
-            "namespace": self._namespace(),
-            **body,
-        }
+        payload: dict[str, object] = {"config": self._site_config(), **body}
         try:
             document = await asyncio.to_thread(
                 connection.request_json,
@@ -881,6 +885,10 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     ) -> JobHandle:
         reported = await self._submit("/install", spec, operation_id, stage=False, answers=answers)
         return self._wrap(JobHandle.model_validate(reported))
+
+    async def jarvis_home(self) -> str:
+        """Relay's directory on the account, which holds the site's JARVIS root."""
+        return self.config.work_dir
 
     async def install_jarvis(self) -> str:
         # Installing jarvis-cd and cloning clio-jarvis takes minutes.

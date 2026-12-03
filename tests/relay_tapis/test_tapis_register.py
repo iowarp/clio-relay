@@ -192,7 +192,7 @@ async def _register_and_remove(
     system = stub.state.systems[found]
     assert system["defaultAuthnMethod"] == "PKI_KEYS"
     assert system["host"] == "127.0.0.1" and system["port"] == int(fx["FX_SSH_PORT"])
-    assert system["jobWorkingDir"].endswith("/.clio-relay/tapis")
+    assert system["jobWorkingDir"].endswith("/.clio-relay")
     credential = stub.state.credentials[(found, USERNAME)]
     assert credential["loginUser"] == fx["FX_USER"]
     assert credential["publicKey"].split()[1] in ssh.run(

@@ -17,7 +17,8 @@ from typing import Annotated, Final
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
-from clio_relay.adapters.worker.link import WORKER_PROTOCOL
+import clio_relay
+from clio_relay.adapters.worker.link import WORKER_PROTOCOL, relay_code
 from clio_relay.adapters.worker.site_routes import SiteContext, register_adapter_routes
 from clio_relay.session_api import (
     OWNER_SESSION_ID_HEADER,
@@ -91,6 +92,8 @@ def site_app(settings: SiteSettings) -> FastAPI:
             "running": True,
             "evidence": "live_api_self_report",
             "worker_protocol": WORKER_PROTOCOL,
+            "relay_code": relay_code(),
+            "relay_version": clio_relay.__version__,
         }
 
     @app.post("/shutdown", dependencies=[auth])

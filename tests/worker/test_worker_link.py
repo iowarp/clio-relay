@@ -23,7 +23,7 @@ from clio_relay.adapters.worker.adapter import (
     WorkerConfig,
     WorkerLink,
 )
-from clio_relay.adapters.worker.link import WORKER_PROTOCOL
+from clio_relay.adapters.worker.link import WORKER_PROTOCOL, relay_code
 from clio_relay.adapters.worker.site_app import SiteSettings, site_app
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -33,6 +33,7 @@ from clio_relay.session_api import (
     SESSION_IDENTITY_SCHEMA,
     session_identity_document,
 )
+from clio_relay.site_prune import site_keeps
 
 NONCE = "ab" * 32
 
@@ -134,16 +135,65 @@ def test_site_status_reports_the_placed_session_and_its_protocol(tmp_path: Path)
     assert response.status_code == 200
     status = response.json()
     assert status["worker_protocol"] == WORKER_PROTOCOL
+    assert status["relay_code"] == relay_code()
     assert status["session_id"] == "session_1"
     assert status["session_generation_id"] == "generation_1"
     assert status["remote_api_port"] == 8765
     assert status["running"] is True
 
 
+def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
+    # Two releases can speak one protocol; a92 kept using the worker a91 placed.
+    adapter = _adapter(tmp_path)
+    for placed_by in ("0" * 64, None):
+        adapter._store_link(  # pyright: ignore[reportPrivateUsage]
+            WorkerLink(
+                cluster="worker-site",
+                session_id="session_1",
+                generation_id="generation_1",
+                api_token="api-token",
+                stcp_secret="stcp-secret",
+                proxy_name="clio-worker-0",
+                port=8765,
+                remote_dir="~/.local/share/clio-relay/worker/site",
+                session_owner_token="owner-token",
+                placed_by=placed_by,
+            )
+        )
+
+        with pytest.raises(Refusal) as refusal:
+            asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
+
+        assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
+        assert "placed by other relay code" in refusal.value.message
+
+
+def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:
+    # The ssh adapter set JARVIS, Spack and the packages up there; a worker on the
+    # same account finds them, whatever link reaches it.
+    client = TestClient(site_app(_settings(tmp_path / "worker")))
+    area = tmp_path / "home" / ".clio-relay"
+    (area / "jarvis").mkdir(parents=True)
+
+    answer = _files(client, "write", config={"work_dir": str(area)}, path="f", data=_b64(b"x"))
+
+    assert "ok" in answer
+    assert (area / "f").read_bytes() == b"x"
+    assert not (tmp_path / "worker" / "f").exists()
+
+
+def test_the_worker_sends_relay_s_directory_on_the_account(tmp_path: Path) -> None:
+    adapter = _adapter(tmp_path)
+
+    assert adapter._site_config()["work_dir"] == "~/.clio-relay"  # pyright: ignore[reportPrivateUsage]
+    assert asyncio.run(adapter.jarvis_home()) == ".clio-relay"
+    targets, keep = adapter.clean_targets()
+    assert targets[1] == "~/.clio-relay"
+    assert set(site_keeps("~/.clio-relay")) <= set(keep)
+
+
 def _files(client: TestClient, op: str, **body: object) -> dict[str, Any]:
-    response = client.post(
-        f"/adapter/files/{op}", headers=_headers(), json={"namespace": "ab" * 8, **body}
-    )
+    response = client.post(f"/adapter/files/{op}", headers=_headers(), json=body)
     assert response.status_code == 200
     return response.json()
 
@@ -172,7 +222,7 @@ def test_site_refuses_a_chunk_offset_that_is_not_an_integer(tmp_path: Path, offs
     answer = _files(client, "write-chunk", path="f", data=_b64(b"x"), offset=offset, final=True)
 
     assert answer["refusal"]["reason"] == RefusalReason.INVALID_ARGUMENTS.value
-    assert not (tmp_path / "adapter" / ("ab" * 8) / "f").exists()
+    assert not (tmp_path / "f").exists()
 
 
 def test_site_deletes_a_file_and_a_directory_only_when_recursive(tmp_path: Path) -> None:
@@ -183,7 +233,7 @@ def test_site_deletes_a_file_and_a_directory_only_when_recursive(tmp_path: Path)
     assert _files(client, "delete", path="g") == {"ok": None}
     assert "refusal" in _files(client, "delete", path="d")
     assert _files(client, "delete", path="d", recursive=True) == {"ok": None}
-    root = tmp_path / "adapter" / ("ab" * 8)
+    root = tmp_path
     assert not (root / "g").exists()
     assert not (root / "d").exists()
 
@@ -225,8 +275,7 @@ def test_the_worker_reads_the_port_a_package_service_bound_from_the_site(
     adapter = _adapter(tmp_path)
 
     async def call(path: str, body: dict[str, Any], *, timeout_s: float) -> Any:
-        payload = {"namespace": "ab" * 8, **body}
-        return client.post(f"/adapter{path}", headers=_headers(), json=payload).json()["ok"]
+        return client.post(f"/adapter{path}", headers=_headers(), json=body).json()["ok"]
 
     monkeypatch.setattr(adapter, "call", call)
     remote = {"adapter": "local", "native_id": "29177", "data": {"mode": "jarvis"}}

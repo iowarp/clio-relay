@@ -44,7 +44,8 @@ class TapisConfig(BaseModel):
         default=None,
         description=(
             "Relay's directory on the system, as a Tapis path. Defaults to the system's "
-            "job working directory"
+            "job working directory; on a host relay registered that is relay's directory "
+            "on the account, ~/.clio-relay, which the ssh and worker adapters share"
         ),
     )
     client_id: str | None = Field(
