@@ -11,6 +11,8 @@ What an adapter declares:
 - ``name``: the adapter's name in ``sites.yaml`` and the entry point.
 - ``Config``: a pydantic model of a site's settings. Its JSON Schema validates
   ``sites.yaml`` and draws the Compute tab's form. Use ``extra="forbid"``.
+  The add dialog asks for the required settings, and for an optional one
+  marked with :data:`ASK_WHEN_ADDED`, such as how relay reaches the site.
 - ``implements``: the verbs it supports, from :data:`VERBS`.
 
 What it implements, by verb (each one it leaves out refuses with
@@ -128,6 +130,10 @@ VERBS: tuple[Verb, ...] = get_args(Verb)
 # How long relay's cancel waits for a stopped job to exit: by default JARVIS gives
 # ``ppl stop`` 60 s and the pipeline 20 s more before it ends the job's processes.
 STOP_WAIT_S = 120.0
+ASKED_WHEN_ADDED = "x-relay-asked-when-added"
+"""A ``Config`` property's JSON Schema key: the add dialog asks for this optional
+setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
+ASK_WHEN_ADDED: dict[str, Any] = {ASKED_WHEN_ADDED: True}
 
 
 class PartitionInfo(BaseModel):
@@ -657,6 +663,8 @@ class BaseAdapter[ConfigT: BaseModel]:
 
 
 __all__ = [
+    "ASKED_WHEN_ADDED",
+    "ASK_WHEN_ADDED",
     "VERBS",
     "Adapter",
     "AdapterContext",

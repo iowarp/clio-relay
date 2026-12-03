@@ -19,6 +19,7 @@ from typing import Any, Literal, cast
 
 import yaml
 
+from clio_relay.adapters.base import ASKED_WHEN_ADDED
 from clio_relay.surface.a2ui.components import Tree, bound
 from clio_relay.surface.a2ui.i18n import _
 
@@ -81,6 +82,8 @@ class Field:
     options: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     default: Any = None
+    # An optional setting the add dialog asks for too (``ASK_WHEN_ADDED``).
+    asked: bool = False
 
     def option_labels(self) -> list[dict[str, str]]:
         """Return the choice's options as ChoicePicker options."""
@@ -158,6 +161,7 @@ def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
                 required=key in required,
                 options=options,
                 default=own.get("default"),
+                asked=own.get(ASKED_WHEN_ADDED) is True,
             )
         )
     return Form(adapter=adapter, fields=tuple(fields), listed=listed)

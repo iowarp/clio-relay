@@ -18,10 +18,12 @@ import pytest
 
 from clio_relay.adapters.base import SiteInfo
 from clio_relay.adapters.ssh import hosts as ssh_hosts
+from clio_relay.adapters.worker.config import WorkerConfig
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
 from clio_relay.surface.a2ui import dialog_actions, i18n, saved
-from clio_relay.surface.a2ui.newsite import build, removed_record, saved_items
+from clio_relay.surface.a2ui.forms import form
+from clio_relay.surface.a2ui.newsite import build, removed_record, saved_items, shown_fields
 from clio_relay.surface.a2ui.surfaces import ADD_TABS
 from clio_relay.surface.settings import RelayPaths
 
@@ -290,6 +292,32 @@ def test_the_saved_tab_lists_known_hosts_and_removed_endpoints(
             ]
 
     asyncio.run(scenario())
+
+
+def test_the_add_dialog_asks_how_a_worker_is_reached(relay_paths: RelayPaths) -> None:
+    store = SiteStore(relay_paths.sites_file)
+    worker = form("worker", WorkerConfig.model_json_schema())
+    assert [item.key for item in shown_fields(worker)] == [
+        "ssh_profile",
+        "rendezvous",
+        "link_mode",
+    ], "an optional setting marked ASK_WHEN_ADDED is asked when adding"
+
+    draft = {
+        "ssh_profile": "lab",
+        "link_mode": ["xtcp"],
+        "rendezvous": "address: frps.example.org\nport: 443\ntoken_file: ~/frps.token",
+    }
+    add = {"tab": CATALOG_TAB, "site": "ares", "protocol": "worker", "config": {"worker": draft}}
+    built = build(add, store, {"worker": worker}, [])
+    assert built.errors == {}
+    assert built.entry is not None
+    assert built.entry.config["link_mode"] == "xtcp"
+    assert built.entry.config["rendezvous"] == {
+        "address": "frps.example.org",
+        "port": 443,
+        "token_file": "~/frps.token",
+    }
 
 
 def test_a_saved_host_builds_an_ssh_endpoint(

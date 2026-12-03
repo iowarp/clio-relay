@@ -51,7 +51,7 @@ importable from it. Its docstring lists every method and hook.
 | Piece | What it is |
 | --- | --- |
 | `name` | The adapter's name in `sites.yaml` and in the entry point. |
-| `Config` | A pydantic model of one site's settings, with `extra="forbid"`. Relay validates `sites.yaml` with it, and the Compute tab draws its form from its JSON Schema. |
+| `Config` | A pydantic model of one site's settings, with `extra="forbid"`. Relay validates `sites.yaml` with it, and the Compute tab draws its form from its JSON Schema. The add dialog asks for the required settings, and for an optional one given `json_schema_extra=ASK_WHEN_ADDED` (from `clio_relay.adapters.base`), such as how relay reaches the site. The edit form shows every setting. |
 | `implements` | The verbs it supports: `describe`, `run`, `exec`, `files`, `serve`. |
 | `describe()` | Reports the site as a `SiteInfo`. Required; it must not change anything. A facility without a batch scheduler reports `scheduler=None` (null on the wire); `SiteInfo` turns `"none"` into null too. |
 | `run()`, `status()`, `cancel()`, `find()` | Jobs, for `run`. |

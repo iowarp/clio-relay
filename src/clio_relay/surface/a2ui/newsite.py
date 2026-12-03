@@ -71,8 +71,9 @@ def free_id(base: str, taken: Iterable[str]) -> str:
 
 
 def shown_fields(form: Form | None) -> tuple[Field, ...]:
-    """Return the settings the dialog asks for: a protocol's required ones."""
-    return tuple(item for item in form.fields if item.required) if form else ()
+    """Return the settings the dialog asks for: a protocol's required ones, and the
+    optional ones its ``Config`` marks to ask when adding (``ASK_WHEN_ADDED``)."""
+    return tuple(item for item in form.fields if item.required or item.asked) if form else ()
 
 
 def draft_key(add: dict[str, Any]) -> str:
