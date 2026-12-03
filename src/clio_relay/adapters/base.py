@@ -458,12 +458,15 @@ class Reach:
 
     ``host`` is the normalized host name, or the endpoint or system the protocol
     names when it has no host. ``user`` is the account, empty when the protocol
-    signs in later. Other settings (directories, the scheduler, timeouts) are not
-    part of it: changing them changes the endpoint, not which one it is.
+    signs in later. ``way`` is how the adapter carries calls there when it has more
+    than one way (the worker's link protocol), empty when it has one. Other settings
+    (directories, the scheduler, timeouts) are not part of it: changing them changes
+    the endpoint, not which one it is.
     """
 
     host: str
     user: str = ""
+    way: str = ""
 
 
 def api_place(url: str, *names: str | None) -> str:
