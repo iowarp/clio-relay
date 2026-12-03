@@ -97,7 +97,9 @@ a `description`, which the Compute tab shows. Never put a secret in `Config`;
 
 Then say where a config leads. The classmethod `reaches(config)` returns a
 `Reach`: the place the site is (a host, or a web API's host and system, which
-`api_place()` builds) and the account it acts as. Two sites on one adapter
+`api_place()` builds) and the account it acts as. An adapter with more than one
+way to carry calls there sets `way` too: the worker sets its link protocol,
+since each one is its own placed worker. Two sites on one adapter
 with the same `Reach` are one endpoint, so the site store refuses the second
 with `site_exists` and names the first in `existing`, and the Compute tab offers
 to update it. Settings that don't change the place, such as a work directory,

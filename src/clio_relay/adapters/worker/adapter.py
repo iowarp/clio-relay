@@ -181,7 +181,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     def reaches(cls, config: BaseModel) -> Reach | None:
         assert isinstance(config, WorkerConfig)
         host, user = ssh_hosts.destination(config.ssh_profile, config.ssh_config_file)
-        return Reach(host, user)
+        # Each link protocol is its own placed worker, so it is its own endpoint.
+        return Reach(host, user, config.link_mode)
 
     # --- link state -----------------------------------------------------
 

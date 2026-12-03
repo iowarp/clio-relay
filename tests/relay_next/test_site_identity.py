@@ -50,6 +50,20 @@ def test_another_user_or_protocol_is_another_endpoint(store: SiteStore) -> None:
     assert [site.id for site in store.list()] == ["lab", "lab-them", "lab-worker"]
 
 
+def test_a_worker_over_another_link_is_another_endpoint(store: SiteStore) -> None:
+    store.add(SiteEntry(id="lab", adapter="worker", config={"ssh_profile": "lab"}))
+    store.add(
+        SiteEntry(id="lab-2", adapter="worker", config={"ssh_profile": "lab", "link_mode": "xtcp"})
+    )
+    with pytest.raises(Refusal) as refused:
+        store.add(
+            SiteEntry(
+                id="lab-3", adapter="worker", config={"ssh_profile": "lab", "link_mode": "stcp"}
+            )
+        )
+    assert refused.value.data["existing"] == "lab"
+
+
 def test_changing_a_setting_updates_the_endpoint(store: SiteStore) -> None:
     store.add(_ssh("lab", "lab"))
     updated = store.edit("lab", {"config": {"ssh_profile": "lab", "remote_dir": "~/elsewhere"}})
