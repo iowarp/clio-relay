@@ -83,6 +83,7 @@ class WorkerConnection:
         self._link: Link | None = None
         self._endpoint: ChannelEndpoint | None = None
         self._lock = threading.Lock()
+        self._closed = False
         self._idle: list[tuple[float, http.client.HTTPConnection]] = []
 
     @property
@@ -106,8 +107,12 @@ class WorkerConnection:
         with the path it reached.
         """
         link = Link(self._spec)
+        with self._lock:
+            if self._closed:
+                raise RelayError(f"the link to the worker for {self._cluster} was closed")
+            # Held before it starts, so ``close`` from another thread stops it mid-start.
+            self._link = link
         self._endpoint = link.start(check=_healthy, timeout_s=_READY_S)
-        self._link = link
         try:
             status = self.request_json(
                 method="GET", path="/session-status", response_timeout_seconds=_READY_S
@@ -253,12 +258,13 @@ class WorkerConnection:
                 stream.close()
 
     def close(self, *, at_exit: bool = False) -> None:  # noqa: ARG002 - same call at exit
-        """Release the streams and the link."""
+        """Release the streams and the link, also while ``connect`` is still bringing it up."""
         with self._lock:
+            self._closed = True
             idle, self._idle = self._idle, []
+            link, self._link = self._link, None
         for _, stream in idle:
             stream.close()
-        link, self._link = self._link, None
         self._endpoint = None
         if link is not None:
             link.stop()

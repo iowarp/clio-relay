@@ -501,7 +501,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             env=env,
             start_new_session=os.name == "posix",
         )
-        out, err = await process.communicate(script.encode("utf-8"))
+        try:
+            out, err = await process.communicate(script.encode("utf-8"))
+        except asyncio.CancelledError:
+            # A declined or cancelled sign-in: the placement ssh must not go on.
+            with contextlib.suppress(ProcessLookupError, OSError):
+                process.kill()
+            raise
         stdout = out.decode("utf-8", "replace")
         ready = next((line for line in stdout.splitlines() if line.startswith(READY_MARKER)), None)
         if process.returncode != 0 or ready is None:
@@ -565,6 +571,11 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             connection = self._new_connection(link)
             try:
                 await asyncio.to_thread(connection.connect)
+            except asyncio.CancelledError:
+                # The connect goes on in its thread; closing stops the link it is
+                # starting, so nothing it started keeps listening.
+                connection.close()
+                raise
             except WorkerOutdated as exc:
                 raise self._outdated(str(exc)) from exc
             except Exception as exc:  # noqa: BLE001 - every failure is the same refusal

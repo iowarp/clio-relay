@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 Mode = Literal["external", "identity", "keyring", "askpass", "prompt", "confirm"]
 SignInState = Literal["idle", "running", "done", "failed"]
 MODES: tuple[Mode, ...] = ("external", "identity", "keyring", "askpass", "prompt", "confirm")
+# How often a running sign-in reads its ask, to stop once it is declined or cancelled.
+_WATCH_S = 0.5
 
 
 @dataclass
@@ -150,7 +152,9 @@ class SignIns:
         item.step = step
         ctx.step = step
         if device.polls(step):
-            item.tasks.append(self.owner.runner.spawn(self._poll(item, ctx)))
+            work = self.owner.runner.spawn(self._poll(item, ctx))
+            item.tasks.append(work)
+            item.tasks.append(self.owner.runner.spawn(self._watch(item, work)))
 
     async def _poll(self, item: SignIn, ctx: SignInContext) -> None:
         identity = self.owner.identities().get(item.provider)
@@ -193,11 +197,54 @@ class SignIns:
         session.ask_id = item.ask_id
         item.session = session
         env = askpass.environment_for(session, self.owner.context.state_dir)
-        item.tasks.append(self.owner.runner.spawn(self._run_starter(item, start, env)))
+        work = self.owner.runner.spawn(self._run_starter(item, start, env))
+        item.tasks.append(work)
+        item.tasks.append(self.owner.runner.spawn(self._watch(item, work)))
+
+    def _ended(self, item: SignIn) -> str | None:
+        """Return why the sign-in must not go on, or ``None`` while its ask is open.
+
+        The stored ask is read, so a decline or cancel from any path counts: the
+        page, the client's elicitation, ``clio-relay asks``, or the operation's
+        cancel, in this process or another.
+        """
+        ask = self.owner.context.asks.get(item.ask_id)
+        if ask is None:
+            return "its ask is gone"
+        if ask.state in ("declined", "cancelled"):
+            return f"the sign-in was {ask.state}"
+        if item.operation_id is not None:
+            record = self.owner.operations().get(item.operation_id)
+            if record is not None and record.state.final:
+                return f"operation {item.operation_id} ended"
+        return None
+
+    async def _watch(self, item: SignIn, work: asyncio.Task[Any]) -> None:
+        """Cancel the starter once the sign-in's ask or operation has ended."""
+        while not work.done():
+            try:
+                why = await asyncio.to_thread(self._ended, item)
+            except Exception:  # noqa: BLE001 - a store that can't be read now is read again
+                logger.debug(
+                    "reading the ask of the sign-in to %s failed", item.site, exc_info=True
+                )
+                why = None
+            if why is not None:
+                logger.info("the sign-in to %s stops: %s", item.site, why)
+                item.state = "failed"
+                item.message = f"Relay stopped the sign-in: {why}."
+                work.cancel()
+                return
+            await asyncio.sleep(_WATCH_S)
 
     async def _run_starter(self, item: SignIn, start: askpass.Starter, env: dict[str, str]) -> None:
         try:
             await start(env)
+        except asyncio.CancelledError:
+            if item.session is not None:
+                askpass.broker().forget(item.session)
+                item.session = None
+            raise
         except Refusal as refusal:
             self._fail(item, refusal.message)
         except Exception as exc:

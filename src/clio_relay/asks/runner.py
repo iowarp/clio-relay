@@ -76,8 +76,13 @@ class Runner:
             return
 
         async def stop() -> None:
-            for task in list(self._tasks):
+            # The cancelled tasks get to run their cleanup (stopping what they
+            # started) before the loop stops.
+            tasks = [task for task in self._tasks if not task.done()]
+            for task in tasks:
                 task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=4)
             loop.stop()
 
         loop.call_soon_threadsafe(lambda: loop.create_task(stop()))

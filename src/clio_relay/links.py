@@ -369,6 +369,7 @@ class Link:
         self._reader = PathReader(spec.protocol, wait_s=spec.wait_s)
         self._lock = threading.Lock()
         self._up = False
+        self._stopped = False
         self._ports: list[LinkPort] = []
 
     @property
@@ -391,6 +392,8 @@ class Link:
         """
         if self._held is not None:
             raise RelayError(f"the {self.spec.label} was already started")
+        if self._stopped:
+            raise self._failed("was stopped")
         self._ports = [
             LinkPort(port.name, port.local or _free_port(), port.remote) for port in self.spec.ports
         ]
@@ -422,7 +425,13 @@ class Link:
                     directory.cleanup()
             raise
         held = _Held(process=process, directory=directory)
-        self._held = held
+        with self._lock:
+            stopped = self._stopped
+            self._held = held
+        if stopped:
+            # ``stop`` ran while the process started; it must not outlive that.
+            self.stop()
+            raise self._failed("was stopped")
         if process.stdout is not None:
             held.pump = threading.Thread(
                 target=self._pump,
@@ -446,6 +455,8 @@ class Link:
         deadline = time.monotonic() + timeout_s + (attempt_s if self.protocol == "xtcp" else 0)
         last = "it did not answer"
         while True:
+            if self._stopped:
+                raise self._failed("was stopped")
             if held.process.poll() is not None:
                 raise self._failed("exited while it came up")
             try:
@@ -509,8 +520,13 @@ class Link:
         return summarize(lines)
 
     def stop(self) -> None:
-        """Stop the link's process and remove what it wrote."""
-        held, self._held = self._held, None
+        """Stop the link's process and remove what it wrote. A stopped link stays stopped.
+
+        Safe from another thread while :meth:`start` runs: the start then fails.
+        """
+        with self._lock:
+            self._stopped = True
+            held, self._held = self._held, None
         self._up = False
         if held is None:
             return
