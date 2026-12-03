@@ -559,9 +559,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             raise self._outdated("its link was stored by an older relay")
         if link.placed_by != await asyncio.to_thread(relay_code):
             # Releases can share a protocol; each still runs its own worker code.
-            raise self._outdated(
-                f"it was placed by other relay code, and this is relay {clio_relay.__version__}"
-            )
+            raise self._outdated(f"its code is not relay {clio_relay.__version__}'s")
         if link.link_mode != self.config.link_mode:
             raise Refusal(
                 RefusalReason.NEEDS_SIGN_IN,

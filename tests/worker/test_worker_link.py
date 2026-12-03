@@ -165,7 +165,7 @@ def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
             asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
 
         assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
-        assert "placed by other relay code" in refusal.value.message
+        assert "its code is not relay" in refusal.value.message
 
 
 def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:
