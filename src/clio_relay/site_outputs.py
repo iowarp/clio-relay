@@ -16,6 +16,14 @@ import posixpath
 
 from clio_relay.jobs.spec import JobSpec
 
+SITE_AREA = ".clio-relay"
+"""Relay's own directory on a site account, relative to the home directory.
+
+It holds what belongs to the account, not to a transport: relay's JARVIS root,
+Spack, job directories and staged content. Every adapter that runs on the
+account (``ssh``, ``worker`` on any link, ``tapis`` on a host relay registered)
+defaults to it, so a change of adapter or link finds the same setup.
+"""
 OUTPUTS_ENV = "CLIO_RELAY_OUTPUTS"
 """The site script's setting naming the outputs directory; the script unsets it."""
 OUTPUTS_DIR = "clio-relay-runs"

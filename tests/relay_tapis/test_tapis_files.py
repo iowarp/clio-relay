@@ -15,7 +15,7 @@ from typing import cast
 import pytest
 
 from clio_relay.adapters.tapis import files as tapis_files
-from clio_relay.adapters.tapis.files import TapisFiles, home_for
+from clio_relay.adapters.tapis.files import TapisFiles, account_area, home_for
 from clio_relay.jobs.file_rules import part_path
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.testing.conformance import ConformanceTarget
@@ -184,9 +184,17 @@ async def test_stage_is_content_addressed(target: ConformanceTarget, site: Path)
 
 
 def test_home_is_known_only_on_a_host_relay_registered() -> None:
+    assert home_for("/home/me/.clio-relay") == "/home/me"
     assert home_for("/home/me/.clio-relay/tapis") == "/home/me"
     assert home_for("/scratch/me/relay") == "/scratch/me/relay"
     assert home_for("/.clio-relay/tapis") == "/.clio-relay/tapis"
+
+
+def test_a_host_relay_registered_before_shares_relay_s_directory_on_the_account() -> None:
+    # The ssh and worker adapters set JARVIS and Spack up in ~/.clio-relay.
+    assert account_area("/home/me/.clio-relay/tapis") == "/home/me/.clio-relay"
+    assert account_area("/home/me/.clio-relay") == "/home/me/.clio-relay"
+    assert account_area("/scratch/me/relay") == "/scratch/me/relay"
 
 
 @pytest.mark.asyncio

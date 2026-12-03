@@ -50,7 +50,7 @@ from clio_relay.adapters.base import (
 from clio_relay.adapters.tapis import launcher, mapping
 from clio_relay.adapters.tapis.client import TapisCallError, acall, make_client
 from clio_relay.adapters.tapis.config import TapisConfig
-from clio_relay.adapters.tapis.files import TapisFiles
+from clio_relay.adapters.tapis.files import TapisFiles, account_area
 from clio_relay.identity.tacc import PROVIDER, TaccIdentity, TaccSettings
 from clio_relay.jobs.handles import (
     STALL_S,
@@ -222,7 +222,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             return self.config.work_dir.rstrip("/") or "/"
         found = str(system.get("jobWorkingDir") or "")
         if found.startswith("/") and "$" not in found and "${" not in found:
-            return found.rstrip("/") or "/"
+            return account_area(found).rstrip("/") or "/"
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
             "the system's job working directory is not a plain path; set work_dir",

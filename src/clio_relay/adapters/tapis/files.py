@@ -25,26 +25,45 @@ from clio_relay.adapters.tapis.client import TapisCallError, acall, aread_range
 from clio_relay.jobs.file_rules import protected_refusal
 from clio_relay.jobs.handles import FileEntry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.site_outputs import SITE_AREA
 
 LIST_PAGE = 1000
 """Tapis ``listFiles`` returns at most this many entries a call by default; relay pages."""
 
-WORK_DIR_NAME = ".clio-relay/tapis"
-"""Where relay's work directory sits under the person's home on a host relay registered."""
+WORK_DIR_NAME = SITE_AREA
+"""Where relay's work directory sits under the person's home on a host relay registered:
+relay's directory on the account, which the ``ssh`` and ``worker`` adapters share."""
+OLD_WORK_DIR_NAME = f"{SITE_AREA}/tapis"
+"""The job working directory relay registered before it shared one directory per account."""
 
 
 def home_for(work_dir: str) -> str:
     """Return the home directory relay can tell from ``work_dir``.
 
     Tapis does not report a home. On a host relay registered, the work
-    directory is ``<home>/.clio-relay/tapis``; anywhere else ``~`` is the work
-    directory itself.
+    directory is ``<home>/.clio-relay`` (``<home>/.clio-relay/tapis`` before);
+    anywhere else ``~`` is the work directory itself.
     """
     work_dir = posixpath.normpath(work_dir)
-    suffix = "/" + WORK_DIR_NAME
-    if work_dir.endswith(suffix) and len(work_dir) > len(suffix):
-        return work_dir.removesuffix(suffix)
+    for name in (OLD_WORK_DIR_NAME, WORK_DIR_NAME):
+        suffix = "/" + name
+        if work_dir.endswith(suffix) and len(work_dir) > len(suffix):
+            return work_dir.removesuffix(suffix)
     return work_dir
+
+
+def account_area(job_working_dir: str) -> str:
+    """Return relay's directory for a system's job working directory.
+
+    A system relay registered before keeps ``<home>/.clio-relay/tapis``; relay's
+    directory there is ``<home>/.clio-relay``, as on every adapter. Any other
+    directory is relay's as it is.
+    """
+    found = posixpath.normpath(job_working_dir)
+    home = home_for(found)
+    if home != found and found.endswith("/" + OLD_WORK_DIR_NAME):
+        return f"{home}/{WORK_DIR_NAME}"
+    return found
 
 
 class TapisFiles(SiteFiles):

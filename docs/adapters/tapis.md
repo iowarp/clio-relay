@@ -153,7 +153,8 @@ For a host you already reach over SSH, such as a Chameleon node or Ares:
 1. Relay reads your login name, home directory and, on a Slurm host, the
    partitions, through the site's `ssh` alternative.
 2. It creates the Tapis system `clio-relay.<username>.<site id>`, with its job
-   working directory at `~/.clio-relay/tapis`. Each Slurm partition becomes a
+   working directory at `~/.clio-relay`, the same directory the `ssh` and
+   `worker` adapters use on that account. Each Slurm partition becomes a
    Tapis logical queue, with the partition's time limit, and jobs run as
    `BATCH` jobs. A host with no scheduler runs `FORK` jobs.
 3. It makes a new RSA key pair, adds the public key to your
@@ -254,8 +255,9 @@ paths through the system's `rootDir`, and refuses one outside it with
 `path_not_found`. A `rootDir` that is not a plain path (one Tapis works out on
 the host) refuses with `invalid_config`. Tapis does
 not report a home directory, so `~` is your home only on a host relay
-registered, where the work directory is `~/.clio-relay/tapis`. On any other
-system, `~` is the work directory.
+registered, where the work directory is `~/.clio-relay` (a system registered
+before 2.0.0a94 has `~/.clio-relay/tapis`, and relay works in `~/.clio-relay`
+on it too). On any other system, `~` is the work directory.
 
 - `list` returns every entry, however many pages Tapis takes.
 - `read` with an offset asks Tapis for that byte range only.

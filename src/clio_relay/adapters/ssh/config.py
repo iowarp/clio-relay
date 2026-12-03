@@ -34,9 +34,10 @@ class SshConfig(BaseModel):
         description="Extra ssh options as Key=Value, passed with -o",
     )
     remote_dir: str = Field(
-        default=".clio-relay",
+        default=site_outputs.SITE_AREA,
         description=(
-            "Relay's own directory on the site, relative to the home directory or absolute. "
+            "Relay's own directory on the site, relative to the home directory or absolute: "
+            "its JARVIS, Spack, jobs and content, shared with every adapter on the account. "
             "Site clean deletes it, so no run's outputs belong there"
         ),
     )

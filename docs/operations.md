@@ -10,8 +10,8 @@ and how to look after it.
 
 ## What the worker leaves on the cluster
 
-Everything lives in the worker directory, `remote_dir` in the site's settings
-(by default `~/.local/share/clio-relay/worker/<site>`):
+The worker's own runtime lives in the worker directory, `remote_dir` in the
+site's settings (by default `~/.local/share/clio-relay/worker/<site>`):
 
 | Path | What it is |
 | --- | --- |
@@ -21,7 +21,12 @@ Everything lives in the worker directory, `remote_dir` in the site's settings
 | `run/settings.json`, `run/registry.json`, `run/frp.env` | The worker's ids, tokens and rendezvous settings (0600) |
 | `run/site.pid`, `run/ready.json` | The running worker, and its ready report |
 | `run/site.log`, `run/frpc.log` | The worker's and frpc's output |
-| `adapter/<namespace>/` | Each relay's jobs and staged content, apart from any other relay's |
+
+Jobs, staged content, JARVIS and Spack live in relay's directory on the
+account, `work_dir` (by default `~/.clio-relay`). It belongs to the account,
+not to the worker: the `ssh` adapter uses the same one, so a site can move
+between adapters and links and keep its JARVIS and packages. A worker before
+2.0.0a94 kept jobs in `adapter/<namespace>/` under the worker directory.
 
 The secrets in `run/` are new at every sign-in. Nothing else on the cluster
 holds them.
@@ -44,10 +49,11 @@ From relay, a site that was never signed in refuses calls with
 
 Sign in to the site again. Each sign-in stops the worker it finds in the
 directory, frpc included, installs the current relay and starts a new worker
-generation with new secrets. Jobs and content under `adapter/` stay.
+generation with new secrets. Jobs and content in relay's directory stay.
 
-A worker that an older relay placed is refused with a sign-in rather than used,
-so upgrading relay on your machine upgrades the worker at the next sign-in.
+A worker that an older relay placed, or one built from other relay code, is
+refused with a sign-in rather than used, so upgrading relay on your machine
+upgrades the worker at the next sign-in.
 
 ## Keep the worker running
 
@@ -68,8 +74,9 @@ D=~/.local/share/clio-relay/worker/my-site
 kill "$(cat "$D/run/site.pid")"
 ```
 
-frpc stops with it. To remove everything relay placed, delete the worker
-directory once no jobs you need remain under `adapter/`. Remove the site with
+frpc stops with it. To remove what relay placed, run `clio-relay site clean`:
+it deletes the worker directory and relay's directory on the account but the
+Spack store and JARVIS's answers. Remove the site with
 `clio-relay site remove my-site` so relay stops offering it.
 
 ## Stop every relay process

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clio_relay import jarvis_submit, site_outputs
 from clio_relay.adapters.local import SchedulerChoice
@@ -66,7 +66,16 @@ class WorkerConfig(BaseModel):
         default="auto",
         description="auto picks the scheduler whose submit command is on the site's PATH",
     )
-    work_dir: str | None = Field(default=None, description="Where job directories go on the site")
+    work_dir: str = Field(
+        default=site_outputs.SITE_AREA,
+        min_length=1,
+        description=(
+            "Relay's own directory on the site, relative to the home directory or absolute: "
+            "its JARVIS, Spack, jobs and content, the same one the ssh adapter uses, so a "
+            "change of adapter or link finds the same setup. Site clean deletes it, so no "
+            "run's outputs belong there"
+        ),
+    )
     outputs_dir: str = Field(default=site_outputs.OUTPUTS_DIR, description=site_outputs.HELP)
     rendezvous: Rendezvous | None = Field(
         default=None,
@@ -74,7 +83,8 @@ class WorkerConfig(BaseModel):
     )
     remote_dir: str | None = Field(
         default=None,
-        description="The worker's directory on the site. Defaults to "
+        description="The worker's own runtime directory on the site (its program, settings "
+        "and link state), apart from relay's directory. Defaults to "
         "~/.local/share/clio-relay/worker/<site>",
     )
     relay_wheel: str | None = Field(
@@ -137,6 +147,24 @@ class WorkerConfig(BaseModel):
     def _link_protocol(cls, value: Any) -> Any:
         return protocol_of(value) if isinstance(value, str) else value
 
+    @field_validator("work_dir", mode="before")
+    @classmethod
+    def _default_work_dir(cls, value: Any) -> Any:
+        # Site entries an older relay wrote may carry ``work_dir: null``.
+        return site_outputs.SITE_AREA if value is None else value
+
+    @model_validator(mode="after")
+    def _outputs_outside(self) -> WorkerConfig:
+        site_outputs.check_outputs_dir(self.outputs_dir, self.work_dir)
+        return self
+
+    def site_work_dir(self) -> str:
+        """Return ``work_dir`` as the site's shell names it: absolute, or from ``~``."""
+        found = self.work_dir.strip()
+        if found.startswith(("/", "~")):
+            return found
+        return "~/" + found.removeprefix("./")
+
     @field_validator("remote_dir")
     @classmethod
     def _plain_remote_dir(cls, value: str | None) -> str | None:
@@ -179,6 +207,9 @@ class WorkerLink(BaseModel):
     session_owner_token: str | None = None
     # The worker's proxies follow it, so a changed link_mode places it again.
     link_mode: LinkProtocol = "stcp"
+    # The relay code that placed the worker (``link.relay_code``). Another, or none from
+    # a relay before it, places the worker again, so a release runs its own worker code.
+    placed_by: str | None = None
 
     @field_validator("link_mode", mode="before")
     @classmethod
