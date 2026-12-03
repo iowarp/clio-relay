@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clio_relay import jarvis_submit, site_outputs
+from clio_relay.adapters.base import ASK_WHEN_ADDED
 from clio_relay.adapters.local import SchedulerChoice
 from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
 from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
@@ -80,6 +81,7 @@ class WorkerConfig(BaseModel):
     rendezvous: Rendezvous | None = Field(
         default=None,
         description="Defaults to relay's CLIO_RELAY_FRPS_ADDR and CLIO_RELAY_FRP_TOKEN",
+        json_schema_extra=ASK_WHEN_ADDED,
     )
     remote_dir: str | None = Field(
         default=None,
@@ -140,6 +142,7 @@ class WorkerConfig(BaseModel):
             "hole, carries calls through the rendezvous host and says so. ssh forwards the "
             "worker's port over ssh and needs no rendezvous host"
         ),
+        json_schema_extra=ASK_WHEN_ADDED,
     )
 
     @field_validator("link_mode", mode="before")
