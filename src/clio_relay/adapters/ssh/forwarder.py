@@ -276,10 +276,17 @@ def _port(spec: str) -> tuple[int, int]:
     return int(parts[1]), int(parts[3])
 
 
-def _end_with_parent() -> None:
-    """Exit once relay closes our stdin: on purpose, or because its process is gone."""
-    with contextlib.suppress(OSError, ValueError):
-        while sys.stdin.buffer.read(4096):
+def _end_with_parent(fd: int) -> None:
+    """Exit once relay closes our stdin: on purpose, or because its process is gone.
+
+    It reads the descriptor, never ``sys.stdin``: a read on the buffered stream
+    holds that stream's lock, so when the forwarder ends on its own, interpreter
+    shutdown finalizes stdin while this daemon thread still waits in the read,
+    and aborts with "Fatal Python error: _enter_buffered_busy". ``os.read``
+    holds no lock, and the thread just stays blocked until the process ends.
+    """
+    with contextlib.suppress(OSError):
+        while os.read(fd, 4096):
             pass
     os._exit(0)
 
@@ -295,7 +302,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tether", action="store_true")
     args = parser.parse_args(argv)
     if args.tether:
-        threading.Thread(target=_end_with_parent, name="tether", daemon=True).start()
+        threading.Thread(
+            target=_end_with_parent, args=(sys.stdin.fileno(),), name="tether", daemon=True
+        ).start()
     try:
         return asyncio.run(_detached(args))
     except KeyboardInterrupt:
