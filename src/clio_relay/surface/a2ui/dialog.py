@@ -83,10 +83,15 @@ def _test(state: TabState) -> dict[str, Any]:
     return as_dict(state.add.get("test"))
 
 
+SAVABLE = ("ready", "needs_sign_in")
+"""Test states a draft can be saved in. A site that needs a sign-in is saved first,
+and its row then starts the sign-in, as ``site add`` does when signed out."""
+
+
 def passed(state: TabState) -> bool:
-    """Return whether the last test passed on the draft as it is now."""
+    """Return whether the last test, on the draft as it is now, lets it be saved."""
     test = _test(state)
-    return test.get("state") == "ready" and test.get("key") == draft_key(_draft(state))
+    return test.get("state") in SAVABLE and test.get("key") == draft_key(_draft(state))
 
 
 def add_data(state: TabState, forms: dict[str, Form]) -> dict[str, Any]:

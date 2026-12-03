@@ -19,7 +19,7 @@ from clio_relay.identity.probe import try_site
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui.components import event
-from clio_relay.surface.a2ui.dialog import DialogInputs, passed
+from clio_relay.surface.a2ui.dialog import SAVABLE, DialogInputs, passed
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
@@ -216,10 +216,7 @@ class DialogActions:
         seconds = time.monotonic() - started
         protocol = protocol_name(entry.adapter)
         test: dict[str, Any] = {"state": state, "key": draft_key(draft)}
-        if state == "ready":
-            test["line"] = ready_line(built.title, entry.adapter, info, seconds)
-            if detail:
-                test["detail"] = detail
+        if state in SAVABLE:
             save = as_dict(draft.get("save"))
             # The draft holds every field, empty until the person fills it: fill the empty ones.
             filled = {"name": built.title, "policy": [self.state.default("security")]}
@@ -231,6 +228,10 @@ class DialogActions:
                 if save.get(key) in (None, "", []):
                     save[key] = value
             draft["save"] = save
+        if state == "ready":
+            test["line"] = ready_line(built.title, entry.adapter, info, seconds)
+            if detail:
+                test["detail"] = detail
         elif state == "needs_sign_in":
             provider = (entry.identity or entry.adapter).lower()
             test["line"] = _(

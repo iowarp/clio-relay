@@ -144,6 +144,33 @@ def test_a_catalog_site_is_tested_then_saved_and_undo_removes_it(
     asyncio.run(scenario())
 
 
+def test_an_endpoint_that_needs_a_sign_in_is_saved_before_it(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SiteStore(relay_paths.sites_file)
+
+    async def signed_out(_entry: SiteEntry, _paths: RelayPaths) -> tuple[str, str, None]:
+        return "needs_sign_in", "Sign in so relay can place its worker there", None
+
+    monkeypatch.setattr(dialog_actions, "try_site", signed_out)
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            await host.pick("add-site", "local")
+            await host.dialog("add-dialog", "test")
+            dialog = host.component("add-dialog")
+            assert dialog["status"]["tone"] == "warning"
+            assert dialog["confirm"]["enabled"] is True, "its row starts the sign-in once saved"
+            result = await host.dialog("add-dialog", "confirm")
+            assert result.structured_content["ok"] is True, host.text("relay-sites")
+            assert store.get("local").name == "This computer"
+
+    asyncio.run(scenario())
+
+
 def test_saving_an_endpoint_that_reaches_a_saved_one_offers_to_update_it(
     relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
