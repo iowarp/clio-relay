@@ -121,16 +121,50 @@ def register_ssh_sign_in(
 
 _connections: dict[str, Any] = {}
 _connections_lock = threading.Lock()
-_connect_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+
+
+class _BringUp:
+    """One bring-up of a link under way, which every call that wants that link awaits.
+
+    A call that is cancelled stops waiting; the bring-up stops when its last
+    waiter does, so a declined sign-in leaves nothing starting.
+    """
+
+    def __init__(self, task: asyncio.Task[Any], attempts: int) -> None:
+        self.task = task
+        self.attempts = attempts
+        self.waiters = 0
+
+    async def share(self) -> Any:
+        self.waiters += 1
+        try:
+            return await asyncio.shield(self.task)
+        except asyncio.CancelledError:
+            if self.waiters == 1 and not self.task.done():
+                self.task.cancel()
+            raise
+        finally:
+            self.waiters -= 1
+
+
+_bring_ups: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _BringUp]] = (
     weakref.WeakKeyDictionary()
 )
 
 
-def _connect_lock(key: str) -> asyncio.Lock:
-    """Return the lock that lets one call at a time bring up the link for ``key``."""
-    loop = asyncio.get_running_loop()
+def _bring_up_done(loop: asyncio.AbstractEventLoop, key: str, task: asyncio.Task[Any]) -> None:
     with _connections_lock:
-        return _connect_locks.setdefault(loop, {}).setdefault(key, asyncio.Lock())
+        under_way = _bring_ups.get(loop, {})
+        if key in under_way and under_way[key].task is task:
+            del under_way[key]
+    if not task.cancelled():
+        task.exception()  # its waiters have it; a bring-up no one awaited any more is not lost
+
+
+def _why(refusal: Refusal) -> str | None:
+    """Return a refusal's plain reason, for the sign-in ask."""
+    why = refusal.data.get("why")
+    return why if isinstance(why, str) else None
 
 
 def _close_all_connections() -> None:
@@ -578,8 +612,6 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             held.close()
 
     async def _connection(self, *, attempts: int = 1) -> WorkerConnection:
-        from clio_relay.adapters.worker.link import relay_code
-
         link = self.load_link()
         if link is None:
             raise Refusal(
@@ -587,17 +619,46 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 f"sign in to {self._who} so relay can place its worker",
                 provider="ssh",
             )
+        unusable = await self._unusable(link)
+        if unusable is not None:
+            raise unusable
+        key = self._connection_key(link)
+        with _connections_lock:
+            held = _connections.get(key)
+        if held is not None and held.connected:
+            return held
+        # Calls that arrive together share one bring-up: a call that finds one under
+        # way waits for its result rather than starting another after it.
+        loop = asyncio.get_running_loop()
+        while True:
+            with _connections_lock:
+                under_way = _bring_ups.setdefault(loop, {}).get(key)
+                if under_way is None or under_way.task.done():
+                    task = loop.create_task(self._connect(link, key, attempts))
+                    under_way = _BringUp(task, attempts)
+                    _bring_ups[loop][key] = under_way
+                    task.add_done_callback(lambda done: _bring_up_done(loop, key, done))
+            if under_way.attempts >= attempts:
+                return await under_way.share()
+            # A placement tries longer than a read: let the read's finish, then try.
+            with contextlib.suppress(Exception):
+                return await under_way.share()
+
+    async def _unusable(self, link: WorkerLink) -> Refusal | None:
+        """Return why the stored link can't be used, from what relay holds, or ``None``."""
+        from clio_relay.adapters.worker.link import relay_code
+
         if link.session_owner_token is None:
-            raise self._outdated(
+            return self._outdated(
                 "its link was stored by an older relay", "was placed by an older relay"
             )
         if link.placed_by != await asyncio.to_thread(relay_code):
             # Releases can share a protocol; each still runs its own worker code.
-            raise self._outdated(
+            return self._outdated(
                 f"its code is not relay {clio_relay.__version__}'s", "runs other relay code"
             )
         if link.link_mode != self.config.link_mode:
-            raise Refusal(
+            return Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} was placed for {link.link_mode}, and "
                 f"the site now asks for {self.config.link_mode}; sign in again so relay can "
@@ -606,15 +667,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 why=f"the worker there was placed for the {link.link_mode} link, and the site "
                 f"now uses {self.config.link_mode}",
             )
-        key = self._connection_key(link)
-        with _connections_lock:
-            held = _connections.get(key)
-        if held is not None and held.connected:
-            return held
-        # Calls that arrive together share one bring-up; each would otherwise start
-        # its own link, and only the last stored would ever be closed.
-        async with _connect_lock(key):
-            return await self._connect(link, key, attempts)
+        return None
 
     async def _connect(self, link: WorkerLink, key: str, attempts: int) -> WorkerConnection:
         from clio_relay.adapters.worker.link import WorkerOutdated
@@ -1044,11 +1097,23 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             try:
                 await self._connection()
             except Refusal as refusal:
-                why = refusal.data.get("why")
-                reason = why if isinstance(why, str) else None
+                reason = _why(refusal)
             else:
                 return None
+        return self._placement_sign_in(reason)
 
+    async def sign_in_offer(self) -> SignInNeed | None:
+        # The placement sign-in, always: a worker that exited idle, a link that
+        # lapsed and a first use all end in it. The reason comes from what relay
+        # holds; reaching a worker that does not answer would take a full bring-up.
+        link = self.load_link()
+        reason: str | None = None
+        if link is not None:
+            unusable = await self._unusable(link)
+            reason = _why(unusable) if unusable is not None else None
+        return self._placement_sign_in(reason)
+
+    def _placement_sign_in(self, reason: str | None) -> SignInNeed:
         async def starter(env: Mapping[str, str]) -> None:
             await self.connect(env)
 

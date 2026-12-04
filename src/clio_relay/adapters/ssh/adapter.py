@@ -918,6 +918,18 @@ class SshAdapter(BaseAdapter[SshConfig]):
             if not failed and self.transport.signed_in():
                 return None
         self.transport.register_sign_in()
+        return self._sign_in(failed)
+
+    async def sign_in_offer(self) -> SignInNeed | None:
+        # Whether or not a connection is held; signing in where one is up keeps it.
+        # A configured askpass answers the page's prompts, so it is not tried here.
+        if not self.config.interactive_sign_in:
+            return None
+        await self.transport.holds()
+        self.transport.register_sign_in()
+        return self._sign_in(None)
+
+    def _sign_in(self, reason: str | None) -> SignInNeed:
         return SignInNeed(
             provider="ssh",
             message=(
@@ -925,7 +937,7 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 "and reuses it, so you sign in once"
             ),
             url=None,
-            reason=failed,
+            reason=reason,
         )
 
     async def sign_in_done(self, answer: dict[str, Any]) -> None:

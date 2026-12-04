@@ -134,6 +134,11 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             result = await self.identity.poll()
             if result.state == "done":
                 return None
+        return await self.sign_in_offer()
+
+    async def sign_in_offer(self) -> SignInNeed | None:
+        # A token revoked at TACC still reads as live here. The device code comes
+        # from TACC's authenticator, not the site.
         step = await self.identity.begin()
         expired = (await self.identity.status()).state == "expired"
         return SignInNeed(

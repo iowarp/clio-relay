@@ -58,7 +58,7 @@ importable from it. Its docstring lists every method and hook.
 | `exec()` | One bounded command, for `exec`. |
 | `files()` | File access, for `files`. |
 | `serve()` | A long-running service with ports, for `serve`. |
-| `sign_in_needed()`, `sign_in_done()` | What the person must do before the adapter can act. |
+| `sign_in_needed()`, `sign_in_offer()`, `sign_in_done()` | What the person must do before the adapter can act. |
 
 A verb you leave out of `implements` refuses with `verb_not_implemented` by
 itself. Start with `describe` and `files`, or `describe` and `run`, and add the
@@ -121,6 +121,14 @@ and relay asks the person on the adapter's behalf.
 A call that finds the token missing or refused raises
 `Refusal(RefusalReason.NEEDS_SIGN_IN, ..., provider="keyring:<name>")`, so the
 agent knows to ask the person.
+
+When the person presses Connect on the Compute tab, relay calls
+`sign_in_offer()` instead. It must answer without reaching the site, since a
+site that is down would hold the page up. The default returns
+`sign_in_needed()`, which is right when that check reads only local state. If
+your check reaches the site, or can miss a lapsed sign-in, override it to
+return your sign-in whenever the adapter has one. Signing in again where it was
+not needed loses nothing.
 
 ### Errors
 

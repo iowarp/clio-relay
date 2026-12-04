@@ -19,8 +19,8 @@ from pydantic import ValidationError
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
+from clio_relay.identity.probe import ProbeResult, probe_site, probes_file
 from clio_relay.identity.probe import load as load_probes
-from clio_relay.identity.probe import probe_site, probes_file
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
@@ -77,6 +77,10 @@ class Outcome:
     """What a client that shows toasts says: ``message``, ``tone``, and an optional ``undo``."""
 
 
+Handler = Callable[[str, dict[str, Any]], Awaitable[Outcome]]
+"""One action's handler: the token's subject and the values the page sent."""
+
+
 class TabActions(DialogActions):
     """The page's actions. :class:`~clio_relay.surface.a2ui.tab.ComputeTab` supplies the rest."""
 
@@ -87,7 +91,7 @@ class TabActions(DialogActions):
         """Return a form for each installed adapter, by name."""
         raise NotImplementedError
 
-    def _handlers(self) -> dict[str, Callable[[str, dict[str, Any]], Awaitable[Outcome]]]:
+    def _handlers(self) -> dict[str, Handler]:
         return {
             surfaces.OPEN_ADD: self.open_add,
             surfaces.ADD_SITE: self.add_site,
@@ -109,6 +113,14 @@ class TabActions(DialogActions):
             surfaces.CLOSE_DIALOG: self.close_dialog,
             surfaces.UNDO: self.undo,
         }
+
+    def _reaching(self) -> dict[str, Callable[[str], Awaitable[Handler]]]:
+        """Return the actions whose first step reaches a site, and that step.
+
+        The tab runs it before taking its lock, so a press elsewhere on the page
+        never waits on a slow site; the handler it returns runs under the lock.
+        """
+        return {surfaces.PROBE_SITE: self.probe_first}
 
     def _resend(self, surface_id: str, outcome: Outcome, data: dict[str, Any]) -> list[str]:
         """Return the paths to send again: the action's, then every form's ``valid`` map.
@@ -344,7 +356,22 @@ class TabActions(DialogActions):
         if site is None:
             return Outcome(ok=False)
         result = await probe_site(site, site.identity or "", "sites", self.service.paths)
+        return await self._probed(site, result)
 
+    async def probe_first(self, site_id: str) -> Handler:
+        """Probe the site, then return the handler that records what it found."""
+        try:
+            site = self.service.sites.get(site_id)
+        except Refusal:
+            return self.probe_site  # it says why under the lock
+        result = await probe_site(site, site.identity or "", "sites", self.service.paths)
+
+        async def record(_site_id: str, _values: dict[str, Any]) -> Outcome:
+            return await self._probed(site, result)
+
+        return record
+
+    async def _probed(self, site: SiteEntry, result: ProbeResult) -> Outcome:
         def record() -> None:
             current = load_probes(self.service.paths)
             current[site.id] = result.model_dump(mode="json")
@@ -487,7 +514,8 @@ class TabActions(DialogActions):
             return Outcome(ok=False)
         try:
             adapter = self.service.adapter_for(site, "describe")
-            need = await adapter.sign_in_needed()
+            # The person asked to sign in: offer it without reaching the site first.
+            need = await adapter.sign_in_offer()
             if need is None:
                 self.state.links.pop(site_id, None)
                 self.state.notice = f"{site.title} needs no sign-in."

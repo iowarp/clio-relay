@@ -256,6 +256,15 @@ class IriAdapter(BaseAdapter[IriConfig]):
         state = await tokens.status_of(self.identity)
         if state == "signed_in":
             return None
+        return self._sign_in(state)
+
+    async def sign_in_offer(self) -> SignInNeed | None:
+        # A grant revoked at the provider still reads as signed in here.
+        if self.config.token_command is not None:
+            return None
+        return self._sign_in(await tokens.status_of(self.identity))
+
+    def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider=self.config.identity,
             message=f"Sign in so relay can use the IRI API at {self.config.base_url}"
