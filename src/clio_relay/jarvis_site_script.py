@@ -6,103 +6,8 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 from __future__ import annotations
 
 from clio_relay.jarvis_site import DIGEST_FUNCTIONS, REQUIREMENTS_FUNCTIONS
-
-GRAPH_LOOKUP = (
-    'if [ -n "$G" ]; then GS=setting; else\n'
-    "  G=${JARVIS_RESOURCE_GRAPH:-}\n"
-    '  if [ -z "$G" ] && command -v bash >/dev/null 2>&1; then\n'
-    '    GT=; command -v timeout >/dev/null 2>&1 && GT="timeout 20"\n'
-    '    G=$($GT bash -lc \'printf "@@graph=%s\\n" "${JARVIS_RESOURCE_GRAPH:-}"\' '
-    "</dev/null 2>/dev/null | sed -n 's/^@@graph=//p' | tail -n 1) || G=\n"
-    "  fi\n"
-    '  case $G in "~") G=$HOME ;; "~/"*) G=$HOME/${G#??} ;; esac\n'
-    '  if [ -n "$G" ] && [ -f "$G" ] && [ -r "$G" ]; then GS=site; else G=$GO; GS=relay; fi\n'
-    "fi\n"
-    'gdir() { d=${1%/*}; (cd "$d" 2>/dev/null && pwd -P) || printf \'%s\\n\' "$d"; }\n'
-    "SH=; JG=$G\n"
-    'if [ -n "$GO" ]; then\n'
-    "  SH=${GO%/*}\n"
-    '  if [ "$GS" != relay ] && [ "$(gdir "$G")" = "$(gdir "$GO")" ]; then G=$GO; GS=relay; fi\n'
-    '  if [ "$GS" = relay ]; then JG=; fi\n'
-    "fi\n"
-)
-"""Shell lines that set ``G`` to the site's JARVIS resource graph and ``GS`` to its source.
-
-``G`` comes in as the site's ``jarvis_graph`` setting (empty when unset) and
-``GO`` as the graph relay keeps under the CLIO site home. The setting wins
-(``GS=setting``). Without it, the graph the site publishes as
-``$JARVIS_RESOURCE_GRAPH`` in the person's login environment is the site's
-(``GS=site``) when it names a readable file: the call's own environment first,
-then a login shell's, for a site that sets it only there. Relay never overrides
-it. Only with neither is it relay's own (``GS=relay``), which relay's network
-collection fills.
-
-JARVIS reads a named graph and never writes it; what it records goes to its
-site home, which relay sets to ``SH``, the directory of relay's own graph, so
-every write stays under the CLIO site home. ``JG`` is what relay exports as
-``JARVIS_RESOURCE_GRAPH``: the site's graph, or empty with none, so JARVIS's own
-graph in ``SH`` is relay's (``GO``; jarvis-cd 1.9.18 keeps its state in
-``JARVIS_SITE_HOME`` without a site graph too). A site graph in ``SH`` itself is
-relay's own: JARVIS refuses a site home that holds the site graph.
-"""
-
-CORES_PY = r"""import json, os, sys
-pipeline, graph, source, asked = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-record = {"schema_version": "clio-relay.cores.v1", "cores_per_rank": asked,
-          "scheduler": None, "unit": None, "threads_per_core": None,
-          "cpus_per_task": asked, "graph": graph or None, "graph_source": source or None,
-          "heterogeneous": None, "unknown": None}
-try:
-    import yaml
-except ImportError:
-    yaml = None
-def threads():
-    if not graph:
-        return None, "the site has no resource graph"
-    if not os.path.isfile(graph):
-        return None, "there is no resource graph at " + graph
-    try:
-        with open(graph, encoding="utf-8") as f:
-            found = yaml.safe_load(f)
-    except (OSError, yaml.YAMLError) as error:
-        return None, "cannot read the resource graph " + graph + ": " + str(error)
-    cpu = found.get("cpu") if isinstance(found, dict) else None
-    if not isinstance(cpu, dict):
-        return None, "the resource graph " + graph + " has no cpu section (jarvis rg build)"
-    if isinstance(cpu.get("heterogeneous"), bool):
-        record["heterogeneous"] = cpu["heterogeneous"]
-    smallest = cpu.get("smallest")
-    tpc = smallest.get("threads_per_core") if isinstance(smallest, dict) else None
-    if isinstance(tpc, bool) or not isinstance(tpc, int) or tpc < 1:
-        return None, "the resource graph " + graph + " names no threads_per_core"
-    return tpc, None
-if yaml is None:
-    record["unknown"] = "the Python JARVIS runs with has no PyYAML"
-else:
-    with open(pipeline, encoding="utf-8") as f:
-        document = yaml.safe_load(f)
-    block = document.get("scheduler") if isinstance(document, dict) else None
-    if isinstance(block, dict) and "cpus_per_task" in block:
-        record["scheduler"] = block.get("name")
-        record["unit"] = "cores"
-        if block.get("name") == "slurm":
-            record["unit"] = "hardware threads"
-            tpc, record["unknown"] = threads()
-            record["threads_per_core"] = tpc
-            record["cpus_per_task"] = asked * (tpc or 1)
-        if block["cpus_per_task"] != record["cpus_per_task"]:
-            block["cpus_per_task"] = record["cpus_per_task"]
-            with open(pipeline + ".tmp", "w", encoding="utf-8") as f:
-                yaml.safe_dump(document, f, sort_keys=False, default_flow_style=False)
-            os.replace(pipeline + ".tmp", pipeline)
-print(json.dumps(record, separators=(",", ":")))
-"""
-"""The site script's cores step, run with JARVIS's Python: ``<pipeline> <graph> <source>
-<cores per rank>``. On Slurm it sets the pipeline's ``cpus_per_task`` to the cores per rank
-times the resource graph's ``cpu.smallest.threads_per_core`` (one per core when the graph
-does not say, and why it does not), and prints a ``clio-relay.cores.v1`` line. It sets
-rather than multiplies, so a plan and its submit render the same pipeline."""
-assert "'" not in CORES_PY
+from clio_relay.site.graph import CORES_PY, CORES_STEP
+from clio_relay.site.graph import GRAPH_LOOKUP as GRAPH_LOOKUP
 
 SITE_SCRIPT = (
     "set -eu\nCORES_PY='"
@@ -226,23 +131,9 @@ printf '%s\n' "$found" > "$job/relay.jarvis"
 py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
 case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 [ -n "$py" ] || py=$(command -v python3 2>/dev/null) || py=
-# Slurm counts a rank's CPUs in hardware threads and the person asks whole cores: the
-# threads per core are the resource graph's, the one JARVIS places the ranks from ($G).
-if [ -n "$cores" ]; then
-  case $cores in *[!0-9]*|0*) fail 64 "the cores per rank $cores are not a whole number" ;; esac
-  rm -f "$job/relay.cores.json"
-  if [ -n "$py" ]; then
-    "$py" -c "$CORES_PY" "$pipeline" "$G" "$GS" "$cores" > "$job/relay.cores.json.tmp" \
-      || fail 66 "relay could not size the Slurm CPUs of $pipeline"
-  else
-    printf '{"schema_version":"clio-relay.cores.v1","cores_per_rank":%s,"cpus_per_task":%s,%s}\n' \
-      "$cores" "$cores" '"threads_per_core":null,"unknown":"the site has no Python to read it"' \
-      > "$job/relay.cores.json.tmp"
-  fi
-  mv -f "$job/relay.cores.json.tmp" "$job/relay.cores.json"
-  cat "$job/relay.cores.json"
-fi
-# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
+"""
+    + CORES_STEP
+    + r"""# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 # Each step runs only as reviewed: its digest in the root now is the one the person saw.
 for step in $(printf '%s' "$steps" | tr , ' '); do
@@ -512,11 +403,8 @@ directory, and which it refuses when the site's outputs directory is now another
 ``relay.shared`` and prints it as a ``clio-relay.shared.v1`` line, so relay names outputs there
 (:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
-resource graph selects. When the spec asks cores per rank (``$CLIO_RELAY_CORES_PER_RANK``),
-every mode runs :data:`CORES_PY` on the pipeline first: on Slurm, whose
-``cpus_per_task`` counts hardware threads, it becomes the cores times the threads per core of
-that same graph (``cpu.smallest``), one per core when the graph does not say; it keeps the
-``clio-relay.cores.v1`` line as ``relay.cores.json`` and prints it.
+resource graph selects. When the spec asks cores per rank, every mode first sizes the
+pipeline's Slurm CPUs from that graph (:data:`clio_relay.site.graph.CORES_STEP`).
 Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
 ``step`` (``requirements``, ``check``, ``login_build``, ``install_submit``, ``pipeline_check``
 or ``submit``) and this ``host``, so a failure names the step it stopped at

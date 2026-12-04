@@ -1,40 +1,19 @@
-"""The ``ssh`` adapter (RL10, RL16 to RL18): a site reached with the system ``ssh``.
+"""The ``ssh`` adapter (RL10): a site reached with the person's own ``ssh``.
 
-Jobs go to the site's batch scheduler through ``psij-python``. Relay renders
-the submit script here with PSI/J, copies it and any missing inputs with one
-``scp``, and submits it with one ``ssh``. Status, cancel and the job id parser
-are PSI/J's too, run on the site. With no scheduler, a small ``sh`` supervisor
-runs the job detached and writes its exit code to the job directory.
-
-A JARVIS package job is JARVIS's (RL40, RL45) on every scheduler. Relay writes
-the pipeline with the run's resources in its ``scheduler:`` block (the site's
-scheduler, or ``local`` with none) and runs ``jarvis ppl submit`` on the login
-host; status and outputs come from ``jarvis execution get`` and ``jarvis
-execution artifacts``, and relay never calls ``sbatch`` or ``scancel`` for it.
-See :mod:`clio_relay.jarvis_submit` and :mod:`clio_relay.jarvis_remote`.
-
-The job record lives in the job directory on the site (RL17), so a poll from
-any relay process, after any restart, reads it. No ``ssh`` process is kept
-between calls.
+It only reaches the site's login node: a held ssh connection, scp, sign-in, the
+files verb and serve's tunnels. Everything relay does on the cluster (scheduler,
+job record, status, cancel, describe, install, exec) is the site layer's
+(:mod:`clio_relay.site.jobs`), which the worker runs the same way on the login
+node. No ``ssh`` process is kept between calls unless the site needs a sign-in.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import importlib
-import io
-import json
-import logging
-import shlex
-import shutil
-from datetime import timedelta
-from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel
 
-from clio_relay import jarvis_remote, jarvis_submit, site_outputs
 from clio_relay.adapters.base import (
     AdapterContext,
     BaseAdapter,
@@ -42,31 +21,26 @@ from clio_relay.adapters.base import (
     SignInNeed,
     SiteInfo,
     Verb,
-    not_implemented,
 )
 from clio_relay.adapters.hooks import Charge
-from clio_relay.adapters.ssh import describing, pricing, scripts, signals, slurm_paths, store
 from clio_relay.adapters.ssh import hosts as ssh_hosts
-from clio_relay.adapters.ssh.config import SchedulerName, SshConfig
+from clio_relay.adapters.ssh.config import SshConfig
 from clio_relay.adapters.ssh.files import SshFileAccess
-from clio_relay.adapters.ssh.statuses import accounted_status, detached_status, stored_final
 from clio_relay.adapters.ssh.transport import SshTransport
-from clio_relay.jarvis_remote import parse_sections
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
     FileAccess,
     JobHandle,
-    JobState,
     JobStatus,
-    OutputRef,
     StallReport,
 )
-from clio_relay.jobs.psij_executors import batch_executor as _executor
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
-from clio_relay.login_load import direct_refused
 from clio_relay.quoting import quoted
+from clio_relay.site import pricing
+from clio_relay.site.jobs import SiteJobs
+from clio_relay.site.settings import SiteSettings
 from clio_relay.site_prune import (
     jobs_script,
     parse_live,
@@ -75,60 +49,18 @@ from clio_relay.site_prune import (
     site_keeps,
 )
 
-if TYPE_CHECKING:
-    from psij import Job
-    from psij.executors.batch.batch_scheduler_executor import BatchSchedulerExecutor
 
-logger = logging.getLogger(__name__)
-
-_PSIJ_STATES = {
-    "NEW": JobState.QUEUED,
-    "QUEUED": JobState.QUEUED,
-    "ACTIVE": JobState.RUNNING,
-    "COMPLETED": JobState.COMPLETED,
-    "FAILED": JobState.FAILED,
-    "CANCELED": JobState.CANCELLED,
-}
-
-_SCHEDULERS: frozenset[str] = frozenset({"slurm", "pbs", "lsf", "cobalt"})
-
-
-class _SitePath(PurePosixPath):
-    """A path on the site. PSI/J calls ``absolute()``, which must not touch this machine."""
-
-    def absolute(self) -> _SitePath:
-        return self
-
-
-def _remote_path(base: PurePosixPath, value: str | None) -> PurePosixPath | None:
-    if value is None:
-        return None
-    path = PurePosixPath(value.replace("\\", "/"))
-    return path if path.is_absolute() else base / path
-
-
-def job_name(operation_id: str) -> str:
-    """Return the scheduler job name relay gives an operation, for reconciling."""
-    return f"relay-{operation_id}"
-
-
-def walltime(spec: JobSpec) -> timedelta | None:
-    """Return the walltime the spec asks for, or None when it gives none.
-
-    The duration comes from the caller or from the site's ``defaults.duration``.
-    With none, no walltime is rendered and the scheduler's default applies.
-    """
-    return spec.attributes.duration
-
-
-class _Rendered:
-    """What a submit needs: files to copy, and the command that submits."""
-
-    def __init__(self) -> None:
-        self.files: dict[str, str] = {}
-        self.launcher_dir: str | None = None
-        self.launcher_files: list[Path] = []
-        self.submit_command = ""
+def site_settings(config: SshConfig) -> SiteSettings:
+    """The site layer's settings from an ``ssh`` site's config."""
+    return SiteSettings(
+        remote_dir=config.remote_dir,
+        scheduler=config.scheduler,
+        jarvis=config.jarvis,
+        jarvis_graph=config.jarvis_graph,
+        outputs_dir=config.outputs_dir,
+        install_walltime_s=config.install_walltime_s,
+        command_timeout_s=config.command_timeout_s,
+    )
 
 
 class SshAdapter(BaseAdapter[SshConfig]):
@@ -152,9 +84,15 @@ class SshAdapter(BaseAdapter[SshConfig]):
         self.transport = SshTransport(
             config, site_id=context.site_id, title=context.title, state_dir=context.state_dir
         )
-        self.render_dir = context.state_dir / "ssh-psij"
-        self.outbox = context.state_dir / "ssh-outbox"
-        # The compute cores the last describe read from JARVIS, for the submits after it.
+        self.site = SiteJobs(
+            self.transport,
+            site_settings(config),
+            adapter=self.name,
+            title=context.title,
+            content=context.content,
+            render_dir=context.state_dir / "ssh-psij",
+            outbox=context.state_dir / "ssh-outbox",
+        )
 
     # helpers
 
@@ -206,626 +144,50 @@ class SshAdapter(BaseAdapter[SshConfig]):
         """Return the base ``ssh`` argv (program, options, host) for ``serve``."""
         return self.transport.ssh_argv()
 
-    async def _ssh(self, script: str, what: str, *, data: bytes | None = None) -> str:
-        result = await self.transport.ssh(
-            script, data=data, timeout_s=self.config.command_timeout_s, what=what
-        )
-        return result.text()
-
-    # describe
+    # the site layer's verbs
 
     async def describe(self) -> SiteInfo:
-        text = await self._ssh(
-            scripts.describe_script(
-                self.config.scheduler,
-                self.config.remote_dir,
-                self.config.jarvis,
-                self.config.jarvis_graph,
-            ),
-            "describe",
-        )
-        described = describing.site_info(
-            text,
-            adapter=self.name,
-            address=self.config.ssh_profile,
-            verbs=self.implements,
-            remote_dir=self.config.remote_dir,
-            jarvis=self.config.jarvis,
-            graph_setting=self.config.jarvis_graph,
-            outputs_dir=self.config.outputs_dir,
-        )
-        return described.info
-
-    # price
+        return await self.site.describe(address=self.config.ssh_profile, verbs=self.implements)
 
     async def price(self, spec: JobSpec) -> Charge:
         """Return the most ``spec`` may use, in node-hours (RL25)."""
         return pricing.charge(self.context.site_id, spec)
 
-    # run
-
     async def run(self, spec: JobSpec, *, operation_id: str) -> JobHandle:
-        return cast(JobHandle, await self._submit(spec, operation_id, mode="submit"))
+        return cast(JobHandle, await self.site.submit(spec, operation_id, mode="submit"))
 
     async def install_check(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any]:
-        return cast(dict[str, Any], await self._submit(spec, operation_id, mode="check"))
+        return cast(dict[str, Any], await self.site.submit(spec, operation_id, mode="check"))
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
-        found = await self._submit(spec, operation_id, mode="plan")
+        found = await self.site.submit(spec, operation_id, mode="plan")
         return cast(dict[str, Any] | None, found)
 
-    async def _submit(
-        self, spec: JobSpec, operation_id: str, *, mode: jarvis_submit.SiteMode
-    ) -> JobHandle | dict[str, Any] | None:
-        if not spec.steps() and spec.executable is None:
-            raise Refusal(RefusalReason.INVALID_SPEC, "give an executable or a package")
-        name = job_name(operation_id)
-        digests = {item.sha256 for item in spec.inputs}
-        check = parse_sections(
-            await self._ssh(
-                scripts.check_script(
-                    self.config.remote_dir, operation_id, self.config.scheduler, digests
-                ),
-                "checking the site",
-            )
-        )
-        root = PurePosixPath(_one(check, "root") or "")
-        if not root.is_absolute():
-            raise Refusal(
-                RefusalReason.UNREACHABLE,
-                f"{self.context.title} did not report relay's directory",
-            )
-        job_dir = root / "jobs" / operation_id
-        existing = None if mode != "submit" else self._existing(check, root, job_dir, name)
-        if existing is not None:
-            return existing
-        if "ready" not in check:
-            raise Refusal(
-                RefusalReason.UNREACHABLE,
-                f"cannot create {root}/incoming on {self.context.title}",
-            )
-        detected = _one(check, "scheduler")
-        if detected is None:
-            raise Refusal(
-                RefusalReason.UNREACHABLE,
-                f"{self.context.title} did not say which scheduler it has, so relay will "
-                "not run the job there",
-            )
-        scheduler = cast(SchedulerName, detected) if detected in _SCHEDULERS else None
-        if scheduler is None and detected != "none":
-            raise Refusal(
-                RefusalReason.INVALID_CONFIG,
-                f"{self.context.title} reported scheduler {detected!r}, which relay does not know",
-            )
-        hints = (_one(check, "batch_hint") or "").split()
-        if scheduler is None and hints:
-            raise direct_refused(hints, site=self.context.title)
-        jarvis_mode = bool(spec.steps())
-        if mode == "plan" and not jarvis_mode:
-            return None
-        have = set(check.get("have", []))
-        missing = sorted(digests - have)
-        blobs: list[Path] = []
-        for digest in missing:
-            if not self.context.content.has(digest):
-                raise Refusal(
-                    RefusalReason.INPUT_MISSING,
-                    f"content {digest} is staged neither here nor on {self.context.title}",
-                    digest=digest,
-                )
-            blobs.append(self.context.content.path_for(digest))
-
-        if jarvis_mode:
-            rendered = self._render_jarvis(
-                spec,
-                operation_id,
-                job_dir,
-                name,
-                mode,
-                scheduler=scheduler or "local",
-            )
-        else:
-            if scheduler is not None:
-                _executor(scheduler, self.render_dir)  # import PSI/J on this thread
-            rendered = await asyncio.to_thread(self._render, spec, scheduler, root, job_dir, name)
-        rendered.files["spec.json"] = spec.model_dump_json(indent=2)
-        rendered.files["inputs.json"] = json.dumps(
-            [store.entry(item) for item in spec.inputs], indent=2
-        )
-        used = "jarvis" if jarvis_mode else scheduler or "none"
-        rendered.files["scheduler"] = used + "\n"
-
-        outbox = self.outbox / operation_id
-        await asyncio.to_thread(_write_outbox, outbox, rendered.files)
-        try:
-            incoming = f"{root}/incoming/{operation_id}"
-            sources = [outbox / file for file in sorted(rendered.files)]
-            await self.transport.upload([*sources, *rendered.launcher_files, *blobs], incoming)
-            script = scripts.submit_script(
-                self.config.remote_dir,
-                operation_id,
-                blobs=missing,
-                inputs=[(item.name, item.sha256) for item in spec.inputs],
-                job_files=sorted(rendered.files),
-                launcher_dir=rendered.launcher_dir,
-                launcher_files=[path.name for path in rendered.launcher_files],
-                submit_command=rendered.submit_command,
-                mode=mode if jarvis_mode else "submit",
-            )
-            result = await self.transport.ssh(script, timeout_s=None, what="submitting")
-        finally:
-            await asyncio.to_thread(shutil.rmtree, outbox, True)
-        sections = parse_sections(result.text())
-        if "corrupt" in sections or "missing" in sections:
-            bad = (sections.get("corrupt") or sections.get("missing") or ["?"])[0]
-            raise Refusal(
-                RefusalReason.INPUT_MISSING,
-                f"content {bad} did not arrive intact on {self.context.title}",
-                digest=bad,
-            )
-        if jarvis_mode:
-            return jarvis_remote.submitted(
-                self.name,
-                sections,
-                mode=mode,
-                spec=spec,
-                site=self.context.title,
-                install_walltime_s=self.config.install_walltime_s,
-                data={"root": str(root), "job_dir": str(job_dir), "job_name": name},
-            )
-        rc = _one(sections, "rc")
-        output = "\n".join(sections.get("out", [])).strip()
-        if rc != "0":
-            error = "\n".join(sections.get("err", [])).strip() or output
-            raise Refusal(
-                RefusalReason.SUBMIT_FAILED,
-                f"{self.context.title} refused the job: {error or 'no output'}",
-                scheduler=used,
-                exit_code=int(rc) if rc and rc.lstrip("-").isdigit() else None,
-            )
-        return self._handle(used, output, root, job_dir, name)
-
-    def _existing(
-        self, sections: dict[str, list[str]], root: PurePosixPath, job_dir: PurePosixPath, name: str
-    ) -> JobHandle | None:
-        if _one(sections, "rc") != "0":
-            return None
-        used = _one(sections, "used") or "none"
-        output = "\n".join(sections.get("out", [])).strip()
-        return self._handle(used, output, root, job_dir, name)
-
-    def _handle(
-        self,
-        used: str,
-        submit_output: str,
-        root: PurePosixPath,
-        job_dir: PurePosixPath,
-        name: str,
-    ) -> JobHandle:
-        data: dict[str, Any] = {
-            "root": str(root),
-            "job_dir": str(job_dir),
-            "job_name": name,
-        }
-        if used == "jarvis":
-            return jarvis_remote.handle(self.name, submit_output, data)
-        scheduler = cast(SchedulerName, used) if used in _SCHEDULERS else None
-        if scheduler is None:
-            native = submit_output.strip().splitlines()[-1] if submit_output.strip() else ""
-            if not native.startswith("pid:"):
-                raise Refusal(
-                    RefusalReason.SUBMIT_FAILED,
-                    f"the job did not start on {self.context.title}",
-                )
-            data["mode"] = "detached"
-            return JobHandle(adapter=self.name, native_id=native, data=data)
-        executor = _executor(scheduler, self.render_dir)
-        try:
-            native = executor.job_id_from_submit_output(submit_output)
-        except Exception as exc:
-            raise Refusal(
-                RefusalReason.SUBMIT_FAILED,
-                f"cannot read the job id from the scheduler's answer: {submit_output!r}",
-                scheduler=scheduler,
-            ) from exc
-        data["mode"] = "scheduler"
-        data["scheduler"] = scheduler
-        return JobHandle(adapter=self.name, native_id=native, data=data)
-
-    def _render_jarvis(
-        self,
-        spec: JobSpec,
-        operation_id: str,
-        job_dir: PurePosixPath,
-        name: str,
-        mode: jarvis_submit.SiteMode,
-        *,
-        scheduler: str,
-    ) -> _Rendered:
-        document = jarvis_remote.document(
-            spec,
-            operation_id,
-            str(job_dir),
-            scheduler=scheduler,
-            job_name=name,
-        )
-        rendered = _Rendered()
-        rendered.files[jarvis_submit.PIPELINE_FILE] = jarvis_submit.render_pipeline(document)
-        rendered.files[jarvis_submit.SCRIPT_FILE] = jarvis_submit.SITE_SCRIPT
-        rendered.submit_command = jarvis_submit.submit_command(
-            site_outputs.with_outputs(spec, self.config.outputs_dir),
-            operation_id=operation_id,
-            jarvis=self.config.jarvis,
-            home=self.config.remote_dir,
-            mode=mode,
-            graph=self.config.jarvis_graph,
-        )
-        return rendered
-
-    def _render(
-        self,
-        spec: JobSpec,
-        scheduler: SchedulerName | None,
-        root: PurePosixPath,
-        job_dir: PurePosixPath,
-        name: str,
-    ) -> _Rendered:
-        workdir = _remote_path(job_dir, spec.directory) or job_dir
-        stdout = _remote_path(workdir, spec.stdout_path) or job_dir / "stdout"
-        stderr = _remote_path(workdir, spec.stderr_path) or job_dir / "stderr"
-        stdin = _remote_path(workdir, spec.stdin_path)
-        rendered = _Rendered()
-        if scheduler is None:
-            assert spec.executable is not None
-            rendered.files["supervise.sh"] = scripts.supervise_script(job_dir)
-            rendered.files["child.sh"] = scripts.child_script(
-                directory=workdir,
-                executable=spec.executable,
-                arguments=spec.arguments,
-                environment=spec.environment,
-                inherit_environment=spec.inherit_environment,
-                stdin_path=stdin,
-                stdout_path=stdout,
-                stderr_path=stderr,
-            )
-            rendered.submit_command = scripts.DETACHED_SUBMIT
-            return rendered
-        from psij import Job
-
-        executor = _executor(scheduler, self.render_dir)
-        psij_spec = spec.to_psij(name=name)
-        # Relay never sets a walltime of its own (RL18). With none in the spec, PSI/J
-        # gets None and writes no directive, so the scheduler's default applies.
-        psij_attributes: Any = psij_spec.attributes
-        psij_attributes.duration = walltime(spec)
-        # PSI/J would make these absolute against this machine. They are the site's paths.
-        psij_spec._directory = workdir  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-        psij_spec._stdout_path = stdout  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-        psij_spec._stderr_path = stderr  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-        psij_spec._stdin_path = stdin  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-        job = Job(psij_spec)
-        # PSI/J's templates name the job from ``job.name``, which its Job lacks.
-        job.name = name  # pyright: ignore[reportAttributeAccessIssue]
-        launcher_dir, launcher_files = _launcher(executor, job)
-        context: dict[str, Any] = executor._create_script_context(job)  # pyright: ignore[reportPrivateUsage]
-        psij_context = cast(dict[str, Any], context["psij"])
-        command = [str(part) for part in psij_context["launch_command"]]
-        command[1] = str(root / "psij" / launcher_dir / Path(command[1]).name)
-        command[3] = ""
-        # PSI/J's launcher takes the stdin, stdout and stderr paths as arguments 6 to 8.
-        marks = slurm_paths.mark(command, range(6, 9)) if scheduler == "slurm" else {}
-        psij_context["launch_command"] = command
-        psij_context["script_dir"] = str(job_dir)
-        buffer = io.StringIO()
-        executor.generate_submit_script(job, context, buffer)
-        script = buffer.getvalue()
-        if scheduler == "pbs":
-            # PSI/J 0.9.11's pbspro template writes -N="name", which qsub refuses.
-            script = script.replace(f'#PBS -N="{name}"', f"#PBS -N {name}")
-        elif scheduler == "slurm":
-            script = slurm_paths.expand(script, marks)
-            script = signals.forward_signals(script, command[1], str(job_dir))
-        rendered.files["submit.sh"] = script
-        script_path = cast(Path, _SitePath(job_dir / "submit.sh"))
-        rendered.submit_command = shlex.join(executor.get_submit_command(job, script_path))
-        rendered.launcher_dir = launcher_dir
-        rendered.launcher_files = launcher_files
-        return rendered
-
     async def find(self, operation_id: str) -> JobHandle | None:
-        sections = parse_sections(
-            await self._ssh(
-                scripts.find_script(self.config.remote_dir, operation_id), "finding the job"
-            )
-        )
-        root = PurePosixPath(_one(sections, "root") or "")
-        job_dir = root / "jobs" / operation_id
-        return self._existing(sections, root, job_dir, job_name(operation_id))
-
-    # status
+        return await self.site.find(operation_id)
 
     async def status(self, handle: JobHandle) -> JobStatus:
-        job_dir = str(handle.data["job_dir"])
-        mode = str(handle.data.get("mode", "scheduler"))
-        if mode == "jarvis":
-            status, sections = await jarvis_remote.status(
-                self._ssh, handle, site=self.context.title
-            )
-            inputs = store.input_entries(sections.get("inputs", []))
-            if status.state.final and inputs and "dropped" not in sections:
-                with contextlib.suppress(Refusal):
-                    await self._ssh(
-                        scripts.drop_inputs_script(job_dir, str(handle.data["root"]), inputs),
-                        "dropping spent inputs",
-                    )
-            return status
-        executor: BatchSchedulerExecutor | None = None
-        status_command: str | None = None
-        accounting_command: str | None = None
-        if mode == "scheduler":
-            scheduler = cast(SchedulerName, handle.data["scheduler"])
-            executor = _executor(scheduler, self.render_dir)
-            assert handle.native_id is not None
-            status_command = shlex.join(executor.get_status_command([handle.native_id]))
-            if scheduler == "slurm":
-                accounting_command = shlex.join(
-                    ["sacct", "-X", "-n", "-P", "-j", handle.native_id, "-o", "State,ExitCode"]
-                )
-        text = await self._ssh(
-            scripts.status_script(
-                job_dir,
-                mode=mode,
-                status_command=status_command,
-                native_id=handle.native_id,
-                accounting_command=accounting_command,
-            ),
-            "status",
-        )
-        sections = parse_sections(text)
-        if "nodir" in sections:
-            return JobStatus(
-                state=JobState.FAILED,
-                native_state="lost",
-                message=f"the job directory {job_dir} is gone from {self.context.title}",
-            )
-        if "final" in sections:
-            status = stored_final(sections["final"])
-            status.outputs = self._outputs(handle, sections.get("outputs", []))
-            return status
-        last = (sections.get("last") or [""])[0].split()
-        recorded = last[1] if len(last) > 1 else None
-        if executor is not None:
-            status = self._scheduler_status(executor, handle, sections, recorded)
-        else:
-            status = detached_status(sections)
-        if status.state.final:
-            payload = status.model_dump_json(exclude={"outputs"}).encode()
-            line = f"{status.state.value} exit {status.exit_code}"
-            result = await self.transport.ssh(
-                scripts.record_script(
-                    job_dir,
-                    line,
-                    final=True,
-                    root=str(handle.data["root"]),
-                    inputs=store.input_entries(sections.get("inputs", [])),
-                ),
-                data=payload,
-                timeout_s=self.config.command_timeout_s,
-                what="recording the job's end",
-            )
-            status.outputs = self._outputs(handle, parse_sections(result.text()).get("outputs", []))
-        elif recorded != status.state.value:
-            line = status.state.value
-            if recorded is None or recorded == "submitted":
-                line = f"{line} {handle.native_id}"
-            with contextlib.suppress(Refusal):
-                await self.transport.ssh(
-                    scripts.record_script(job_dir, line, final=False),
-                    timeout_s=self.config.command_timeout_s,
-                    what="recording the job's state",
-                )
-        return status
-
-    def _scheduler_status(
-        self,
-        executor: BatchSchedulerExecutor,
-        handle: JobHandle,
-        sections: dict[str, list[str]],
-        recorded: str | None = None,
-    ) -> JobStatus:
-        native_id = handle.native_id
-        assert native_id is not None
-        exit_code = _int(_one(sections, "ec"))
-        cancelled = "cancel" in sections
-        rc = _int(_one(sections, "schedrc"))
-        output = "\n".join(sections.get("sched", []))
-        observed = None
-        if rc is None:
-            raise Refusal(RefusalReason.UNREACHABLE, "the scheduler status command did not run")
-        try:
-            observed = executor.parse_status_output(rc, output).get(native_id)
-        except Exception as exc:
-            if exit_code is None and not cancelled and "unknown job" not in output.lower():
-                raise Refusal(
-                    RefusalReason.UNREACHABLE,
-                    f"cannot read the scheduler's status: {quoted(output) or exc}",
-                ) from exc
-        if observed is None:
-            signalled = _one(sections, "signalled")
-            if exit_code is not None and signalled and not cancelled:
-                # The scheduler stopped the job; accounting says why.
-                accounted = accounted_status(sections.get("acct", []))
-                if accounted is not None:
-                    return accounted
-                if exit_code != 0:
-                    return JobStatus(
-                        state=JobState.FAILED,
-                        exit_code=exit_code,
-                        native_state="gone",
-                        message=(
-                            f"the scheduler stopped job {native_id} with SIG{signalled}: "
-                            "a cancel, its time limit or preemption"
-                        ),
-                    )
-            if exit_code is not None:
-                if cancelled and exit_code != 0:
-                    return JobStatus(
-                        state=JobState.CANCELLED, exit_code=exit_code, native_state="gone"
-                    )
-                state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
-                return JobStatus(state=state, exit_code=exit_code, native_state="gone")
-            if cancelled:
-                return JobStatus(state=JobState.CANCELLED, native_state="gone")
-            accounted = accounted_status(sections.get("acct", []))
-            if accounted is not None:
-                return accounted
-            # Schedulers forget finished jobs (Slurm after MinJobAge). With no exit
-            # code and no accounting, how the job ended is unknown, not a failure.
-            # The state stays open, so a later poll can still read an exit code,
-            # and cancel ends it.
-            return JobStatus(
-                state=JobState.QUEUED if recorded == JobState.QUEUED.value else JobState.RUNNING,
-                native_state="unknown",
-                message=(
-                    f"the scheduler no longer lists job {native_id}, and the job left no "
-                    "exit code; how it ended is unknown"
-                ),
-            )
-        state = _PSIJ_STATES.get(observed.state.name, JobState.RUNNING)
-        if state == JobState.COMPLETED and exit_code not in (None, 0):
-            state = JobState.FAILED
-        if state == JobState.FAILED and cancelled:
-            state = JobState.CANCELLED
-        if state == JobState.COMPLETED and exit_code is None and cancelled:
-            state = JobState.CANCELLED
-        return JobStatus(
-            state=state,
-            exit_code=exit_code if state.final else None,
-            native_state=observed.state.name,
-            message=observed.message,
-        )
-
-    def _outputs(self, handle: JobHandle, lines: list[str]) -> list[OutputRef]:
-        job_dir = PurePosixPath(str(handle.data["job_dir"]))
-        native = handle.native_id or ""
-        internal = set(scripts.INTERNAL_FILES)
-        internal.update({f"{native}.out", f"{native}.ec", f"{native}.nodefile"})
-        found: list[OutputRef] = []
-        for relative, size in scripts.listing_entries(lines):
-            parts = PurePosixPath(relative).parts
-            if relative in internal or any(part.startswith(".") for part in parts):
-                continue
-            found.append(OutputRef(name=relative, path=str(job_dir / relative), size=size))
-        return sorted(found, key=lambda ref: ref.name)
-
-    # cancel
+        return await self.site.status(handle)
 
     async def cancel(self, handle: JobHandle) -> JobStatus:
-        if handle.data.get("mode") == "jarvis":
-            return await jarvis_remote.control(self._ssh, handle, "cancel", self.status)
-        job_dir = str(handle.data["job_dir"])
-        cancel_command: str | None = None
-        if handle.data.get("mode", "scheduler") == "scheduler":
-            scheduler = cast(SchedulerName, handle.data["scheduler"])
-            executor = _executor(scheduler, self.render_dir)
-            assert handle.native_id is not None
-            cancel_command = shlex.join(executor.get_cancel_command(handle.native_id))
-        sections = parse_sections(
-            await self._ssh(scripts.cancel_script(job_dir, cancel_command=cancel_command), "cancel")
-        )
-        if "final" in sections or "nodir" in sections:
-            return await self.status(handle)
-        rc = _one(sections, "rc")
-        if rc != "0":
-            current = await self.status(handle)
-            if current.state.final:
-                return current
-            detail = "\n".join(sections.get("rc", [])[1:]).strip()
-            raise Refusal(
-                RefusalReason.NOT_CANCELLABLE,
-                f"the scheduler did not cancel the job: {detail or 'exit ' + str(rc)}",
-            )
-        current = await self.status(handle)
-        for _ in range(10):
-            if current.state.final:
-                return current
-            await asyncio.sleep(1)
-            current = await self.status(handle)
-        return current
+        return await self.site.cancel(handle)
 
     async def stop(self, handle: JobHandle) -> JobStatus:
-        """``jarvis execution stop`` for a JARVIS job; any other job is cancelled."""
-        if handle.data.get("mode") == "jarvis":
-            return await jarvis_remote.control(self._ssh, handle, "stop", self.status)
-        return await self.cancel(handle)
+        return await self.site.stop(handle)
 
     async def move_queue(self, handle: JobHandle, queue_name: str) -> None:
-        """Move a pending JARVIS job to ``queue_name`` (:func:`jarvis_remote.move`)."""
-        if handle.data.get("mode") != "jarvis":
-            raise not_implemented(self.name, "move_queue")
-        await jarvis_remote.move(self._ssh, handle, queue_name, site=self.context.title)
+        await self.site.move_queue(handle, queue_name)
 
     async def service_runtimes(self, handle: JobHandle) -> dict[str, Any] | None:
-        """``jarvis execution service-runtimes +json`` for a JARVIS job, read on the site."""
-        return await jarvis_remote.service_runtimes(self._ssh, handle)
-
-    # install
+        return await self.site.service_runtimes(handle)
 
     async def install(
         self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
     ) -> JobHandle:
-        """Submit ``ppl install +submit`` from the job directory, which it makes."""
-        sections = parse_sections(
-            await self._ssh(
-                scripts.find_script(self.config.remote_dir, operation_id, self.config.scheduler),
-                "finding the job",
-            )
-        )
-        root = PurePosixPath(_one(sections, "root") or "")
-        if not root.is_absolute():
-            raise Refusal(
-                RefusalReason.UNREACHABLE,
-                f"{self.context.title} did not report relay's directory",
-            )
-        job_dir = root / "jobs" / operation_id
-        detected = _one(sections, "scheduler") or "none"
-        document = jarvis_remote.document(
-            spec,
-            operation_id,
-            str(job_dir),
-            job_name=job_name(operation_id),
-            scheduler=detected if detected in _SCHEDULERS else "local",
-        )
-        command = jarvis_submit.install_command(
-            site_outputs.with_outputs(spec, self.config.outputs_dir),
-            operation_id=operation_id,
-            jarvis=self.config.jarvis,
-            answers=answers,
-            pipeline=jarvis_submit.install_pipeline(
-                document, self.config.install_walltime_s, answers
-            ),
-            home=self.config.remote_dir,
-            graph=self.config.jarvis_graph,
-        )
-        result = await self.transport.ssh(
-            jarvis_remote.install_script(str(job_dir), command, site_script=True),
-            timeout_s=None,
-            what="submitting the install",
-        )
-        return jarvis_remote.installed(
-            self.name,
-            result.text(),
-            spec=spec,
-            site=self.context.title,
-            install_walltime_s=self.config.install_walltime_s,
-            login_mode="detached",
-            data={"root": str(root), "job_dir": str(job_dir), "job_name": job_name(operation_id)},
-        )
+        return await self.site.install(spec, operation_id=operation_id, answers=answers)
 
     async def jarvis_home(self) -> str:
         return self.config.remote_dir
-
-    # exec
 
     async def exec(
         self,
@@ -835,23 +197,9 @@ class SshAdapter(BaseAdapter[SshConfig]):
         max_output_bytes: int,
         on_stall: StallReport | None = None,
     ) -> ExecResult:
-        if not command:
-            raise Refusal(RefusalReason.INVALID_ARGUMENTS, "give a command")
-        result = await self.transport.ssh(
-            scripts.exec_script(
-                command, self.config.remote_dir, self.config.jarvis, self.config.jarvis_graph
-            ),
-            timeout_s=timeout_s,
-            max_output_bytes=max_output_bytes,
-            what="exec",
-            check_timeout=False,
-            hold_stdin=True,
-            on_stall=on_stall,
-            retry=False,  # the command may have run before the connection dropped
+        return await self.site.exec(
+            command, timeout_s=timeout_s, max_output_bytes=max_output_bytes, on_stall=on_stall
         )
-        exec_result = result.to_exec_result()
-        exec_result.argv = list(command)
-        return exec_result
 
     # files
 
@@ -923,39 +271,3 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the sign-in to {self.transport.who} did not leave a connection open",
             )
-
-
-def _one(sections: dict[str, list[str]], key: str) -> str | None:
-    values = [value.strip() for value in sections.get(key, []) if value.strip()]
-    return values[0] if values else None
-
-
-def _int(value: str | None) -> int | None:
-    if value is None:
-        return None
-    with contextlib.suppress(ValueError):
-        return int(value)
-    return None
-
-
-def _write_outbox(outbox: Path, files: dict[str, str]) -> None:
-    shutil.rmtree(outbox, ignore_errors=True)
-    outbox.mkdir(parents=True, exist_ok=True)
-    for name, content in files.items():
-        (outbox / name).write_bytes(content.replace("\r\n", "\n").encode("utf-8"))
-
-
-def _launcher(executor: BatchSchedulerExecutor, job: Job) -> tuple[str, list[Path]]:
-    """Deploy PSI/J's launcher scripts here, and return their directory name and files."""
-    launcher = executor._get_launcher_from_job(job)  # pyright: ignore[reportPrivateUsage]
-    ensure = getattr(launcher, "_ensure_launcher_deployed", None)
-    if ensure is None:
-        raise Refusal(
-            RefusalReason.INVALID_SPEC,
-            f"the {type(launcher).__name__} launcher is not script based",
-        )
-    ensure()
-    deployed = Path(launcher._deployed_script_path)  # pyright: ignore
-    deploy = cast(list[Path], launcher._files_to_deploy())  # pyright: ignore
-    files = [deployed.parent / path.name for path in deploy]
-    return deployed.parent.name, files

@@ -97,6 +97,26 @@ flowchart LR
    result or a typed refusal. Its contract is `adapters/base.py`; see
    [adding an adapter](adding-an-adapter.md).
 
+## The site layer
+
+An access adapter only reaches a site. Everything about the cluster itself
+lives once, in `clio_relay.site`: scheduler detection, the describe script and
+its parsing, batch and JARVIS rendering, job states and signals, Slurm path
+patterns, the site's content store and work area, and the cores sizing, which
+reads the threads per core from the site's resource graph. The `ssh` adapter
+runs it over its ssh connection; the worker runs the same code on the login
+node's own shell. They differ only in how they get to the login node, so a site
+answers the same under either, and a site reached either way finds the same
+JARVIS, installs and outputs. Facility adapters (Tapis, Globus, IRI) map
+relay's calls onto the facility's API and keep only that mapping.
+
+```mermaid
+flowchart LR
+    ssh[ssh adapter] -->|ssh shell| layer[clio_relay.site]
+    worker[worker on the login node] -->|local shell| layer
+    layer --> sched[(scheduler, JARVIS, resource graph)]
+```
+
 ## State
 
 Relay keeps its state in two directories, both set by environment variables
@@ -143,8 +163,9 @@ and relay's own frp visitor on your machine meet; see
 
 The `worker` adapter runs a small relay process on the cluster, which runs
 jobs there and answers through the rendezvous host after one ssh sign-in. Its
-site side uses the same local adapter and files rules as relay itself. See
-[worker](adapters/worker.md) and [operations](operations.md).
+site side runs the same site layer as the `ssh` adapter and the same files
+rules as relay itself. See [worker](adapters/worker.md) and
+[operations](operations.md).
 
 ## Package layout
 

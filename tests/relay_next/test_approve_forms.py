@@ -18,8 +18,8 @@ from clio_relay.adapters.hooks import (
     said_yes,
     with_choice_meta,
 )
-from clio_relay.adapters.ssh import pricing as ssh_pricing
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site import pricing as ssh_pricing
 from clio_relay.surface.elicit import answer_response, ask_view
 from clio_relay.surface.guarding import cost_text, node_hours_text
 from clio_relay.surface.results import operation_result

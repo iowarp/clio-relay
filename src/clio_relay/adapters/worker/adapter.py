@@ -10,8 +10,9 @@ sign-in places it again (:mod:`clio_relay.login_load`). Relay then reaches it
 over one held :class:`~clio_relay.links.Link` whose protocol ``link_mode``
 names (``ssh``, ``stcp`` or ``xtcp``); over frp nothing uses SSH after that.
 
-On the site the verbs run through the ``local`` adapter, so scheduler coverage
-is psij's (RL18). Every verb crosses the link as one POST to the worker's
+On the site the verbs run through the shared site layer (:mod:`clio_relay.site`),
+the same one the ``ssh`` adapter runs over ssh, so scheduler coverage is psij's
+(RL18). Every verb crosses the link as one POST to the worker's
 ``/adapter`` routes; a refusal on the site comes back as the same typed refusal
 here. They work in relay's directory on the account (``work_dir``, by default
 :data:`~clio_relay.site_outputs.SITE_AREA`, the ``ssh`` adapter's too), so the
@@ -30,7 +31,6 @@ with a sign-in, which places a current one
 from __future__ import annotations
 
 import asyncio
-import atexit
 import base64
 import contextlib
 import hashlib
@@ -40,9 +40,6 @@ import os
 import posixpath
 import re
 import secrets
-import shlex
-import threading
-import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -54,10 +51,12 @@ from clio_relay import programs
 from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
+from clio_relay.adapters.worker import placement, shared
 from clio_relay.adapters.worker.batch_ssh import batch_ssh
 from clio_relay.adapters.worker.config import Rendezvous, WorkerConfig, WorkerLink
 from clio_relay.adapters.worker.files import WorkerFileAccess
 from clio_relay.adapters.worker.own_wheel import RelayInstall, relay_install
+from clio_relay.adapters.worker.placement import READY_MARKER as READY_MARKER
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
@@ -69,7 +68,6 @@ from clio_relay.jobs.handles import (
 from clio_relay.jobs.records import new_id
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
-from clio_relay.login_load import light_function
 from clio_relay.quoting import quoted
 from clio_relay.serve.config import Rendezvous as ServeRendezvous
 from clio_relay.serve.config import ServeLink
@@ -87,7 +85,6 @@ if TYPE_CHECKING:
 WORKER_LINK_FILE = "worker-link.json"
 WORKER_KEY_FILE = "worker-key"
 ADAPTER_ROUTE_PREFIX = "/adapter"
-READY_MARKER = "CLIO_RELAY_WORKER_READY "
 # The worker's API answers at most 8 MiB per response; base64 adds a third.
 _MAX_EXEC_OUTPUT_BYTES = 2 * 1024 * 1024
 _CONNECT_ATTEMPTS = 20
@@ -117,95 +114,10 @@ def register_ssh_sign_in(
     return True
 
 
-# --- held connections, shared by every adapter instance in this process ------
-
-_connections: dict[str, Any] = {}
-_connections_lock = threading.Lock()
-
-
-class _BringUp:
-    """One bring-up of a link under way, which every call that wants that link awaits.
-
-    A call that is cancelled stops waiting; the bring-up stops when its last
-    waiter does, so a declined sign-in leaves nothing starting.
-    """
-
-    def __init__(self, task: asyncio.Task[Any], attempts: int) -> None:
-        self.task = task
-        self.attempts = attempts
-        self.waiters = 0
-
-    async def share(self) -> Any:
-        self.waiters += 1
-        try:
-            return await asyncio.shield(self.task)
-        except asyncio.CancelledError:
-            if self.waiters == 1 and not self.task.done():
-                self.task.cancel()
-            raise
-        finally:
-            self.waiters -= 1
-
-
-_bring_ups: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _BringUp]] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _bring_up_done(loop: asyncio.AbstractEventLoop, key: str, task: asyncio.Task[Any]) -> None:
-    with _connections_lock:
-        under_way = _bring_ups.get(loop, {})
-        if key in under_way and under_way[key].task is task:
-            del under_way[key]
-    if not task.cancelled():
-        task.exception()  # its waiters have it; a bring-up no one awaited any more is not lost
-
-
 def _why(refusal: Refusal) -> str | None:
     """Return a refusal's plain reason, for the sign-in ask."""
     why = refusal.data.get("why")
     return why if isinstance(why, str) else None
-
-
-def _close_all_connections() -> None:
-    with _connections_lock:
-        held = list(_connections.values())
-        _connections.clear()
-    for connection in held:
-        try:
-            connection.close(at_exit=True)
-        except Exception:  # noqa: BLE001, S112 - best effort at exit
-            continue
-
-
-atexit.register(_close_all_connections)
-
-
-async def _in_daemon_thread[T](function: Callable[[], T]) -> T:
-    """Run ``function`` in a daemon thread; a cancelled caller leaves it to finish alone."""
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[T] = loop.create_future()
-
-    def settle(result: T | None, error: BaseException | None) -> None:
-        if future.done():
-            return
-        if error is not None:
-            future.set_exception(error)
-        else:
-            future.set_result(cast(T, result))
-
-    def run() -> None:
-        try:
-            result = function()
-        except BaseException as exc:  # noqa: BLE001 - handed to the caller
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(settle, None, exc)
-            return
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(settle, result, None)
-
-    threading.Thread(target=run, name="clio-relay-worker", daemon=True).start()
-    return await future
 
 
 def _env_key(text: str) -> str:
@@ -337,19 +249,6 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     # --- placement: the one ssh pass ------------------------------------
 
-    def _payload(self, label: str, target: str, data: bytes, mode: str) -> str:
-        encoded = base64.b64encode(data).decode("ascii")
-        lines = [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
-        return (
-            f"base64 -d > \"{target}.new\" <<'CLIO_RELAY_{label}'\n"
-            + "\n".join(lines)
-            + f"\nCLIO_RELAY_{label}\n"
-            + f'chmod {mode} "{target}.new"\nmv -f "{target}.new" "{target}"\n'
-        )
-
-    def _text_file(self, label: str, target: str, text: str) -> str:
-        return self._payload(label, target, text.encode("utf-8"), "600")
-
     def _relay_install(self) -> RelayInstall:
         """Return the relay the site installs: the settings' own, else this computer's."""
         if self.config.relay_wheel:
@@ -360,123 +259,16 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     def placement_script(self, link: WorkerLink, *, session_owner_token: str) -> str:
         """Return the bash script the one ssh pass runs on the site."""
-        from clio_relay.cluster_config import ClusterRegistry
-
         frp = link.link_mode != "ssh"
-        token = self._rendezvous()[1] if frp else ""
-        remote_dir = self._remote_dir()
-        shell_dir = '"$HOME"/' + remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
-        parts = [
-            "set -euo pipefail",
-            "umask 077",
-            f"D={shell_dir}",
-            'mkdir -p "$D/run" "$D/bin" "$D/dist"',
-            'D="$(cd "$D" && pwd -P)"',
-            # Stop a worker this directory already ran, and its proxy.
-            'if [ -f "$D/run/site.pid" ]; then',
-            '  p="$(cat "$D/run/site.pid")"',
-            '  if [ -r "/proc/$p/cmdline" ] \\',
-            '    && tr "\\0" " " < "/proc/$p/cmdline" | grep -q site-serve; then',
-            '    kill "$p" 2>/dev/null || true',
-            "    n=0",
-            '    while kill -0 "$p" 2>/dev/null && [ "$n" -lt 100 ]; do',
-            "      sleep 0.2; n=$((n+1))",
-            "    done",
-            '    kill -9 "$p" 2>/dev/null || true',
-            "  fi",
-            "fi",
-            'pkill -f -- "$D/run/frpc.toml" 2>/dev/null || true',
-            'rm -f "$D/run/ready.json" "$D/run/site.pid"',
-            'UV="$(command -v uv || true)"',
-            '[ -n "$UV" ] || UV="$HOME/.local/bin/uv"',
-            'if [ ! -x "$UV" ]; then',
-            "  curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >&2",
-            "fi",
-        ]
-        relay = self._relay_install()
-        if relay.wheel is not None:
-            name = relay.wheel.name
-            if not re.fullmatch(r"[A-Za-z0-9_.+-]+\.whl", name):
-                raise Refusal(RefusalReason.INVALID_CONFIG, "relay_wheel must be a .whl file")
-            parts.append(self._payload("WHEEL", f"$D/dist/{name}", relay.wheel.read_bytes(), "600"))
-            install = f'"$D/dist/{name}"'
-        else:
-            assert relay.requirement is not None
-            install = shlex.quote(relay.requirement)
-        parts.append(
-            'UV_TOOL_DIR="$D/tools" UV_TOOL_BIN_DIR="$D/bin" "$UV" tool install --force '
-            f"--python {self.config.python} {install} >&2"
+        return placement.script(
+            self.config,
+            link,
+            session_owner_token=session_owner_token,
+            token=self._rendezvous()[1] if frp else "",
+            remote_dir=self._remote_dir(),
+            definition=self._site_definition(link) if frp else None,
+            relay=self._relay_install(),
         )
-        if not frp:
-            frpc = ""
-        elif self.config.site_frpc:
-            frpc = self.config.site_frpc
-        elif self.config.frpc_binary:
-            try:
-                binary = Path(os.path.expanduser(self.config.frpc_binary)).read_bytes()
-            except OSError as exc:
-                raise Refusal(
-                    RefusalReason.INVALID_CONFIG, f"cannot read frpc_binary: {exc.strerror}"
-                ) from exc
-            parts.append(self._payload("FRPC", "$D/bin/frpc", binary, "700"))
-            frpc = "$D/bin/frpc"
-        else:
-            from clio_relay.adapters.worker.frpc_fetch import fetch_script
-
-            if (self.config.frpc_url is None) != (self.config.frpc_sha256 is None):
-                raise Refusal(
-                    RefusalReason.INVALID_CONFIG,
-                    "frpc_url and frpc_sha256 go together: the site checks the download "
-                    "against the sha256",
-                )
-            parts += fetch_script(
-                "$D/bin/frpc", url=self.config.frpc_url, sha256=self.config.frpc_sha256
-            )
-            frpc = "$D/bin/frpc"
-        settings = {
-            "cluster": link.cluster,
-            "session_id": link.session_id,
-            "generation_id": link.generation_id,
-            "api_token": link.api_token,
-            "session_owner_token": session_owner_token,
-            "frpc": "__FRPC__",
-            "link_mode": link.link_mode,
-        }
-        if frp:
-            registry = ClusterRegistry(clusters={link.cluster: self._site_definition(link)})
-            parts += [
-                self._text_file("REGISTRY", "$D/run/registry.json", registry.model_dump_json()),
-                self._text_file(
-                    "FRPENV",
-                    "$D/run/frp.env",
-                    f"CLIO_RELAY_FRP_TOKEN={token}\nCLIO_RELAY_STCP_SECRET={link.stcp_secret}\n",
-                ),
-            ]
-        else:
-            parts.append('rm -f "$D/run/registry.json" "$D/run/frp.env" "$D/run/frpc.toml"')
-        parts += [
-            f'FRPC_PATH="{frpc}"',
-            self._text_file("SETTINGS", "$D/run/settings.tmpl", json.dumps(settings)),
-            'sed "s#__FRPC__#$FRPC_PATH#" "$D/run/settings.tmpl" > "$D/run/settings.json"',
-            'rm -f "$D/run/settings.tmpl"',
-            light_function(self.config.login_limits).rstrip("\n"),
-            # In a subshell, so that clio_light's ulimit fallback limits only the worker.
-            '( clio_light setsid nohup "$D/bin/clio-relay" worker site-serve --state-dir "$D" '
-            f"--idle-exit-s {self.config.idle_exit_s} ) "
-            '> "$D/run/site.log" 2>&1 < /dev/null &',
-            "pid=$!",
-            "alive() {",
-            '  kill -0 "$pid" 2>/dev/null \\',
-            '    || { [ -s "$D/run/site.pid" ] \\',
-            '      && kill -0 "$(cat "$D/run/site.pid")" 2>/dev/null; }',
-            "}",
-            'while [ ! -s "$D/run/ready.json" ]; do',
-            '  if ! alive; then tail -n 40 "$D/run/site.log" >&2; exit 3; fi',
-            "  sleep 0.2",
-            "done",
-            f'printf "{READY_MARKER}%s %s\\n" "$D" "$(cat "$D/run/ready.json")"',
-        ]
-        return "\n".join(parts) + "\n"
 
     def sign_in_argv(self) -> list[str]:
         """Return the sign-in ssh command. It asks through askpass, never a terminal."""
@@ -606,8 +398,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         link = self.load_link()
         if link is None:
             return
-        with _connections_lock:
-            held = _connections.pop(self._connection_key(link), None)
+        with shared.lock:
+            held = shared.connections.pop(self._connection_key(link), None)
         if held is not None:
             held.close()
 
@@ -623,21 +415,21 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if unusable is not None:
             raise unusable
         key = self._connection_key(link)
-        with _connections_lock:
-            held = _connections.get(key)
+        with shared.lock:
+            held = shared.connections.get(key)
         if held is not None and held.connected:
             return held
         # Calls that arrive together share one bring-up: a call that finds one under
         # way waits for its result rather than starting another after it.
         loop = asyncio.get_running_loop()
         while True:
-            with _connections_lock:
-                under_way = _bring_ups.setdefault(loop, {}).get(key)
+            with shared.lock:
+                under_way = shared.bring_ups.setdefault(loop, {}).get(key)
                 if under_way is None or under_way.task.done():
                     task = loop.create_task(self._connect(link, key, attempts))
-                    under_way = _BringUp(task, attempts)
-                    _bring_ups[loop][key] = under_way
-                    task.add_done_callback(lambda done: _bring_up_done(loop, key, done))
+                    under_way = shared.BringUp(task, attempts)
+                    shared.bring_ups[loop][key] = under_way
+                    task.add_done_callback(lambda done: shared.bring_up_done(loop, key, done))
             if under_way.attempts >= attempts:
                 return await under_way.share()
             # A placement tries longer than a read: let the read's finish, then try.
@@ -673,8 +465,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         from clio_relay.adapters.worker.link import WorkerOutdated
         from clio_relay.links import LinkFailed
 
-        with _connections_lock:
-            held = _connections.get(key)
+        with shared.lock:
+            held = shared.connections.get(key)
         if held is not None and held.connected:
             return held
         if held is not None:
@@ -696,13 +488,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 if attempt + 1 < attempts:
                     await asyncio.sleep(1.0)
                 continue
-            with _connections_lock:
-                displaced = _connections.get(key)
+            with shared.lock:
+                displaced = shared.connections.get(key)
                 if displaced is not None and displaced.connected:
                     # Another event loop brought the link up meanwhile; keep that one.
                     keep, extra = displaced, connection
                 else:
-                    _connections[key] = connection
+                    shared.connections[key] = connection
                     keep, extra = connection, displaced
             if extra is not None:
                 extra.close()
@@ -772,15 +564,15 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         link = self.load_link()
         if link is None or link.session_owner_token is None:
             return []
-        with _connections_lock:
-            held = _connections.pop(self._connection_key(link), None)
+        with shared.lock:
+            held = shared.connections.pop(self._connection_key(link), None)
         connection = held if held is not None and held.connected else None
         if connection is None:
             if held is not None:
                 held.close()
             connection = self._new_connection(link)
             try:
-                await _in_daemon_thread(connection.connect)
+                await shared.in_daemon_thread(connection.connect)
             except Exception as exc:
                 connection.close()
                 raise Refusal(
@@ -789,7 +581,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                     "have exited idle already",
                 ) from exc
         try:
-            answer = await _in_daemon_thread(
+            answer = await shared.in_daemon_thread(
                 lambda: connection.request_json(
                     method="POST", path="/shutdown", body={}, response_timeout_seconds=10.0
                 )
@@ -999,6 +791,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             timeout_s=self.config.submit_timeout_s + 120,
         )
         return JobStatus.model_validate(reported)
+
+    async def move_queue(self, handle: JobHandle, queue_name: str) -> None:
+        await self.call(
+            "/move-queue",
+            {"handle": self._unwrap(handle), "queue_name": queue_name},
+            timeout_s=120,
+        )
 
     async def service_runtimes(self, handle: JobHandle) -> dict[str, Any] | None:
         """The site's ``jarvis execution service-runtimes +json`` for a JARVIS job."""

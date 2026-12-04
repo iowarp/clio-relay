@@ -1,7 +1,9 @@
 """The worker's adapter routes: the site half of the ``worker`` adapter (RL11).
 
-The worker on the site serves the adapter verbs by running the ``local``
-adapter where it is. The relay that holds the link calls these routes over it.
+The worker on the site serves the adapter verbs by running the site layer
+(:class:`clio_relay.adapters.worker.site_adapter.SiteAdapter`) where it is, the
+same cluster code the ``ssh`` adapter runs over ssh. The relay that holds the
+link calls these routes over it.
 Every route is a POST that answers 200 with either ``{"ok": ...}`` or
 ``{"refusal": {...}}``, so a typed refusal crosses the link unchanged. File
 bytes travel as base64.
@@ -27,6 +29,7 @@ from pydantic import ValidationError
 
 from clio_relay.adapters.base import AdapterContext
 from clio_relay.adapters.local import LocalAdapter, LocalConfig
+from clio_relay.adapters.worker.site_adapter import SiteAdapter
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import ExecResult, FileAccess, JobHandle
 from clio_relay.jobs.records import new_id
@@ -67,7 +70,20 @@ def site_area(ctx: SiteContext, config: LocalConfig) -> Path:
     return ctx.state_dir
 
 
-def _site_adapter(ctx: SiteContext, body: dict[str, Any]) -> LocalAdapter:
+def _site_adapter(ctx: SiteContext, body: dict[str, Any]) -> SiteAdapter:
+    return SiteAdapter(*_site_setup(ctx, body))
+
+
+def _job_adapter(
+    ctx: SiteContext, body: dict[str, Any], handle: JobHandle
+) -> SiteAdapter | LocalAdapter:
+    """The adapter that reads ``handle``: a worker before 2.0.0a103 made ``local`` ones."""
+    if handle.adapter == LocalAdapter.name:
+        return LocalAdapter(*_site_setup(ctx, body))
+    return _site_adapter(ctx, body)
+
+
+def _site_setup(ctx: SiteContext, body: dict[str, Any]) -> tuple[LocalConfig, AdapterContext]:
     raw: object = body.get("config") or {}
     if not isinstance(raw, dict):
         raise Refusal(RefusalReason.INVALID_CONFIG, "config must be an object")
@@ -86,7 +102,7 @@ def _site_adapter(ctx: SiteContext, body: dict[str, Any]) -> LocalAdapter:
         state_dir=root,
         content=ContentStore(root / "content"),
     )
-    return LocalAdapter(config, context)
+    return config, context
 
 
 def _decode(value: object) -> bytes:
@@ -112,7 +128,7 @@ def _handle(body: dict[str, Any]) -> JobHandle:
         raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"handle is not valid: {exc}") from exc
 
 
-def _staged(ctx: SiteContext, body: dict[str, Any]) -> tuple[LocalAdapter, JobSpec]:
+def _staged(ctx: SiteContext, body: dict[str, Any]) -> tuple[SiteAdapter, JobSpec]:
     """Return the site's adapter and the body's job, once all its inputs are staged here."""
     try:
         spec = JobSpec.model_validate(body.get("spec"))
@@ -142,7 +158,7 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-async def _file_op(adapter: LocalAdapter, op: str, body: dict[str, Any]) -> Any:
+async def _file_op(adapter: SiteAdapter, op: str, body: dict[str, Any]) -> Any:
     files: FileAccess = await adapter.files()
     if op == "list":
         return [entry.model_dump(mode="json") for entry in await files.list(_text(body, "path"))]
@@ -227,7 +243,8 @@ def register_adapter_routes(
     @app.post(f"{prefix}/status", dependencies=[auth_dependency])
     async def adapter_status(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            status = await _site_adapter(ctx, body).status(_handle(body))
+            handle = _handle(body)
+            status = await _job_adapter(ctx, body, handle).status(handle)
             return status.model_dump(mode="json")
 
         return await _answer(action)
@@ -235,7 +252,8 @@ def register_adapter_routes(
     @app.post(f"{prefix}/cancel", dependencies=[auth_dependency])
     async def adapter_cancel(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            status = await _site_adapter(ctx, body).cancel(_handle(body))
+            handle = _handle(body)
+            status = await _job_adapter(ctx, body, handle).cancel(handle)
             return status.model_dump(mode="json")
 
         return await _answer(action)
@@ -243,7 +261,8 @@ def register_adapter_routes(
     @app.post(f"{prefix}/stop", dependencies=[auth_dependency])
     async def adapter_stop(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            status = await _site_adapter(ctx, body).stop(_handle(body))
+            handle = _handle(body)
+            status = await _job_adapter(ctx, body, handle).stop(handle)
             return status.model_dump(mode="json")
 
         return await _answer(action)
@@ -251,7 +270,16 @@ def register_adapter_routes(
     @app.post(f"{prefix}/service-runtimes", dependencies=[auth_dependency])
     async def adapter_service_runtimes(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            return await _site_adapter(ctx, body).service_runtimes(_handle(body))
+            handle = _handle(body)
+            return await _job_adapter(ctx, body, handle).service_runtimes(handle)
+
+        return await _answer(action)
+
+    @app.post(f"{prefix}/move-queue", dependencies=[auth_dependency])
+    async def adapter_move_queue(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            handle = _handle(body)
+            await _job_adapter(ctx, body, handle).move_queue(handle, _text(body, "queue_name"))
 
         return await _answer(action)
 
@@ -292,7 +320,10 @@ def register_adapter_routes(
     @app.post(f"{prefix}/find", dependencies=[auth_dependency])
     async def adapter_find(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            found = await _site_adapter(ctx, body).find(_text(body, "operation_id"))
+            operation_id = _text(body, "operation_id")
+            found = await _site_adapter(ctx, body).find(operation_id)
+            if found is None:  # a job a worker before 2.0.0a103 submitted
+                found = await LocalAdapter(*_site_setup(ctx, body)).find(operation_id)
             return None if found is None else found.model_dump(mode="json")
 
         return await _answer(action)

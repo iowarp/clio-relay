@@ -1,9 +1,9 @@
 """Read :func:`scripts.describe_script`'s output into the site's :class:`SiteInfo`.
 
-The ``ssh`` adapter runs the script on the site over ``ssh``. The ``local``
-adapter runs the same script on its own POSIX host, which is how a worker site
-(relay's worker on the cluster) reports the same scheduler, partition, MPI and
-resource graph facts as an ``ssh`` site.
+The site layer (:mod:`clio_relay.site.jobs`) runs the script on the login node,
+over ``ssh`` or where relay's worker runs, so every adapter reports the same
+scheduler, partition, MPI and resource graph facts. The ``local`` adapter runs
+it on its own POSIX host.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from typing import Any, cast
 from clio_relay import jarvis_remote, jarvis_submit, site_outputs
 from clio_relay.adapters import sched_info
 from clio_relay.adapters.base import PartitionInfo, SiteInfo, Verb
-from clio_relay.adapters.ssh import scripts
 from clio_relay.jobs.handles import utc_now
 from clio_relay.quoting import quoted
+from clio_relay.site import scripts
 
 
 @dataclass(frozen=True)

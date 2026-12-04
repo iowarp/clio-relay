@@ -1,6 +1,7 @@
-"""The POSIX ``sh`` scripts the ``ssh`` adapter runs on a site.
+"""The POSIX ``sh`` scripts the site layer runs on a site's login node.
 
-Each verb is one ``ssh`` call that runs one of these scripts with ``sh -s``.
+Each verb is one shell call (over ``ssh``, or where the worker runs) that runs
+one of these scripts with ``sh -s``.
 They print sections that start with an ``@@name`` line, so one round trip
 returns everything a verb needs. They use only POSIX ``sh`` and the tools every
 Linux and macOS host has.
@@ -33,9 +34,9 @@ from pathlib import PurePosixPath
 
 from clio_relay import jarvis_graph, jarvis_submit
 from clio_relay.adapters import sched_info
-from clio_relay.adapters.ssh import store
 from clio_relay.jarvis_remote import ENTER_JOB, FRESH
 from clio_relay.login_load import BATCH_HINT_SH
+from clio_relay.site import store
 
 SCHEDULER_COMMANDS: tuple[tuple[str, str], ...] = (
     ("slurm", "sbatch"),
@@ -351,7 +352,7 @@ def record_script(
     """Append a state change. With ``final``, standard input becomes the ``final`` file.
 
     A final record also drops spent and transient inputs from the content store
-    (see :mod:`clio_relay.adapters.ssh.store`).
+    (see :mod:`clio_relay.site.store`).
     """
     body = f"J={q(job_dir)}\n" + 'cd "$J" || exit 3\n'
     if final:

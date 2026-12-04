@@ -9,14 +9,6 @@ from clio_relay.adapters.sched_info import SCHEMA as SCHED_SCHEMA
 from clio_relay.adapters.sched_info import partitions as sched_partitions
 from clio_relay.adapters.sched_info import report as sched_report
 from clio_relay.adapters.sched_info import site_facts as sched_facts
-from clio_relay.adapters.ssh.scripts import (
-    exec_script,
-    graph_collect_command,
-    graph_script,
-    jarvis_command,
-    relay_jarvis,
-    sched_script,
-)
 from clio_relay.jarvis_report import (
     applied_decisions,
     blocking_issues,
@@ -42,6 +34,14 @@ from clio_relay.jobs.handles import JobState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.login_load import light_argv
+from clio_relay.site.scripts import (
+    exec_script,
+    graph_collect_command,
+    graph_script,
+    jarvis_command,
+    relay_jarvis,
+    sched_script,
+)
 
 
 @pytest.mark.parametrize(
@@ -523,7 +523,7 @@ def test_a_clean_site_reads_its_partitions_from_sinfo() -> None:
         refused = limits.check(debug_job(nodes), site)
         assert refused is not None and text in refused[1]
         assert refused[2]["limits"]["max_nodes"] == 4
-    from clio_relay.adapters.ssh.scripts import describe_script
+    from clio_relay.site.scripts import describe_script
 
     assert "sinfo --noheader --format=" in describe_script("slurm", "/home/me/.clio-relay")
 

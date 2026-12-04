@@ -16,9 +16,7 @@ import pytest
 from clio_relay import jarvis_remote, jarvis_submit
 from clio_relay.adapters import registry
 from clio_relay.adapters.base import AdapterContext
-from clio_relay.adapters.ssh import SshAdapter, SshConfig, scripts
-from clio_relay.adapters.ssh import adapter as ssh_adapter
-from clio_relay.adapters.ssh.adapter import accounted_status, walltime
+from clio_relay.adapters.ssh import SshAdapter, SshConfig
 from clio_relay.adapters.ssh.transport import Completed, SshTransport, run_process
 from clio_relay.jarvis_site import site_pin
 from clio_relay.jobs.content import ContentStore
@@ -29,6 +27,10 @@ from clio_relay.jobs.spec import (
     JobResources,
     JobSpec,
 )
+from clio_relay.site import jobs as site_jobs
+from clio_relay.site import scripts
+from clio_relay.site.render import walltime
+from clio_relay.site.statuses import accounted_status
 from clio_relay.sites.models import SpendPolicy
 
 pytestmark = pytest.mark.release_platform("posix")
@@ -149,7 +151,7 @@ def _package_spec(**update: object) -> JobSpec:
 def test_a_package_job_on_slurm_is_a_jarvis_pipeline(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path, jarvis="~/jv/bin/jarvis")
     job_dir = PurePosixPath("/home/u/.clio-relay/jobs/op_x")
-    render = adapter._render_jarvis  # pyright: ignore[reportPrivateUsage]
+    render = adapter.site._render_jarvis  # pyright: ignore[reportPrivateUsage]
     rendered = render(_package_spec(), "op_x", job_dir, "relay-op_x", "submit", scheduler="slurm")
     pipeline = rendered.files["relay.pipeline.yaml"]
     assert pipeline.splitlines()[:11] == [
@@ -204,14 +206,16 @@ def test_a_jarvis_handle_comes_from_the_submit_line(tmp_path: Path) -> None:
         '"scheduler_provider":"slurm"}'
     )
     root = PurePosixPath("/home/u/.clio-relay")
-    handle = adapter._handle("jarvis", f"queued\n{line}", root, root / "jobs/op_x", "relay-op_x")  # pyright: ignore[reportPrivateUsage]
+    handle = adapter.site._handle(  # pyright: ignore[reportPrivateUsage]
+        "jarvis", f"queued\n{line}", root, root / "jobs/op_x", "relay-op_x"
+    )
     assert handle.native_id == "27873"
     assert handle.data["mode"] == "jarvis"
     assert handle.data["execution_dir"] == (
         "/home/u/.clio-relay/jarvis/shared/op_x/executions/op_x"
     )
     with pytest.raises(Refusal) as refused:
-        adapter._handle("jarvis", "no json", root, root / "jobs/op_x", "relay-op_x")  # pyright: ignore[reportPrivateUsage]
+        adapter.site._handle("jarvis", "no json", root, root / "jobs/op_x", "relay-op_x")  # pyright: ignore[reportPrivateUsage]
     assert refused.value.reason == RefusalReason.SUBMIT_FAILED
 
 
@@ -262,8 +266,8 @@ def test_a_forgotten_job_with_no_evidence_is_unknown_not_failed(
     adapter = _adapter(tmp_path)
     handle = JobHandle(adapter="ssh", native_id="53", data={"job_dir": "/j", "scheduler": "slurm"})
     sections = {"schedrc": ["0"], "sched": ["JOBID ST REASON"], "ec": [""], "acct": [""]}
-    executor = ssh_adapter._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
-    status = adapter._scheduler_status(executor, handle, sections, recorded)  # pyright: ignore[reportPrivateUsage]
+    executor = site_jobs._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
+    status = adapter.site._scheduler_status(executor, handle, sections, recorded)  # pyright: ignore[reportPrivateUsage]
     assert not status.state.final
     assert status.state.value == ("queued" if recorded == "queued" else "running")
     assert status.native_state == "unknown"
@@ -274,8 +278,8 @@ def test_a_forgotten_job_with_an_exit_code_completes(tmp_path: Path) -> None:
     adapter = _adapter(tmp_path)
     handle = JobHandle(adapter="ssh", native_id="53", data={"job_dir": "/j", "scheduler": "slurm"})
     sections = {"schedrc": ["0"], "sched": ["JOBID ST REASON"], "ec": ["0"]}
-    executor = ssh_adapter._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
-    status = adapter._scheduler_status(executor, handle, sections, "running")  # pyright: ignore[reportPrivateUsage]
+    executor = site_jobs._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
+    status = adapter.site._scheduler_status(executor, handle, sections, "running")  # pyright: ignore[reportPrivateUsage]
     assert status.state.value == "completed"
     assert status.exit_code == 0
 
@@ -300,8 +304,8 @@ def test_a_forgotten_job_the_scheduler_stopped_asks_accounting(
         "signalled": ["TERM"],
         "acct": acct,
     }
-    executor = ssh_adapter._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
-    status = adapter._scheduler_status(executor, handle, sections, "running")  # pyright: ignore[reportPrivateUsage]
+    executor = site_jobs._executor("slurm", tmp_path)  # pyright: ignore[reportPrivateUsage]
+    status = adapter.site._scheduler_status(executor, handle, sections, "running")  # pyright: ignore[reportPrivateUsage]
     assert status.state.value == state
     assert status.native_state == native
     if native == "gone":
@@ -425,7 +429,7 @@ def test_render_uses_the_sites_paths(tmp_path: Path, scheduler: str) -> None:
         stdout_path="out.txt",
         attributes=JobAttributes(queue_name="debug"),
     )
-    rendered = adapter._render(spec, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(spec, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     script = rendered.files["submit.sh"]
     assert str(tmp_path) not in script
     assert f"{job_dir}/out.txt" in script
@@ -454,12 +458,12 @@ def test_no_duration_renders_no_walltime(tmp_path: Path, scheduler: str) -> None
     directive = _TIME_DIRECTIVES[scheduler]
     bare = JobSpec(executable="true", attributes=JobAttributes(queue_name="debug"))
     assert walltime(bare) is None
-    rendered = adapter._render(bare, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(bare, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     assert directive not in rendered.files["submit.sh"]
     # A duration that was given is rendered.
     timed = JobSpec(executable="true", attributes=JobAttributes(duration=timedelta(hours=3)))
     assert walltime(timed) == timedelta(hours=3)
-    rendered = adapter._render(timed, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(timed, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     assert directive in rendered.files["submit.sh"]
 
 
@@ -504,7 +508,7 @@ def test_render_detached(tmp_path: Path) -> None:
         environment={"X": "a b"},
         inherit_environment=False,
     )
-    rendered = adapter._render(spec, None, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage]
+    rendered = adapter.site._render(spec, None, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage]
     child = rendered.files["child.sh"]
     assert "exec env -i 'X=a b' sh -c 'echo $X'" in child
     assert f">{job_dir}/stdout" in child

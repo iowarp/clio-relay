@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from clio_relay.adapters.ssh import SshConfig, scripts
+from clio_relay.adapters.ssh import SshConfig
 from clio_relay.adapters.ssh import process as ssh_process
 from clio_relay.adapters.ssh.process import Sink
 from clio_relay.adapters.ssh.transport import (
@@ -24,6 +24,7 @@ from clio_relay.adapters.ssh.transport import (
     exit_marker,
     run_process,
 )
+from clio_relay.site import scripts
 
 DROPPED = "client_loop: send disconnect: Broken pipe\n"
 

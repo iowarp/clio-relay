@@ -37,6 +37,7 @@ from typing import Any, cast
 from clio_relay import jarvis_submit
 from clio_relay.jobs.refusals import Refusal
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site.graph import SIZED_KEY, sized
 
 PLAN_SCHEMA = "jarvis.submit-plan.v1"
 STATE_SCHEMA = "jarvis.job.v1"
@@ -66,9 +67,6 @@ CORES_SCHEMA = "jarvis.submit-cores.v1"
 Relay keeps it as JARVIS wrote it, the partition's topology (``sinfo``, else
 the resource graph's ``cpu`` section), the cores per rank, the cores claimed
 per node, ``fits`` and ``meaning``, and quotes ``meaning`` in the plan's line."""
-SIZED_KEY = "slurm_cpus"
-"""Where a plan keeps the site script's ``clio-relay.cores.v1`` record (:func:`sized`)."""
-
 _KEPT = (
     "plan_sha256",
     "action",
@@ -515,30 +513,3 @@ def summary(plan: Mapping[str, Any]) -> str:
     notes = [note for note in notes if cores is None or note != f"JARVIS notes: {cores}"]
     shown_sized = [found] if (found := sized(plan)) else []
     return "\n".join([line, *([f"Cores: {cores}"] if cores else []), *shown_sized, *notes])
-
-
-def sized(plan: Mapping[str, Any]) -> str | None:
-    """How the site script sized a Slurm job's CPUs per rank, in one line, if it did.
-
-    ``None`` for a scheduler that counts cores (no sizing to show) and for a plan
-    with no record; a record whose scheduler the site script could not read
-    still says why the threads per core are unknown.
-    """
-    found = plan.get(SIZED_KEY)
-    if not isinstance(found, dict):
-        return None
-    record = cast(dict[str, Any], found)
-    if record.get("unit") == "cores":
-        return None
-    keys = ("cores_per_rank", "cpus_per_task", "threads_per_core")
-    cores, cpus, tpc = (record.get(k) for k in keys)
-    if isinstance(tpc, int):
-        graph = record.get("graph") or "the resource graph"
-        return (
-            f"Slurm CPUs per rank: {cores} cores x {tpc} threads per core = {cpus} "
-            f"(threads per core from {graph})"
-        )
-    return (
-        f"Slurm CPUs per rank: {cpus}, one per core: the threads per core are unknown "
-        f"({record.get('unknown') or 'no reason given'})"
-    )

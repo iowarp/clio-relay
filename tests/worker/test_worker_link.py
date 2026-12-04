@@ -328,17 +328,17 @@ def test_the_worker_reads_the_port_a_package_service_bound_from_the_site(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Without this a package service on a worker site never learns the port it bound.
-    from clio_relay.adapters.local import LocalAdapter
+    from clio_relay.adapters.worker.site_adapter import SiteAdapter
     from clio_relay.jobs.handles import JobHandle
 
     document = {"service_endpoints": [{"name": "pvserver", "port": 53173}]}
     seen: list[JobHandle] = []
 
-    async def site_reads(self: LocalAdapter, handle: JobHandle) -> dict[str, Any]:
+    async def site_reads(self: SiteAdapter, handle: JobHandle) -> dict[str, Any]:
         seen.append(handle)
         return document
 
-    monkeypatch.setattr(LocalAdapter, "service_runtimes", site_reads)
+    monkeypatch.setattr(SiteAdapter, "service_runtimes", site_reads)
     client = TestClient(site_app(_settings(tmp_path / "site")))
     adapter = _adapter(tmp_path)
 
@@ -346,7 +346,7 @@ def test_the_worker_reads_the_port_a_package_service_bound_from_the_site(
         return client.post(f"/adapter{path}", headers=_headers(), json=body).json()["ok"]
 
     monkeypatch.setattr(adapter, "call", call)
-    remote = {"adapter": "local", "native_id": "29177", "data": {"mode": "jarvis"}}
+    remote = {"adapter": "site", "native_id": "29177", "data": {"mode": "jarvis"}}
     handle = JobHandle(adapter="worker", native_id="29177", data={"remote": remote})
 
     assert adapter.reads_service_runtimes
@@ -574,14 +574,14 @@ class _HeldWorker:
 
 def test_a_shutdown_the_worker_took_forgets_its_link(tmp_path: Path) -> None:
     """A second shutdown, as site clean runs after one, has no gone worker to wait on."""
-    from clio_relay.adapters.worker import adapter as worker_adapter
+    from clio_relay.adapters.worker import shared
 
     adapter, link = _placing(tmp_path)
     adapter._store_link(link)  # pyright: ignore[reportPrivateUsage]
     held = _HeldWorker()
     key = adapter._connection_key(link)  # pyright: ignore[reportPrivateUsage]
-    with worker_adapter._connections_lock:  # pyright: ignore[reportPrivateUsage]
-        worker_adapter._connections[key] = held  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    with shared.lock:
+        shared.connections[key] = held
 
     stopped = asyncio.run(adapter.shutdown())
 

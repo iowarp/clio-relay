@@ -156,9 +156,11 @@ With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the rel
 
 ## How a job runs
 
-The worker runs the `local` adapter on the cluster, so a job there behaves as
-it would on a `local` site with the same scheduler. Relay sends each call over
-the link, and the worker answers with the same results or refusals.
+The worker runs the same site layer (`clio_relay.site`) the `ssh` adapter runs
+over ssh, on the cluster's own shell, so a job there behaves exactly as it
+would on an `ssh` site to the same cluster: the same scheduler detection, batch
+scripts, JARVIS submission, job states and site work area. Relay sends each
+call over the link, and the worker answers with the same results or refusals.
 
 - `run` stages the job's inputs on the cluster by digest first, from relay's
   content store, so only missing inputs travel.
