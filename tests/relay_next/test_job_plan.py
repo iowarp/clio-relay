@@ -121,7 +121,7 @@ def test_a_plan_keeps_jarvis_cores_unaltered_and_says_what_they_mean() -> None:
     cores = {
         "schema_version": jarvis_plan.CORES_SCHEMA,
         "partition": "compute",
-        "source": "sinfo",
+        "source": "resource_graph.cpu",
         "threads_per_core": 2,
         "physical_cores_per_node": 20,
         "cores_per_rank": 1,
@@ -160,6 +160,14 @@ def test_a_plan_keeps_how_the_site_script_sized_slurm_cpus_from_the_graph() -> N
     unknown = {**record, "threads_per_core": None, "cpus_per_task": 20, "unknown": why}
     told = jarvis_plan.summary({**plan, jarvis_plan.SIZED_KEY: unknown})
     assert f"one per core: the threads per core are unknown ({why})" in told
+    reports = {"confirmed": False, "partitions": [{"partition": "compute", "threads_per_core": 2}]}
+    evidence = jarvis_plan.sized({jarvis_plan.SIZED_KEY: {**unknown, "scheduler_reports": reports}})
+    assert evidence is not None and "reports 2 on compute threads per core (unconfirmed" in evidence
+    # Before a plan exists the ask still says the sizing is not known, and why.
+    unplanned = {**unknown, "cpus_per_task": None, "unknown": "not known yet: relay signs in"}
+    assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: unplanned}) == (
+        "Slurm CPUs per rank for 20 cores per rank: not known yet: relay signs in"
+    )
     assert jarvis_plan.changes(plan, {**plan, jarvis_plan.SIZED_KEY: unknown})
     cores_unit = {**record, "scheduler": "pbs", "unit": "cores", "cpus_per_task": 20}
     assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: cores_unit}) is None

@@ -34,6 +34,7 @@ from clio_relay.adapters.hooks import (
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.site.graph import SIZED_KEY, sized
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface import installing, job_card
 
@@ -64,6 +65,10 @@ SERVICE_NOTE = (
     "Relay adds the service's connector to this job when it starts it, so the "
     "batch script is made then."
 )
+NO_PLAN = "no_plan"
+"""What :func:`_plan` keeps, in place of a plan, of why JARVIS made none."""
+SIGN_IN_FIRST = "relay signs in to the site first, and JARVIS plans the job only then"
+NOT_PLANNED = "JARVIS has not planned this job"
 PARTITION = "partition_facts"
 """The ``record.result`` key of the current facts of the partition the job runs in.
 
@@ -80,18 +85,20 @@ async def plan_first(
     *,
     adapter: BaseAdapter[Any],
     decision: GuardDecision,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, str]:
     """Keep on ``record`` the plan of the package job its card asks about, when there is one.
 
     Only a package run or serve whose card is the first ask plans here: a
     package review comes before JARVIS may load the package. A site with no
     JARVIS yet makes no plan, and its card shows the job as relay records it.
     A spec JARVIS refuses (its check, or the package's own ``check_config``) is
-    raised, in the package's words, before the card is asked.
+    raised, in the package's words, before the card is asked. It returns the
+    plan, or None and why there is none.
     """
     if not _plans(record, decision):
-        return None
+        return None, NOT_PLANNED
     plan, kept = await _plan(service, site, record, adapter)
+    why = str(kept.pop(NO_PLAN, None) or NOT_PLANNED)
     current = await _partition(service, site, record)
     if current is not None:
         kept = {**kept, PARTITION: current}
@@ -101,7 +108,7 @@ async def plan_first(
             **({jarvis_plan.KEY: plan} if plan is not None else {}),
             **kept,
         }
-    return plan
+    return plan, why
 
 
 async def check_first(
@@ -111,14 +118,67 @@ async def check_first(
     *,
     adapter: BaseAdapter[Any],
     decision: GuardDecision,
-) -> None:
+) -> tuple[dict[str, Any] | None, str]:
     """Have JARVIS refuse an invalid package job before an ask that is not its card.
 
-    The same plan as :func:`plan_first`, kept nowhere: the ask does not show it,
-    so the submit is not bound to it. It raises what :func:`plan_first` raises.
+    The same plan as :func:`plan_first`. The submit is not bound to it, but the
+    ask shows how it sizes the job (:func:`sizing`). It returns the plan, or
+    None and why there is none, and raises what :func:`plan_first` raises.
     """
-    if _plans(record, decision):
-        await _plan(service, site, record, adapter)
+    if not _plans(record, decision):
+        return None, NOT_PLANNED
+    plan, kept = await _plan(service, site, record, adapter)
+    return plan, str(kept.get(NO_PLAN) or NOT_PLANNED)
+
+
+def sizing(
+    service: RelayService,
+    site: SiteEntry,
+    job: JobSpec,
+    plan: dict[str, Any] | None,
+    why: str,
+) -> dict[str, Any] | None:
+    """How ``plan`` sizes the job's Slurm CPUs per rank, or a typed unknown saying why not.
+
+    The site script's ``clio-relay.cores.v1`` record JARVIS's plan carries
+    (:data:`~clio_relay.site.graph.SIZED_KEY`), so the approval shows the very
+    sizing the submit makes. Only a package job asking cores per rank is sized,
+    and only on Slurm: None for any other. Without a plan the record is
+    unknown, with no CPUs and ``why``, unless the site's last ``describe`` says
+    it runs no Slurm.
+    """
+    cores = job.resources.cpu_cores_per_process
+    if cores is None or not job.steps():
+        return None
+    found: object = (plan or {}).get(SIZED_KEY)
+    if isinstance(found, dict):
+        return cast(dict[str, Any], found)
+    described: object = getattr(service.guard, "described", None)
+    info = cast(Callable[[SiteEntry], object], described)(site) if callable(described) else None
+    if info is not None and getattr(info, "scheduler", None) != "slurm":
+        return None
+    return {
+        "schema_version": jarvis_submit.SIZED_SCHEMA,
+        "cores_per_rank": cores,
+        "scheduler": None,
+        "unit": None,
+        "threads_per_core": None,
+        "cpus_per_task": None,
+        "unknown": f"not known yet: {why}",
+    }
+
+
+def sizing_line(record: dict[str, Any] | None) -> str | None:
+    """The one line an ask shows of :func:`sizing`'s record, or None."""
+    return sized({SIZED_KEY: record}) if record is not None else None
+
+
+def keep_sizing(ask: Ask, record: OperationRecord, found: dict[str, Any] | None) -> None:
+    """Keep :func:`sizing`'s record on the ask (``_meta``) and on the operation's result."""
+    if found is None:
+        return
+    ask.meta = {**(ask.meta or {}), SIZED_KEY: found}
+    record.result = {**(record.result or {}), SIZED_KEY: found}
 
 
 def reviewed_first(record: OperationRecord, decision: GuardDecision) -> bool:
@@ -176,8 +236,10 @@ async def _plan(
         # No plan is not a refusal: the card shows the job as relay records it,
         # and the submit says what JARVIS refused.
         logger.info("planning %s found no plan", record.operation_id, exc_info=True)
-        return None, {}
-    if plan is None or bound:
+        return None, {NO_PLAN: f"JARVIS made no plan: {str(exc)[:300] or type(exc).__name__}"}
+    if plan is None:
+        return None, {NO_PLAN: "JARVIS made no plan of this job on the site"}
+    if bound:
         return plan, kept
     return {key: value for key, value in plan.items() if key not in UNBOUND}, {}
 
@@ -267,6 +329,8 @@ async def refused(
             ROUNDS: rounds + 1,
             CHANGES: what,
         }
+        found = sizing(service, site, installing.job_of(record), plan, NOT_PLANNED)
+        keep_sizing(ask, record, found)
         record.asks = [*record.asks, ask.ask_id]
         record.move(OperationState.AWAITING_INPUT, CHANGED)
         ask.meta = {**(ask.meta or {}), job_card.JOB_META: job_card.snapshot(service, record)}

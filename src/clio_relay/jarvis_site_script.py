@@ -131,11 +131,11 @@ printf '%s\n' "$found" > "$job/relay.jarvis"
 py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
 case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 [ -n "$py" ] || py=$(command -v python3 2>/dev/null) || py=
+# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
+export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 """
     + CORES_STEP
-    + r"""# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
-export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
-# Each step runs only as reviewed: its digest in the root now is the one the person saw.
+    + r"""# Each step runs only as reviewed: its digest in the root now is the one the person saw.
 for step in $(printf '%s' "$steps" | tr , ' '); do
   name=${step%@*} digest=${step##*@}
   repo=${name%%.*} pkg=${name#*.}

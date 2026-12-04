@@ -155,9 +155,10 @@ class PartitionInfo(BaseModel):
     The node figures (``nodes``, ``allocated``, ``idle``, ``other``, the
     per-node shape, ``gpus_per_node`` and ``heterogeneous``) are JARVIS's
     ``total_nodes``, ``allocated_nodes``, ``idle_nodes``, ``other_nodes``,
-    ``cpus_per_node``, ``sockets_per_node``, ``cores_per_socket``,
-    ``threads_per_core``, ``physical_cores_per_node``, ``memory_mb_per_node``,
-    ``gpus_per_node`` and ``heterogeneous``. One JARVIS could not read is None
+    ``cpus_per_node``, ``memory_mb_per_node``, ``gpus_per_node`` and
+    ``heterogeneous``: scheduler facts only. The nodes' topology (physical
+    cores, threads per core) is the resource graph's, in ``describe``'s
+    ``compute_cores``, never a partition's. One JARVIS could not read is None
     and its JARVIS key is in ``nodes_unknown``, never 0. ``nodes_scope`` says
     what the counts cover: ``partition`` (the queue's own nodes), ``scheduler``
     (the queue maps to no node set, so they are every node the scheduler
@@ -169,11 +170,9 @@ class PartitionInfo(BaseModel):
     name: str
     default: bool = False
     nodes: int | None = Field(default=None, description="total nodes; null when unknown")
-    cpus_per_node: int | None = None
-    sockets: int | None = None
-    cores_per_socket: int | None = None
-    threads_per_core: int | None = None
-    physical_cores: int | None = Field(default=None, description="sockets x cores per socket")
+    cpus_per_node: int | None = Field(
+        default=None, description="what the scheduler hands out per node (Slurm: hardware threads)"
+    )
     heterogeneous: bool | None = Field(
         default=False,
         description="its nodes differ; the per-node figures are the smallest. Null when unknown",

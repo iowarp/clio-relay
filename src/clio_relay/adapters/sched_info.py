@@ -10,6 +10,10 @@ Until relay places JARVIS on a Slurm site, ``describe`` runs the one ``sinfo``
 query JARVIS's report rests on (:data:`SINFO_FORMAT`) and reads it as JARVIS
 does (:func:`sinfo_partitions`), so the first describe has the real partitions.
 JARVIS's report replaces it once JARVIS is there.
+
+Partitions carry scheduler facts only. The nodes' topology (cores, threads per
+core) has one source, the resource graph JARVIS places ranks from, as JARVIS
+reads it (:func:`graph_topology`, :func:`compute_cores`).
 """
 
 from __future__ import annotations
@@ -21,8 +25,12 @@ from typing import Any, cast
 from clio_relay.adapters.base import PartitionInfo
 
 SCHEMA = "jarvis.sched-info.v1"
-CPU_SCHEMA = "jarvis.resource-graph.cpu.v1"
-"""The resource graph's ``cpu`` section: the topology JARVIS's collector read on each node."""
+TOPOLOGY_SCHEMA = "jarvis.cpu-topology.v1"
+"""JARVIS's one reading of the nodes' topology (``jarvis_cd.core.cpu_topology``): the
+resource graph's smallest node, or a typed unknown with its reason and the scheduler's
+configuration as unconfirmed evidence."""
+NO_TOPOLOGY = "this JARVIS does not report the cpu topology of the resource graph"
+NOT_READ = "relay has not read the site's resource graph with JARVIS yet"
 
 LIMIT_KEYS: tuple[str, ...] = (
     "max_time",
@@ -58,16 +66,14 @@ NODE_KEYS: tuple[str, ...] = (
     "other_nodes",
     "total_nodes",
     "cpus_per_node",
-    "sockets_per_node",
-    "cores_per_socket",
-    "threads_per_core",
-    "physical_cores_per_node",
     "memory_mb_per_node",
     "gpus_per_node",
     "heterogeneous",
 )
 """The node keys JARVIS gives every partition on every scheduler (jarvis-cd's
-``queues.NODE_KEYS``). One it could not read is null and in ``nodes_unknown``, never 0."""
+``queues.NODE_KEYS``). One it could not read is null and in ``nodes_unknown``, never 0.
+Partitions carry scheduler facts only: the nodes' topology is the resource graph's
+(:func:`compute_cores`)."""
 
 
 def report(text: str) -> dict[str, Any] | None:
@@ -125,10 +131,6 @@ def partitions(document: dict[str, Any] | None) -> list[PartitionInfo]:
                 default=bool(entry.get("default")),
                 nodes=_int(entry.get("total_nodes")),
                 cpus_per_node=_int(entry.get("cpus_per_node")),
-                sockets=_int(entry.get("sockets_per_node")),
-                cores_per_socket=_int(entry.get("cores_per_socket")),
-                threads_per_core=_int(entry.get("threads_per_core")),
-                physical_cores=_int(entry.get("physical_cores_per_node")),
                 heterogeneous=heterogeneous if isinstance(heterogeneous, bool) else None,
                 memory_mb=_int(entry.get("memory_mb_per_node")),
                 gpus_per_node=_int(entry.get("gpus_per_node")),
@@ -169,8 +171,10 @@ def partitions(document: dict[str, Any] | None) -> list[PartitionInfo]:
     return found
 
 
-SINFO_FORMAT = "%P|%a|%F|%l|%c|%m|%G|%X|%Y|%Z|%s"
+SINFO_FORMAT = "%P|%a|%F|%l|%c|%m|%G|%s"
 """The ``sinfo --noheader --format`` JARVIS's ``sched info`` reads the partitions with.
+
+Scheduler facts only: the nodes' topology is the resource graph's, never sinfo's.
 
 The last field, ``%s``, is the nodes one job may ask for (``min-max``), which
 JARVIS reads from ``scontrol show partition`` into each partition's ``limits``.
@@ -184,10 +188,6 @@ SINFO_NODE_FIELDS = {
     "cpus_per_node": "%c",
     "memory_mb_per_node": "%m",
     "gpus_per_node": "%G",
-    "sockets_per_node": "%X",
-    "cores_per_socket": "%Y",
-    "threads_per_core": "%Z",
-    "physical_cores_per_node": "%X*%Y",
 }
 """The sinfo field each node key comes from, as JARVIS's ``nodes_source`` names them."""
 
@@ -254,8 +254,8 @@ def _sinfo_limits(fields: list[str]) -> dict[str, tuple[Any, str]]:
         known["max_time"], known["max_time_s"] = (max_time, "%l"), (seconds, "%l")
     if state := _STATES.get(fields[1].lower()):
         known["state"] = (state, "%a")
-    if len(fields) >= 11:
-        for key, value in _job_size(fields[10]).items():
+    if len(fields) >= 8:
+        for key, value in _job_size(fields[7]).items():
             known[key] = (value, "%s")
     return known
 
@@ -307,10 +307,6 @@ def sinfo_partitions(text: str) -> list[dict[str, Any]]:
                 "max_time": fields[3],
                 "max_time_s": _seconds(fields[3]),
                 "cpus_per_node": None,
-                "sockets_per_node": None,
-                "cores_per_socket": None,
-                "threads_per_core": None,
-                "physical_cores_per_node": None,
                 "memory_mb_per_node": None,
                 "gpus_per_node": None,
                 "gres": None,
@@ -329,13 +325,7 @@ def sinfo_partitions(text: str) -> list[dict[str, Any]]:
             "memory_mb_per_node": _count(fields[5]),
             "gpus_per_node": _gres_gpus(fields[6]),
         }
-        if len(fields) >= 10:
-            line["sockets_per_node"] = _count(fields[7])
-            line["cores_per_socket"] = _count(fields[8])
-            line["threads_per_core"] = _count(fields[9])
-            sockets, cores = line["sockets_per_node"], line["cores_per_socket"]
-            line["physical_cores_per_node"] = sockets * cores if sockets and cores else None
-        if any(fields[index].endswith("+") for index in range(4, min(len(fields), 10))):
+        if any(fields[index].endswith("+") for index in range(4, 7)):
             entry["heterogeneous"] = True
         for key, value in line.items():
             current = entry[key]
@@ -382,51 +372,77 @@ def site_facts(document: dict[str, Any] | None) -> dict[str, Any]:
 def graph_cpu(document: dict[str, Any] | None) -> dict[str, Any] | None:
     """Return the resource graph's ``cpu`` section the document carries, unaltered, or None.
 
-    None before a collection, and from a JARVIS older than the section.
+    The section JARVIS's one topology reader (``jarvis_cd.core.cpu_topology``) sizes
+    from, taken by the same rule (any mapping), so ``compute_cores`` never reads a
+    section this hides. None when the graph has none, before a collection, and from
+    a JARVIS older than the section.
     """
     found: object = (document or {}).get("cpu")
-    if isinstance(found, dict) and cast(dict[str, Any], found).get("schema_version") == CPU_SCHEMA:
+    return cast(dict[str, Any], found) if isinstance(found, dict) else None
+
+
+def graph_topology(document: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return JARVIS's ``jarvis.cpu-topology.v1`` the document carries, unaltered, or None.
+
+    None from a JARVIS older than it.
+    """
+    found: object = (document or {}).get("cpu_topology")
+    if (
+        isinstance(found, dict)
+        and cast(dict[str, Any], found).get("schema_version") == TOPOLOGY_SCHEMA
+    ):
         return cast(dict[str, Any], found)
     return None
 
 
 def compute_cores(
-    found: list[PartitionInfo], cpu: dict[str, Any] | None
+    found: list[PartitionInfo], topology: dict[str, Any] | None, *, why: str = NO_TOPOLOGY
 ) -> dict[str, dict[str, Any]]:
-    """Return each partition's compute-node cores, as JARVIS knows them.
+    """Return each partition's compute-node cores: the resource graph's, as JARVIS read it.
 
-    A partition's own topology is ``sinfo``'s; without it, the smallest node
-    the resource graph's ``cpu`` section recorded stands in, as JARVIS's plan
-    does. ``source`` says which, and is None when JARVIS knows neither. The
-    host relay reaches (a login node, often) is never asked: its cores are
-    not a compute node's.
+    ``topology`` is JARVIS's ``jarvis.cpu-topology.v1`` (:func:`graph_topology`),
+    the same reading JARVIS's plan and relay's Slurm sizing use: the graph's
+    smallest node, ``source`` ``resource_graph.cpu``. Without it every figure is
+    None, ``source`` is None and ``unknown`` says why (JARVIS's reason, else
+    ``why``). An unknown carries what the scheduler's configuration reports for
+    the partition (``scheduler_reports``, ``confirmed: false``) as evidence for
+    the person to confirm into the graph; it sizes nothing. The host relay
+    reaches (a login node, often) is never asked: its cores are not a compute
+    node's.
     """
-    smallest = cast(dict[str, Any], (cpu or {}).get("smallest") or {})
-    graph = {
-        "physical_cores": _int(smallest.get("physical_cores")),
-        "threads_per_core": _int(smallest.get("threads_per_core")),
-        "cpus": _int(smallest.get("cpus")),
-        "heterogeneous": (cpu or {}).get("heterogeneous") is True,
-        "source": "resource_graph.cpu",
-    }
+    known = (topology or {}).get("source") == "resource_graph.cpu"
+    reports_doc: object = (topology or {}).get("scheduler_reports")
+    reports = cast(dict[str, Any], reports_doc) if isinstance(reports_doc, dict) else {}
+    listed: object = reports.get("partitions")
+    by_name: dict[str, dict[str, Any]] = {}
+    if isinstance(listed, list):
+        for raw in cast(list[object], listed):
+            if isinstance(raw, dict):
+                entry = cast(dict[str, Any], raw)
+                by_name[str(entry.get("partition"))] = entry
+    unknown = None if known else (topology or {}).get("unknown") or why
     cores: dict[str, dict[str, Any]] = {}
     for partition in found:
-        if partition.physical_cores:
-            cores[partition.name] = {
-                "physical_cores": partition.physical_cores,
-                "threads_per_core": partition.threads_per_core,
-                "cpus": partition.cpus_per_node,
-                "heterogeneous": partition.heterogeneous,
-                "source": "sinfo",
+
+        def fact(key: str) -> int | None:
+            return _int((topology or {}).get(key)) if known else None
+
+        heterogeneous: object = (topology or {}).get("heterogeneous")
+        entry: dict[str, Any] = {
+            "physical_cores": fact("physical_cores_per_node"),
+            "threads_per_core": fact("threads_per_core"),
+            "cpus": fact("cpus_per_node"),
+            "heterogeneous": heterogeneous if known and isinstance(heterogeneous, bool) else None,
+            "source": "resource_graph.cpu" if known else None,
+            "graph": (topology or {}).get("graph"),
+            "unknown": unknown,
+        }
+        seen = by_name.get(partition.name)
+        if not known and seen is not None:
+            entry["scheduler_reports"] = {
+                "what": reports.get("what"),
+                "confirmed": False,
+                **{key: value for key, value in seen.items() if key != "partition"},
             }
-        elif graph["physical_cores"]:
-            cores[partition.name] = dict(graph)
-        else:
-            cores[partition.name] = {
-                "physical_cores": None,
-                "threads_per_core": None,
-                "cpus": partition.cpus_per_node,
-                "heterogeneous": partition.heterogeneous,
-                "source": None,
-            }
+        cores[partition.name] = entry
     return cores
