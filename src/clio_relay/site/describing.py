@@ -58,7 +58,11 @@ def site_info(
         sinfo = {"partitions": listed} if listed else None
     partitions = sched_info.partitions(sched or sinfo)
     cpu = sched_info.graph_cpu(sched)
-    compute_cores = sched_info.compute_cores(partitions, cpu)
+    compute_cores = sched_info.compute_cores(
+        partitions,
+        sched_info.graph_topology(sched),
+        why=sched_info.NO_TOPOLOGY if sched is not None else sched_info.NOT_READ,
+    )
     scheduler = first("scheduler") or "none"
     graph_text = "\n".join(sections.get("graph", []))
     pipeline = jarvis_submit.graph_pipeline(scheduler)

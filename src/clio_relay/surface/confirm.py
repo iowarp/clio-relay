@@ -107,16 +107,23 @@ async def operation_asks(
         record.result = {**(record.result or {}), REVIEW_FIRST: [action, confirm]}
         asks.extend(await review_asks(service, site, record, decision))
         return asks
+    why = plan_card.SIGN_IN_FIRST if asks else plan_card.NOT_PLANNED
     if confirm:
         if not asks:
-            await plan_card.plan_first(service, site, record, adapter=adapter, decision=decision)
-        asks.append(await _card(service, site, record, job, decision, charge, action, spends))
+            _, why = await plan_card.plan_first(
+                service, site, record, adapter=adapter, decision=decision
+            )
+        asks.append(await _card(service, site, record, job, decision, charge, action, spends, why))
         return asks
     held = await held_services.question(service, site, kind, record.operation_id)
     asking = spends and site.spend.needs_approval(charge.node_hours)
+    planned: dict[str, Any] | None = None
     if not asks and (asking or held is not None):
         # A spec JARVIS refuses comes back to the agent before anyone is asked.
-        await plan_card.check_first(service, site, record, adapter=adapter, decision=decision)
+        planned, why = await plan_card.check_first(
+            service, site, record, adapter=adapter, decision=decision
+        )
+    sizing = plan_card.sizing(service, site, job, planned, why)
     asks.extend(await review_asks(service, site, record, decision))
     if asking:
         binding = {
@@ -127,11 +134,19 @@ async def operation_asks(
         spend = await service.ask_provider.approve(
             site=site,
             operation_id=record.operation_id,
-            message=approval_message(action, site, charge, job.steps(), pilot=job.pilot),
+            message=approval_message(
+                action,
+                site,
+                charge,
+                job.steps(),
+                pilot=job.pilot,
+                sizing=plan_card.sizing_line(sizing),
+            ),
             binding=binding,
             plain=False,
         )
         _explain(spend, action, site, charge, spends=True)
+        plan_card.keep_sizing(spend, record, sizing)
         snapshot = job_card.snapshot(service, record)
         if snapshot:
             spend.meta = {**(spend.meta or {}), job_card.JOB_META: snapshot}
@@ -212,8 +227,15 @@ async def _card(
     charge: Charge,
     action: str,
     spends: bool,
+    why: str,
 ) -> Ask:
-    lines = approval_message(action, site, charge, job.steps(), pilot=job.pilot).split("\n")
+    plan = plan_card.plan_of(record)
+    # A plan the card shows says how it sizes the job; without one the card says why not.
+    sizing = plan_card.sizing(service, site, job, plan, why)
+    shown = None if plan is not None else plan_card.sizing_line(sizing)
+    lines = approval_message(
+        action, site, charge, job.steps(), pilot=job.pilot, sizing=shown
+    ).split("\n")
     if not (spends and site.spend.needs_approval(charge.node_hours)):
         lines = lines[:-2]  # the spend rule does not ask here; the host left the ask to relay
     message = "\n".join(lines)
@@ -224,7 +246,7 @@ async def _card(
     }
     if spends:
         binding["charge"] = charge.model_dump(mode="json")
-    if (plan := plan_card.plan_of(record)) is not None:
+    if plan is not None:
         if plan.get("plan_sha256"):
             binding["plan_sha256"] = plan["plan_sha256"]
         message += "\n\n" + jarvis_plan.summary(plan)
@@ -254,6 +276,7 @@ async def _card(
     if (other := await same_run.twin(service, record)) is not None:
         same_run.fold(service, ask, record, other)
     _explain(ask, action, site, charge, spends=spends)
+    plan_card.keep_sizing(ask, record, sizing)
     ask.meta = {**(ask.meta or {}), job_card.JOB_META: job_card.snapshot(service, record)}
     service.asks.put(ask.ask_id, ask)
     return ask

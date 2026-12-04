@@ -423,53 +423,75 @@ def test_describe_keeps_jarvis_node_state_and_never_reads_unknown_as_zero() -> N
     assert limits.check(unread, site) is None
 
 
-def test_describe_reports_compute_cores_from_jarvis_never_the_login_host() -> None:
+def test_describe_reports_compute_cores_from_the_resource_graph_only() -> None:
     from clio_relay.adapters import sched_info
+    from clio_relay.adapters.base import SiteInfo
+    from clio_relay.guard import limits
 
-    topology = {
-        "sockets_per_node": 2,
-        "cores_per_socket": 10,
+    known = {
+        "schema_version": sched_info.TOPOLOGY_SCHEMA,
+        "source": "resource_graph.cpu",
+        "graph": "/site/graph.yaml",
         "threads_per_core": 2,
         "physical_cores_per_node": 20,
+        "cpus_per_node": 40,
         "heterogeneous": False,
-    }
-    cpu = {
-        "schema_version": sched_info.CPU_SCHEMA,
-        "hosts": {"n1": {"cpus": 64, "physical_cores": 32, "threads_per_core": 2}},
-        "smallest": {"cpus": 64, "sockets": 2, "physical_cores": 32, "threads_per_core": 2},
-        "heterogeneous": False,
+        "unknown": None,
     }
     document = {
         "schema_version": SCHED_SCHEMA,
         "partitions": [
-            {"partition": "compute", "default": True, "cpus_per_node": 40, **topology},
+            {"partition": "compute", "default": True, "cpus_per_node": 40},
             {"partition": "gpu", "cpus_per_node": 64},
         ],
-        "cpu": cpu,
+        "cpu_topology": known,
     }
     listed = sched_partitions(document)
-    compute = listed[0]
-    assert (compute.sockets, compute.cores_per_socket) == (2, 10)
-    assert (compute.threads_per_core, compute.physical_cores) == (2, 20)
-    assert sched_info.graph_cpu(document) is cpu
-    assert sched_info.graph_cpu({"cpu": {"schema_version": "other"}}) is None
-    cores = sched_info.compute_cores(listed, cpu)
-    assert cores["compute"]["source"] == "sinfo"
-    assert cores["compute"]["physical_cores"] == 20
-    # No sinfo topology: the graph's smallest collected node stands in, as JARVIS's plan does.
-    assert cores["gpu"]["source"] == "resource_graph.cpu"
-    assert cores["gpu"]["physical_cores"] == 32
-    assert sched_info.compute_cores(listed[1:], None)["gpu"]["source"] is None
+    assert sched_info.graph_topology(document) is known
+    assert sched_info.graph_topology({"cpu_topology": {"schema_version": "other"}}) is None
+    cores = sched_info.compute_cores(listed, known)
+    assert cores["compute"]["source"] == "resource_graph.cpu"
+    assert (cores["gpu"]["physical_cores"], cores["gpu"]["threads_per_core"]) == (20, 2)
+    assert "scheduler_reports" not in cores["compute"]
+    # No cpu section: unknown with JARVIS's reason; what the scheduler says is evidence only.
+    why = "the resource graph /site/graph.yaml has no cpu section (jarvis rg build)"
+    reports = {
+        "what": "the scheduler's configuration, unconfirmed",
+        "confirmed": False,
+        "partitions": [{"partition": "compute", "threads_per_core": 2, "cores_per_socket": 10}],
+    }
+    unknown = {
+        **known,
+        "source": None,
+        "threads_per_core": None,
+        "physical_cores_per_node": None,
+        "cpus_per_node": None,
+        "unknown": why,
+        "scheduler_reports": reports,
+    }
+    cores = sched_info.compute_cores(listed, unknown)
+    compute = cores["compute"]
+    assert (compute["source"], compute["physical_cores"], compute["unknown"]) == (None, None, why)
+    assert compute["scheduler_reports"]["confirmed"] is False
+    assert "scheduler_reports" not in cores["gpu"]
+    # An older JARVIS reports no topology; a site never read says so.
+    assert sched_info.compute_cores(listed, None)["gpu"]["unknown"] == sched_info.NO_TOPOLOGY
+    assert (
+        sched_info.compute_cores(listed, None, why=sched_info.NOT_READ)["gpu"]["unknown"]
+        == sched_info.NOT_READ
+    )
+    gap = limits.facts(listed[0], SiteInfo(adapter="ssh", facts={"compute_cores": cores}))
+    assert gap["cpus_per_node"] == 40 and gap.get("physical_cores") is None
 
 
 def test_a_clean_site_reads_its_partitions_from_sinfo() -> None:
     from clio_relay.adapters import sched_info
 
     lines = (
-        "compute*|up|17/5/0/22|2-00:00:00|40|47759|(null)|2|10|2|1-infinite\n"
-        "debug|up|4/2/0/6|4-00:00:00|40|47661+|(null)|2|10|2|2-4\n"
-        "gpu|up|1/0/1/2|12:00:00|64|256000|gpu:a100:4|2|16|2|1\n"
-        "gpu|up|0/1/0/1|12:00:00|32|128000|gpu:a100:4|2|8|2|1\n"
+        "compute*|up|17/5/0/22|2-00:00:00|40|47759|(null)|1-infinite\n"
+        "debug|up|4/2/0/6|4-00:00:00|40|47661+|(null)|2-4\n"
+        "gpu|up|1/0/1/2|12:00:00|64|256000|gpu:a100:4|1\n"
+        "gpu|up|0/1/0/1|12:00:00|32|128000|gpu:a100:4|1\n"
         "noise line\n"
     )
     listed = {entry["partition"]: entry for entry in sched_info.sinfo_partitions(lines)}
@@ -478,19 +500,21 @@ def test_a_clean_site_reads_its_partitions_from_sinfo() -> None:
     assert compute["default"] is True and compute["heterogeneous"] is False
     assert (compute["idle_nodes"], compute["total_nodes"]) == (5, 22)
     assert compute["max_time_s"] == 2 * 86400
-    assert (compute["physical_cores_per_node"], compute["memory_mb_per_node"]) == (20, 47759)
+    assert (compute["cpus_per_node"], compute["memory_mb_per_node"]) == (40, 47759)
+    # Partitions carry the scheduler's facts only; the cores come from the resource graph.
+    assert "threads_per_core" not in compute and "physical_cores_per_node" not in compute
     # sinfo's "+" marks the smallest of differing nodes.
     assert listed["debug"]["heterogeneous"] is True
     gpu = listed["gpu"]
     assert (gpu["total_nodes"], gpu["idle_nodes"], gpu["other_nodes"]) == (3, 1, 1)
-    assert gpu["heterogeneous"] is True and gpu["physical_cores_per_node"] == 16
+    assert gpu["heterogeneous"] is True and gpu["cpus_per_node"] == 32
     assert gpu["gres"] == "gpu:a100:4"
     assert (gpu["gpus_per_node"], compute["gpus_per_node"]) == (4, 0)
     assert compute["nodes_scope"] == "partition" and compute["nodes_unknown"] == []
     assert compute["nodes_source"]["fields"]["gpus_per_node"] == "%G"
     parsed = {item.name: item for item in sched_partitions({"partitions": list(listed.values())})}
     compute_row = parsed["compute"]
-    assert (compute_row.nodes, compute_row.idle, compute_row.physical_cores) == (22, 5, 20)
+    assert (compute_row.nodes, compute_row.idle, compute_row.cpus_per_node) == (22, 5, 40)
     assert (compute_row.memory_mb, compute_row.max_time_s) == (47759, 172800)
     # sinfo's %s is the nodes one job may ask for.
     assert (compute_row.min_nodes, compute_row.max_nodes) == (1, None)

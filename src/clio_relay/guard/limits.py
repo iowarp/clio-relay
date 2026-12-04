@@ -3,15 +3,15 @@
 The guard reads the partitions from the adapter's ``describe`` (live from the
 scheduler) and refuses a job that asks for more than its partition has: more
 nodes than it holds or than one job may have (or fewer than one job must have),
-more ranks times threads per node than its nodes' physical
-cores, more memory per node than its nodes have, or more walltime than its time
-limit. A queue the site does not have is refused too. A site that reports no
-partitions is not checked.
+more ranks times threads per node than its nodes' physical cores (the resource
+graph's; Slurm's CPUs per node when it does not say), more memory per node than
+its nodes have, or more walltime than its time limit. A queue the site does not
+have is refused too. A site that reports no partitions is not checked.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from clio_relay.adapters.base import PartitionInfo, SiteInfo
 from clio_relay.jobs.refusals import RefusalReason
@@ -28,14 +28,29 @@ def partition_for(info: SiteInfo, queue: str | None) -> PartitionInfo | None:
     return next((found for found in info.partitions if found.default), None)
 
 
-def facts(partition: PartitionInfo) -> dict[str, Any]:
+def physical_cores(info: SiteInfo | None, partition: PartitionInfo) -> int | None:
+    """The partition's physical cores per node: the resource graph's, as ``describe`` read it.
+
+    None when the graph does not say; a partition carries no topology of its own.
+    """
+    cores: object = (info.facts if info else {}).get("compute_cores")
+    found: object = (
+        cast(dict[str, Any], cores).get(partition.name) if isinstance(cores, dict) else None
+    )
+    value: object = (
+        cast(dict[str, Any], found).get("physical_cores") if isinstance(found, dict) else None
+    )
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def facts(partition: PartitionInfo, info: SiteInfo | None = None) -> dict[str, Any]:
     """The partition's facts a job's layout is sized and checked against."""
     return {
         "partition": partition.name,
         "nodes": partition.nodes,
         "idle": partition.idle,
         "nodes_scope": partition.nodes_scope,
-        "physical_cores": partition.physical_cores,
+        "physical_cores": physical_cores(info, partition),
         "cpus_per_node": partition.cpus_per_node,
         "memory_mb": partition.memory_mb,
         "gpus_per_node": partition.gpus_per_node,
@@ -76,7 +91,7 @@ def check(spec: JobSpec, info: SiteInfo) -> tuple[RefusalReason, str, dict[str, 
         problems.append(f"{nodes} nodes, but one job may have at most {partition.max_nodes}")
     if partition.min_nodes is not None and nodes < partition.min_nodes:
         problems.append(f"{nodes} nodes, but one job must have at least {partition.min_nodes}")
-    cores = partition.physical_cores or partition.cpus_per_node
+    cores = physical_cores(info, partition) or partition.cpus_per_node
     if cores and ranks is not None and ranks * threads > cores:
         problems.append(
             f"{ranks} ranks x {threads} cores per node, but its nodes have {cores} cores"

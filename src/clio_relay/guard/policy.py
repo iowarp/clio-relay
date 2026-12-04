@@ -203,6 +203,11 @@ class Guard:
         self._described_at[site.id] = utc_now().isoformat()
         return found
 
+    def described(self, site: SiteEntry) -> SiteInfo | None:
+        """The site's last ``describe`` the guard read, without reaching the site again."""
+        cached = self._described.get(site.id)
+        return None if cached is None else cached[1]
+
     async def partition_facts(self, site: SiteEntry, queue: str | None) -> dict[str, Any] | None:
         """The current facts of the partition a job on ``queue`` runs in, and when they were read.
 
@@ -214,7 +219,7 @@ class Guard:
         partition = None if info is None else limits.partition_for(info, queue)
         if partition is None:
             return None
-        return {**limits.facts(partition), "observed_at": self._described_at.get(site.id)}
+        return {**limits.facts(partition, info), "observed_at": self._described_at.get(site.id)}
 
     async def _check_run(self, site: SiteEntry, spec: JobSpec) -> GuardDecision:
         if is_warm(spec):

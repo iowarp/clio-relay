@@ -159,12 +159,18 @@ directories made before the submit, and the bound interpreter and
    cores; whenever it is set, 1 included, it becomes `cpus_per_task`, which
    keeps Slurm's meaning of hardware threads. The threads per core are a fact
    of the site's resource graph, so the site script every adapter runs sets
-   `cpus_per_task` to the cores times the graph's `cpu.smallest.threads_per_core`,
-   from the same graph JARVIS places the ranks from. It records that as
-   `relay.cores.json` (`clio-relay.cores.v1`), which reaches the agent as
-   `plan.slurm_cpus` and the confirm ask as a line. A graph without a `cpu`
-   section (`jarvis rg build` collects it) leaves the threads per core unknown:
-   the rank asks one CPU per core, and the ask says why. Left out, JARVIS threads each rank with the
+   `cpus_per_task` to the cores times the graph's threads per core, as JARVIS's
+   own reader (`jarvis_cd.core.cpu_topology`) reads them from the same graph
+   JARVIS places the ranks from. It records that as `relay.cores.json`
+   (`clio-relay.cores.v1`), which reaches the agent as `plan.slurm_cpus`. The
+   approval ask shows it as a line and carries it as `slurm_cpus` on the ask
+   and the operation's result; before JARVIS has planned the job (a sign-in
+   first, say), the ask says the sizing is not known yet and why. A graph
+   without a `cpu` section (`jarvis rg build` collects it) leaves the threads
+   per core unknown: the rank asks one CPU per core, and the ask says why. What
+   the scheduler's configuration reports then comes along as unconfirmed
+   evidence (`scheduler_reports`), for the person to confirm into the graph; it
+   never sizes anything. Left out, JARVIS threads each rank with the
    allocation's CPUs per node over its ranks per node, so on an exclusive node
    the ranks share the whole node. `exclusive_node_use` becomes `exclusive: true`.
    JARVIS's `+plan` shows what the ranks claim in its `cores` section
@@ -346,15 +352,20 @@ a PBS routing queue:
 ```json
 {"name": "prod", "nodes": 560, "allocated": 471, "idle": 59, "other": 30,
  "cpus_per_node": 64, "memory_mb": 524288, "gpus_per_node": 4,
- "nodes_scope": "scheduler", "nodes_unknown": ["sockets_per_node", "..."],
+ "nodes_scope": "scheduler", "nodes_unknown": ["memory_mb_per_node", "..."],
  "nodes_source": {"provider": "pbs", "command": "pbsnodes -a -F json", "fields": {"...": "..."}}}
 ```
 
 `info.facts.sched` holds the provider, the
-account, the site skills and JARVIS's `issues`. `info.facts.compute_cores`
-gives each partition's compute cores with their `source`: `sinfo`, else the
-smallest node in the resource graph's `cpu` section (`resource_graph.cpu`),
-else none. `info.facts.cpu` is that graph section as JARVIS wrote it, and
+account, the site skills and JARVIS's `issues`. Partitions carry the
+scheduler's facts only (nodes, Slurm CPUs, memory, GPUs, limits), never the
+cores. `info.facts.compute_cores` gives each partition's compute cores from
+one source, the resource graph as JARVIS reads it (`cpu_topology`; `source`
+`resource_graph.cpu`). Without a `cpu` section they are null with JARVIS's
+`unknown` reason, the same one the plan's `cores` and `slurm_cpus` give, and
+`scheduler_reports` holds what the scheduler's configuration says, marked
+`confirmed: false`. `info.facts.cpu` is that graph section as it stands (null
+when the graph has none), and
 `info.facts.login_cpus` is the login host's count, which is not a compute
 fact. `info.facts.jarvis.read` is
 `["jarvis"]`: in `exec`, a bare `jarvis` is relay's JARVIS with the site's

@@ -109,6 +109,7 @@ def approval_message(
     steps: Sequence[PackageRef] = (),
     *,
     pilot: bool = False,
+    sizing: str | None = None,
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
@@ -118,7 +119,9 @@ def approval_message(
     the nodes line says which nodes (``host_slice``) each gets. When the job
     says why it asks for that layout, a "Why" line and its alternatives follow.
     A pilot (``JobSpec.pilot``) says it ends when its rate settles, so the yes
-    covers the agent's cancel then (:data:`PILOT_LINE`).
+    covers the agent's cancel then (:data:`PILOT_LINE`). ``sizing`` is how the
+    job's Slurm CPUs per rank are sized (:func:`~clio_relay.site.graph.sized`),
+    or why that is not known yet, so the yes sees it.
     Then why relay asks and where the person changes that. It is plain
     Markdown, kept short so a client's question card shows it without
     scrolling.
@@ -169,6 +172,7 @@ def approval_message(
             walltime,
             queue,
             *_sizing_lines(charge),
+            *([f"- {sizing}"] if sizing else []),
             *([PILOT_LINE] if pilot else []),
             "",
             f"{why} {change}",

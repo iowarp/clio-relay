@@ -4,9 +4,11 @@
 whole cores per rank; Slurm's ``cpus_per_task`` counts hardware threads, so on
 Slurm the cores become the cores times that graph's threads per core
 (``cpu.smallest.threads_per_core``). It is a resource-graph fact, read once on
-the site by the site script (:data:`CORES_STEP`), whatever adapter reached the
-site. A graph that does not say is a typed unknown: one CPU per core, and the
-reason why, in the ``clio-relay.cores.v1`` record the plan shows (:func:`sized`).
+the site by the site script (:data:`CORES_STEP`) through JARVIS's own reader,
+whatever adapter reached the site. A graph that does not say is a typed
+unknown: one CPU per core, and the reason why, in the ``clio-relay.cores.v1``
+record the plan and the approval show (:func:`sized`), with the scheduler's
+configuration as unconfirmed evidence only.
 Other schedulers count cores and keep them.
 """
 
@@ -54,36 +56,33 @@ graph in ``SH`` is relay's (``GO``; jarvis-cd 1.9.18 keeps its state in
 relay's own: JARVIS refuses a site home that holds the site graph.
 """
 
-CORES_PY = r"""import json, os, sys
+CORES_PY = r"""import contextlib, json, os, sys
 pipeline, graph, source, asked = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 record = {"schema_version": "clio-relay.cores.v1", "cores_per_rank": asked,
           "scheduler": None, "unit": None, "threads_per_core": None,
           "cpus_per_task": asked, "graph": graph or None, "graph_source": source or None,
-          "heterogeneous": None, "unknown": None}
+          "heterogeneous": None, "unknown": None, "scheduler_reports": None}
 try:
     import yaml
 except ImportError:
     yaml = None
-def threads():
-    if not graph:
-        return None, "the site has no resource graph"
-    if not os.path.isfile(graph):
-        return None, "there is no resource graph at " + graph
+def threads(partition):
     try:
-        with open(graph, encoding="utf-8") as f:
-            found = yaml.safe_load(f)
-    except (OSError, yaml.YAMLError) as error:
-        return None, "cannot read the resource graph " + graph + ": " + str(error)
-    cpu = found.get("cpu") if isinstance(found, dict) else None
-    if not isinstance(cpu, dict):
-        return None, "the resource graph " + graph + " has no cpu section (jarvis rg build)"
-    if isinstance(cpu.get("heterogeneous"), bool):
-        record["heterogeneous"] = cpu["heterogeneous"]
-    smallest = cpu.get("smallest")
-    tpc = smallest.get("threads_per_core") if isinstance(smallest, dict) else None
-    if isinstance(tpc, bool) or not isinstance(tpc, int) or tpc < 1:
-        return None, "the resource graph " + graph + " names no threads_per_core"
-    return tpc, None
+        from jarvis_cd.core.cpu_topology import cpu_topology
+    except ImportError:
+        return None, "this JARVIS cannot read the cpu topology of the resource graph"
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            found = cpu_topology(partition)
+    except Exception as error:
+        return None, "JARVIS could not read the resource graph: " + str(error)
+    record["graph"] = found.get("graph") or record["graph"]
+    record["heterogeneous"] = found.get("heterogeneous")
+    record["scheduler_reports"] = found.get("scheduler_reports")
+    tpc = found.get("threads_per_core")
+    if found.get("source") and isinstance(tpc, int) and not isinstance(tpc, bool) and tpc > 0:
+        return tpc, None
+    return None, found.get("unknown") or "the resource graph names no threads_per_core"
 if yaml is None:
     record["unknown"] = "the Python JARVIS runs with has no PyYAML"
 else:
@@ -95,7 +94,8 @@ else:
         record["unit"] = "cores"
         if block.get("name") == "slurm":
             record["unit"] = "hardware threads"
-            tpc, record["unknown"] = threads()
+            part = block.get("partition")
+            tpc, record["unknown"] = threads(str(part) if part else None)
             record["threads_per_core"] = tpc
             record["cpus_per_task"] = asked * (tpc or 1)
         if block["cpus_per_task"] != record["cpus_per_task"]:
@@ -107,13 +107,19 @@ print(json.dumps(record, separators=(",", ":")))
 """
 """The site script's cores step, run with JARVIS's Python: ``<pipeline> <graph> <source>
 <cores per rank>``. On Slurm it sets the pipeline's ``cpus_per_task`` to the cores per rank
-times the resource graph's ``cpu.smallest.threads_per_core`` (one per core when the graph
-does not say, and why it does not), and prints a ``clio-relay.cores.v1`` line. It sets
-rather than multiplies, so a plan and its submit render the same pipeline."""
+times the resource graph's threads per core, and prints a ``clio-relay.cores.v1`` line. It
+sets rather than multiplies, so a plan and its submit render the same pipeline.
+
+The threads per core are JARVIS's (``jarvis_cd.core.cpu_topology``): the one reader of
+the graph JARVIS places the ranks from, so the cores block of JARVIS's plan, ``describe``
+and this record share one source and one reason. A graph that does not say is one CPU
+per core, with JARVIS's reason and, in ``scheduler_reports``, the scheduler's
+configuration as unconfirmed evidence that sizes nothing."""
 assert "'" not in CORES_PY
 
 CORES_STEP = r"""# Slurm counts a rank's CPUs in hardware threads and the person asks whole cores:
-# the threads per core are the resource graph's, the one JARVIS places the ranks from ($G).
+# the threads per core are the resource graph's, the one JARVIS places the ranks from,
+# read by JARVIS itself (jarvis_cd.core.cpu_topology), so it runs after JARVIS_ROOT is set.
 if [ -n "$cores" ]; then
   case $cores in *[!0-9]*|0*) fail 64 "the cores per rank $cores are not a whole number" ;; esac
   rm -f "$job/relay.cores.json"
@@ -151,13 +157,51 @@ def sized(plan: Mapping[str, Any]) -> str | None:
         return None
     keys = ("cores_per_rank", "cpus_per_task", "threads_per_core")
     cores, cpus, tpc = (record.get(k) for k in keys)
+    if cpus is None:
+        return (
+            f"Slurm CPUs per rank for {cores} cores per rank: "
+            f"{record.get('unknown') or 'not known yet'}"
+        )
     if isinstance(tpc, int):
         graph = record.get("graph") or "the resource graph"
         return (
             f"Slurm CPUs per rank: {cores} cores x {tpc} threads per core = {cpus} "
             f"(threads per core from {graph})"
         )
-    return (
+    line = (
         f"Slurm CPUs per rank: {cpus}, one per core: the threads per core are unknown "
         f"({record.get('unknown') or 'no reason given'})"
+    )
+    seen = scheduler_says(record)
+    return f"{line}; {seen}" if seen else line
+
+
+def scheduler_says(record: Mapping[str, Any]) -> str | None:
+    """The scheduler's own report of the threads per core in ``record``, as evidence only.
+
+    JARVIS's ``scheduler_reports`` (``confirmed: false``): what the scheduler's
+    configuration says, for the person to confirm into the resource graph. It
+    never sizes anything. None when there is none.
+    """
+    reports: object = record.get("scheduler_reports")
+    listed: object = (
+        cast(dict[str, Any], reports).get("partitions") if isinstance(reports, dict) else None
+    )
+    if not isinstance(listed, list):
+        return None
+    seen: list[tuple[str, int]] = []
+    for raw in cast(list[object], listed):
+        if not isinstance(raw, dict):
+            continue
+        entry = cast(dict[str, Any], raw)
+        tpc: object = entry.get("threads_per_core")
+        if isinstance(tpc, int) and not isinstance(tpc, bool):
+            seen.append((str(entry.get("partition")), tpc))
+    seen.sort()
+    if not seen:
+        return None
+    said = ", ".join(f"{tpc} threads per core on {name}" for name, tpc in seen)
+    return (
+        f"the scheduler's configuration reports {said} "
+        "(unconfirmed, not used; confirm it into the resource graph with jarvis rg build)"
     )

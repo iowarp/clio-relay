@@ -28,6 +28,7 @@ from clio_relay.adapters.hooks import (
     short_ask,
 )
 from clio_relay.jobs.refusals import Refusal, declined_outcome
+from clio_relay.site.graph import SIZED_KEY
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -236,7 +237,11 @@ def answer_response(service: RelayService, ask_id: str, response: Any, *, by: st
 
 
 def ask_view(ask: Ask) -> dict[str, Any]:
-    """An ask as a client sees it on an operation, with the person's comment if any."""
+    """An ask as a client sees it on an operation, with the person's comment if any.
+
+    An approval of a Slurm package job carries how its CPUs per rank are sized
+    (``slurm_cpus``), or why that is not known yet, as its message says.
+    """
     shown: dict[str, Any] = {
         "ask_id": ask.ask_id,
         "kind": ask.kind,
@@ -249,4 +254,6 @@ def ask_view(ask: Ask) -> dict[str, Any]:
         shown["completed"] = ask.completed_at is not None
     if comment := (ask.answer or {}).get("comment"):
         shown["comment"] = str(comment)
+    if (sized := (ask.meta or {}).get(SIZED_KEY)) is not None:
+        shown[SIZED_KEY] = sized
     return shown
