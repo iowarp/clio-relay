@@ -291,6 +291,28 @@ same call works on every site and access means. The task's state is read from
 the operation's record, so it survives a relay restart. Cancelling the task
 stops the waiting, not the job; `serve(stop=...)` stops the job.
 
+## a service bound to a run
+
+A service whose `lifetime.bound_to` names a run, such as a viewer following a
+solver's output, does not end with that run. When the run ends, relay records
+`bound_ended_at` and keeps the service and its desktop port up, so the person
+sees the run's last output before the view closes. The time is in the
+service's `describe(job=...)` and status (`result.bound_ended_at`), its status
+message, and its card (`bound_ended_at`). The card is announced on the job
+resource like any change, so a view that follows it reloads once to the last
+frame.
+
+The held service is released when one of these happens first:
+
+- the person or the agent closes it (`serve(stop=...)` or `cancel`);
+- its `idle_release` passes with no client;
+- its own walltime ends;
+- `lifetime.hold_after_bound` passes, counted from `bound_ended_at`.
+
+Relay sets no hold of its own. The service's allocation is charged while it is
+held, so the agent sizes `hold_after_bound` to how long the person needs to
+look, or leaves it unset and closes the service when the person is done.
+
 ## refusals
 
 Every refusal is a tool error whose `structuredContent.refusal` carries a typed

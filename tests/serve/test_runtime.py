@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,7 +13,7 @@ import pytest
 
 from clio_relay.adapters.worker.adapter import WorkerAdapter
 from clio_relay.jobs.handles import ExecResult, JobHandle, JobState, JobStatus, OutputRef
-from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState, StateChange
 from clio_relay.jobs.refusals import Refusal
 from clio_relay.serve import config as serve_settings
 from clio_relay.serve import runtime as runtime_module
@@ -412,3 +413,46 @@ def test_settings_file_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 def test_rendezvous_needs_a_token_source() -> None:
     with pytest.raises(ValueError, match="token_file or token_env"):
         serve_settings.Rendezvous.model_validate({"address": "a", "port": 1})
+
+
+def test_a_bound_service_outlives_its_run_until_its_hold_passes(tmp_path: Path) -> None:
+    """The view stays up after the run it follows, so the person sees the last frame."""
+    ended = datetime(2026, 11, 30, 7, 49, 42, tzinfo=UTC)
+    handle = JobHandle(adapter="fixture", native_id="30307")
+    plan = frp_plan(tmp_path).model_copy(update={"bound_to": "op_run", "handle": handle})
+    runtime = runtime_with(tmp_path, plan)
+    run = OperationRecord(
+        operation_id="op_run",
+        kind="run",
+        site="fx",
+        adapter="fixture",
+        spec={},
+        spec_digest="c" * 64,
+        state=OperationState.COMPLETED,
+        history=[StateChange(state=OperationState.COMPLETED, at=ended)],
+    )
+    runtime.records.put("op_run", run)
+    stops: list[str] = []
+
+    async def close_desktop(_plan: ServePlan) -> None:
+        stops.append("desktop")
+
+    async def request_stop(_plan: ServePlan, _adapter: Any, _handle: JobHandle) -> None:
+        stops.append("job")
+
+    runtime._close_desktop = close_desktop  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    runtime._request_stop = request_stop  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+
+    asyncio.run(runtime._follow_binding(plan, None))  # pyright: ignore[reportPrivateUsage]
+    assert (plan.bound_ended_at, plan.stop_requested_at, stops) == (ended, None, [])
+    assert (
+        "ended at 07:49:42 UTC; the service stays up for viewing"
+        in runtime.notes[plan.operation_id]
+    )
+    marked = runtime._marked(plan, JobStatus(state=JobState.RUNNING))  # pyright: ignore[reportPrivateUsage]
+    assert marked.bound_ended_at == ended
+
+    plan.hold_after_bound_s = 60.0
+    asyncio.run(runtime._follow_binding(plan, None))  # pyright: ignore[reportPrivateUsage]
+    assert plan.stop_requested_at is not None and stops == ["desktop", "job"]
+    assert "its hold of 60 s passed" in runtime.notes[plan.operation_id]

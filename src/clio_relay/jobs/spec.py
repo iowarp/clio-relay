@@ -540,9 +540,24 @@ class ServicePort(_Spec):
 class ServiceLifetime(_Spec):
     """How long a service lives (RL19)."""
 
-    bound_to: str | None = Field(default=None, description="Operation id of a job it ends with")
+    bound_to: str | None = Field(
+        default=None,
+        description=(
+            "Operation id of a job it follows. When that job ends the service stays up, so "
+            "the person can see its last output, until it is closed, its idle_release "
+            "passes, its own walltime ends, or hold_after_bound passes"
+        ),
+    )
     idle_release: Duration | None = Field(
         default=None, description="Seconds or an ISO 8601 duration of idleness before release"
+    )
+    hold_after_bound: Duration | None = Field(
+        default=None,
+        description=(
+            "How long the service stays up after the bound_to job ends, as seconds or an "
+            "ISO 8601 duration. Its allocation is charged while held, so size it to how "
+            "long the person needs to look. Unset: no hold limit of its own"
+        ),
     )
 
 

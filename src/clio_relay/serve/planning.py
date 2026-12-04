@@ -42,6 +42,7 @@ def serve_plan(
     mode = path_of(adapter, site, rendezvous)
     adopt = package and bool(getattr(adapter, "reads_service_runtimes", False))
     idle = spec.lifetime.idle_release
+    hold = spec.lifetime.hold_after_bound
     return ServePlan(
         operation_id=operation_id,
         site=site_id,
@@ -52,6 +53,7 @@ def serve_plan(
         rendezvous=rendezvous if mode == "frp" else None,
         site_serve=site,
         bound_to=spec.lifetime.bound_to,
+        hold_after_bound_s=None if hold is None else hold.total_seconds(),
         idle_release_s=idle.total_seconds() if idle else None,
         package=package,
     )
