@@ -6,6 +6,7 @@ person's own machine can reach it. Nothing is logged.
 
 from __future__ import annotations
 
+import re
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,15 @@ CALLBACK = "/relay/asks/callback"
 def first_values(raw: str) -> dict[str, str]:
     """Parse a query or form body, keeping the first value of each field."""
     return {key: values[0] for key, values in parse_qs(raw, keep_blank_values=True).items()}
+
+
+LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?")
+
+
+def loopback_host(host: str) -> str | None:
+    """Return a ``Host`` header's value if it names this machine's loopback, else None."""
+    host = host.strip().lower()
+    return host if LOOPBACK_HOST.fullmatch(host) else None
 
 
 class LoopbackServer:
@@ -98,7 +108,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _origins(self) -> set[str]:
         port = cast(_Server, self.server).server_address[1]
-        return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+        origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+        # A fence or a port forward can serve the page on another loopback port
+        # than the one bound; the browser then names that port. The page's own
+        # address on loopback is still the page, whatever its port.
+        host = loopback_host(self.headers.get("Host") or "")
+        if host is not None:
+            origins.add(f"http://{host}")
+        return origins
 
     def _headers(self) -> dict[str, str]:
         return {key.lower(): value for key, value in self.headers.items()}
