@@ -1,13 +1,15 @@
-"""JARVIS on a site: its one JARVIS root, how relay sets it up, and its packages (RL24, RL42).
+"""JARVIS on a site: its JARVIS root, what relay sets it up with, and its packages (RL24, RL42).
 
-Every site has one JARVIS root of relay's, ``<CLIO site home>/jarvis``
-(:data:`SITE_ROOT_DIR`), and every JARVIS call relay makes there exports it as
-``JARVIS_ROOT``. The person's own ``~/.ppi-jarvis`` is never touched.
-:data:`SETUP_SCRIPT` sets it up in four steps: jarvis-cd at :data:`JARVIS_PIN`
-as a uv tool, the root (without jarvis-cd's builtin), clio-jarvis at
-:data:`CLIO_JARVIS_REF`, and clio-jarvis's Python requirements
-(:data:`REQUIREMENTS_FUNCTIONS`). A person's own repository joins it with ``jarvis
-repo add <path>`` (:data:`PACKAGES_SCRIPT`'s ``add``), which installs nothing.
+Every site has one current JARVIS install of relay's, and every JARVIS call relay
+makes there exports its root as ``JARVIS_ROOT`` (:data:`HOME_LINES`). The person's
+own ``~/.ppi-jarvis`` is never touched. :data:`clio_relay.jarvis_installs.SETUP_SCRIPT`
+sets each install up in its own directory, so an update never changes what a
+submitted job runs: jarvis-cd at :data:`JARVIS_PIN` as a uv tool, the root
+(without jarvis-cd's builtin) on the site's JARVIS state, ``<CLIO site home>/jarvis``
+(:data:`SITE_ROOT_DIR`), clio-jarvis at :data:`CLIO_JARVIS_REF`, and clio-jarvis's
+Python requirements (:data:`REQUIREMENTS_FUNCTIONS`). A person's own repository
+joins it with ``jarvis repo add <path>`` (:data:`PACKAGES_SCRIPT`'s ``add``), which
+installs nothing.
 
 A package's review identity is its digest (:data:`DIGEST_FUNCTIONS`), computed
 on the site from the package as it sits in the root, however it got there, and
@@ -36,9 +38,11 @@ CLIO_JARVIS_REF = "6f00b0c96e3cad3aebd5ba9e97d00b051098f35e"
 pvserver supervisor's front socket)."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
-"""The site's JARVIS root, under the CLIO site home."""
-SETUP_DIRS = (SITE_ROOT_DIR, "bin", "uv-tools", "uv-python")
-"""What setup writes under the CLIO site home: the root, uv and jarvis, and uv's Python."""
+"""The site's JARVIS state under the CLIO site home: config (pipelines), private and the
+default shared directory. Before each install had its own directory, it was the root too."""
+SETUP_DIRS = (SITE_ROOT_DIR, "bin", "uv-tools", "uv-python", "jarvis-cd")
+"""What setup writes under the CLIO site home: the state, uv (and the jarvis and venv of
+the layout before installs had directories), uv's Python, and the installs."""
 PIN_FILE = "relay.pin"
 """In the root: what relay set it up with, ``<jarvis-cd pin or program> <clio-jarvis ref>``."""
 GRAPH_REPO = "clio_relay_site"
@@ -154,10 +158,20 @@ HOME_LINES = r"""case $home in
   /*) ;;
   *) home="$HOME/$home" ;;
 esac
-root="$home/jarvis"
+relay_resolve() {
+  if cur=$(cd -P "$home/jarvis-cd/current" 2>/dev/null && pwd); then
+    root="$cur/root" own="$cur/bin/jarvis"
+  else
+    cur= root="$home/jarvis" own="$home/bin/jarvis"
+  fi
+}
+relay_resolve
 """
 """Shell lines that make ``$home`` absolute (relative is from the home directory) and set
-``$root``, the site's JARVIS root."""
+``$root`` and ``$own`` to the current install's JARVIS root and ``jarvis`` program, by
+their real paths (:mod:`clio_relay.jarvis_installs`), and ``$cur`` to the install. A site
+set up before installs had their own directories has them at ``<home>/jarvis`` and
+``<home>/bin/jarvis``, and ``$cur`` is empty."""
 
 DIGEST_FUNCTIONS = r"""relay_hash() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64
@@ -251,7 +265,9 @@ for name, dep in wanted:
 '
 relay_python() {
   if [ -z "$3" ]; then
-    for py in "$1/uv-tools/jarvis-cd/bin/python" "$1/uv-tools/jarvis-cd/Scripts/python.exe"; do
+    base=${2%/bin/jarvis}
+    for py in "$base/tools/jarvis-cd/bin/python" "$base/tools/jarvis-cd/Scripts/python.exe" \
+      "$base/uv-tools/jarvis-cd/bin/python" "$base/uv-tools/jarvis-cd/Scripts/python.exe"; do
       if [ -x "$py" ]; then printf '%s\n' "$py"; return 0; fi
     done
   fi
@@ -314,8 +330,8 @@ jarvis-cd itself so a repository cannot replace relay's pinned JARVIS, or only
 those that JARVIS's Python lacks (``importlib.metadata``, and the version and
 markers with ``packaging`` when present). ``relay_requirements HOME DIR PROGRAM
 NAMED`` provides them: with relay's own JARVIS (``NAMED`` empty), when any is
-missing, it installs them into jarvis-cd's uv tool venv under ``HOME``
-(``uv pip install --no-build``: wheels, so no build runs). With a JARVIS the
+missing, it installs them into the venv beside ``PROGRAM`` (the install's
+jarvis-cd tool, ``uv pip install --no-build``: wheels, so no build runs). With a JARVIS the
 site's ``jarvis`` setting names, it installs nothing and exits 1 naming what is
 missing. ``relay_python`` finds that Python: the venv, else the program's shebang.
 
@@ -323,130 +339,6 @@ The site script runs ``relay_provide STEPS HOME PROGRAM NAMED``, ``relay_require
 for each step's repository (``repo_paths``), once the steps' reviewed digests, which
 cover their ``pyproject.toml``, hold; setup runs ``relay_requirements`` only for
 clio-jarvis at its pinned ref. Adding a repository installs nothing.
-"""
-
-SETUP_SCRIPT = (
-    r"""set -eu
-home=$1 pin=$2 source=$3 url=$4 ref=$5 jarvis=${6:-} outputs=${7:-}
-want="${jarvis:-$pin} $ref"
-"""
-    + HOME_LINES
-    + DIGEST_FUNCTIONS
-    + REQUIREMENTS_FUNCTIONS
-    + r"""case $jarvis in "~/"*) jarvis="$HOME/${jarvis#??}" ;; esac
-# JARVIS's shared directory, where every pipeline writes: the site's outputs directory.
-case $outputs in
-  "") outputs="$root/shared" ;;
-  "~/"*) outputs="$HOME/${outputs#??}" ;;
-  /*) ;;
-  *) outputs="$HOME/$outputs" ;;
-esac
-mkdir -p "$outputs"
-outputs=$(cd "$outputs" && pwd -P)
-dir="$home/jarvis-cd"
-mkdir -p "$home/bin" "$dir"
-# One setup at a time per site home, across relay instances and operations: the lock
-# is held until this script exits. Whoever waited reuses the setup it waited for.
-lock="$dir/.relay.lock"
-if command -v flock >/dev/null 2>&1; then
-  exec 9>>"$lock"
-  flock 9
-else
-  waited=0
-  until mkdir "$lock.d" 2>/dev/null; do
-    waited=$((waited + 2))
-    [ "$waited" -lt 3600 ] || {
-      printf '%s\n' "another setup holds $lock.d; remove it if none is running" >&2
-      exit 1
-    }
-    sleep 2
-  done
-  trap 'rmdir "$lock.d" 2>/dev/null || true' EXIT
-fi
-program=${jarvis:-$home/bin/jarvis}
-log="$dir/setup.log"
-said() {
-  printf '{"jarvis":"%s","root":"%s","pin":"%s","log":"%s","from":"%s"}\n' \
-    "$program" "$root" "$want" "$log" "$1"
-}
-if [ "$(cat "$root/relay.pin" 2>/dev/null)" = "$want" ] && [ -x "$program" ] \
-  && [ "$(root_shared)" = "$outputs" ]; then
-  said reused
-  exit 0
-fi
-: > "$log"
-fail() { tail -n 40 "$log" >&2; printf '%s\n' "clio-relay setup: $1" >&2; exit 1; }
-step() { printf '%s\n' "+ $*" >>"$log"; "$@" >>"$log" 2>&1 </dev/null || fail "$* failed"; }
-had=$(cat "$root/relay.pin" 2>/dev/null) || had=
-rm -f "$root/relay.pin"
-# 1. jarvis-cd at the pin, as a uv tool with uv's own Python. A root whose last finished
-# setup installed this pin keeps it: only clio-jarvis moves.
-if [ -z "$jarvis" ] && [ "${had%% *}" = "$pin" ] && [ -x "$program" ]; then
-  printf '%s\n' "+ jarvis-cd stays at $pin" >>"$log"
-elif [ -z "$jarvis" ]; then
-  uv=$(command -v uv 2>/dev/null) || uv="$home/bin/uv"
-  if [ ! -x "$uv" ]; then
-    printf '%s\n' "+ install uv into $home/bin" >>"$log"
-    curl -LsSf https://astral.sh/uv/install.sh 2>>"$log" \
-      | env UV_INSTALL_DIR="$home/bin" UV_NO_MODIFY_PATH=1 sh >>"$log" 2>&1 \
-      || fail "installing uv failed"
-    uv="$home/bin/uv"
-  fi
-  step env UV_TOOL_DIR="$home/uv-tools" UV_TOOL_BIN_DIR="$home/bin" \
-    UV_PYTHON_INSTALL_DIR="$home/uv-python" "$uv" tool install --force -p 3.12 "$source"
-fi
-[ -x "$program" ] || fail "there is no jarvis program at $program"
-# 2. The site's root, without jarvis-cd's builtin.
-export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
-[ -f "$root/jarvis_config.yaml" ] && [ "$(root_shared)" = "$outputs" ] \
-  || step "$program" init "$root/config" "$root/private" "$outputs"
-[ "$(root_shared)" = "$outputs" ] || fail "jarvis init did not set up $root with $outputs"
-step "$program" repo rm builtin
-# 3. clio-jarvis at the ref. JARVIS may print an error and exit 0, so the clone is checked.
-clone="$root/repos/clio_jarvis"
-if [ -d "$clone/.git" ]; then
-  step "$program" repo update clio_jarvis --ref "$ref"
-else
-  step "$program" repo add "$url" --ref "$ref"
-fi
-[ -d "$clone/clio_jarvis" ] || fail "jarvis did not clone clio-jarvis into $clone"
-case $ref in
-  *[!0-9a-f]*) ;;
-  ????????????????????????????????????????)
-    [ "$(git -C "$clone" rev-parse HEAD)" = "$ref" ] || fail "clio-jarvis is not at $ref" ;;
-esac
-repo_paths() { sed -n 's/^ *- *//p' "$root/repos.yaml" 2>/dev/null; }
-repo_paths | grep -q "clio_jarvis" || fail "jarvis did not register clio-jarvis"
-# 4. clio-jarvis's Python requirements, in the Python JARVIS runs. A person's repository
-# gets its own once a run's review approves it (the site script), never here.
-step relay_requirements "$home" "$root/repos/clio_jarvis" "$program" "$jarvis"
-printf '%s\n' "$want" > "$root/relay.pin"
-said installed
-"""
-)
-"""Set up the site's JARVIS root. ``bash -c SETUP_SCRIPT <$0> <home> <pin> <source> <url>
-<ref> [jarvis] [outputs]`` (:func:`clio_relay.jarvis_submit.setup_command`).
-
-1. jarvis-cd: ``uv`` on ``PATH``, else ``<home>/bin/uv``, else uv's installer
-   puts it there; then ``uv tool install`` of jarvis-cd at the pin, with uv's
-   tools, Python and the ``jarvis`` program under the home
-   (``<home>/bin/jarvis``). The site's ``jarvis`` setting names another
-   program instead, and this step is skipped. It is skipped too when the root's
-   last finished setup (its :data:`PIN_FILE`) installed the same jarvis-cd pin,
-   so a new clio-jarvis ref moves only the clone.
-2. The root ``<home>/jarvis``: ``jarvis init`` with the site's outputs
-   directory (``<outputs>``, else ``<home>/jarvis/shared``) as JARVIS's shared
-   directory, when it has none or another one, then ``jarvis repo rm builtin``.
-3. clio-jarvis: ``jarvis repo add <url> --ref <ref>``, or ``jarvis repo update
-   clio_jarvis --ref <ref>`` when the clone exists.
-4. clio-jarvis's Python requirements (:data:`REQUIREMENTS_FUNCTIONS`): installed
-   into relay's own JARVIS, or checked in the one the site's ``jarvis`` setting
-   names. A person's repository gets its requirements only when a run of one of
-   its packages is approved (the site script).
-
-The pin file is written only after all four, and a root already at the pin is
-reused under the lock (``"from": "reused"``). It prints ``{"jarvis", "root",
-"pin", "log", "from"}``, and exits 1 with the log's tail when a step fails.
 """
 
 PACKAGES_SCRIPT = (
@@ -459,7 +351,7 @@ mode=$1 home=$2 want=$3 jarvis=${4:-} path=${5:-} force=${6:-}
     + r"""got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
 if [ "$got" != "$want" ]; then printf '%s\n' "@@unset" "@@want $want" "@@at $got"; exit 0; fi
 named=$jarvis
-case $jarvis in "") jarvis="$home/bin/jarvis" ;; "~/"*) jarvis="$HOME/${jarvis#??}" ;; esac
+case $jarvis in "") jarvis=$own ;; "~/"*) jarvis="$HOME/${jarvis#??}" ;; esac
 if [ "$mode" = add ]; then
   case $path in "~/"*) path="$HOME/${path#??}" ;; /*) ;; *) path="$HOME/$path" ;; esac
   path=$(cd "$path" 2>/dev/null && pwd -P) \

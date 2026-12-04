@@ -34,7 +34,7 @@ Either refusal turns the operation back into asks instead of a failure:
   background under JARVIS's limits (:func:`~clio_relay.jarvis_exits.login_build`),
   relay follows it the same way with no time limit, and only a cancel stops it;
 - JARVIS: one approval, then relay sets up the site's JARVIS root in its CLIO
-  home (:data:`~clio_relay.jarvis_site.SETUP_SCRIPT`) and submits the run
+  home (:data:`~clio_relay.jarvis_installs.SETUP_SCRIPT`) and submits the run
   again. When the update changed a package the operation pinned, its digest
   gone from the root, the operation ends instead, naming the change: its
   reviews and approvals bound the old package, so it is installed or run again.
@@ -86,7 +86,7 @@ from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import Ask
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
-from clio_relay.jarvis_site import Unset, pin_change, pin_parts, root_sentence
+from clio_relay.jarvis_site import Unset, pin_change, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -292,23 +292,18 @@ async def ask_install(
             want=str(refusal.data.get("want") or jarvis_submit.site_pin()),
             at=str(refusal.data.get("pin") or ""),
         )
-        if unset.at and pin_parts(unset.at)["jarvis_cd"] == pin_parts(unset.want)["jarvis_cd"]:
+        if unset.at:
             how = (
-                f"Relay keeps jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} as it is and moves "
-                "the root's clio-jarvis clone to "
-                f"{jarvis_submit.CLIO_JARVIS_REF[:12]}"
-            )
-        elif unset.at:
-            how = (
-                f"Relay reinstalls jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own "
-                "Python under the CLIO home on the site and moves the root's clio-jarvis "
-                f"clone to {jarvis_submit.CLIO_JARVIS_REF[:12]}"
+                f"Relay sets up jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with clio-jarvis "
+                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} in a new directory under the CLIO home "
+                "on the site and points new jobs at it. Running jobs keep the JARVIS they "
+                "started with, which relay removes once none of them can still run"
             )
         else:
             how = (
                 "Relay installs uv under the CLIO home on the site, "
                 f"installs jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own Python, "
-                "sets up the site's JARVIS root there and clones clio-jarvis "
+                "sets up a JARVIS root beside it and clones clio-jarvis "
                 f"{jarvis_submit.CLIO_JARVIS_REF[:12]} into it"
             )
         verb = "Update" if unset.at else "Set up"

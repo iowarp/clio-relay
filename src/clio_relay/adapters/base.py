@@ -605,7 +605,7 @@ class BaseAdapter[ConfigT: BaseModel]:
         return None
 
     async def install_jarvis(self) -> str:
-        """Set up the site's JARVIS root (:data:`clio_relay.jarvis_site.SETUP_SCRIPT`).
+        """Set up the site's JARVIS root (:data:`clio_relay.jarvis_installs.SETUP_SCRIPT`).
 
         Returns the path of the ``jarvis`` program it uses.
         """

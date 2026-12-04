@@ -522,11 +522,9 @@ def test_jarvis_execution_shell_keeps_the_env_ahead_of_jarvis(
     verb: jarvis_submit.ExecutionVerb, extra: tuple[str, ...]
 ) -> None:
     root = "/home/u/.clio-relay/jarvis"
-    shell = jarvis_submit.execution_shell(verb, "ex1", root=root, pipeline="pl1", extra=extra)
+    shell = jarvis_submit.execution_shell(verb, "ex1", pipeline="pl1", extra=extra)
     tail = " ".join(["execution", verb, "ex1", *extra, "--pipeline-id", "pl1", "+json"])
-    assert shell == (
-        f'env JARVIS_ROOT=/home/u/.clio-relay/jarvis JARVIS_NO_BUILTIN=1 "$jarvis" {tail}'
-    )
+    assert shell == f'env JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1 "$jarvis" {tail}'
     argv = jarvis_submit.execution_argv(
         verb, "ex1", root=root, jarvis="/opt/jarvis", pipeline="pl1", extra=extra
     )
