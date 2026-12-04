@@ -10,9 +10,11 @@ from fastmcp.tools import ToolResult
 
 from clio_relay.jarvis_plan import TERMINAL
 from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.site.graph import SIZED_KEY, sized
 from clio_relay.surface import held_services
 from clio_relay.surface.endpoints import address
 from clio_relay.surface.progress import observation_line
+from clio_relay.surface.sealed_text import directives
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -56,6 +58,42 @@ def _held(view: dict[str, Any]) -> str:
     return f"\n{choice['said']}" if choice.get("said") else ""
 
 
+def _sealed(view: dict[str, Any]) -> str:
+    """The plan the job's approval seals, its sealed text, the script submitted, the Slurm CPUs.
+
+    For a PSI/J job the sealed text is the job description JARVIS hands PSI/J;
+    PSI/J writes the batch script from it at submit, and ``batch_script`` is
+    that script, read back from the site.
+    """
+    line = ""
+    described = view.get("script_kind") == "job_description"
+    if sha := view.get("plan_sha256"):
+        line += f"\nThe plan the approval seals: JARVIS's, sha256 {sha} (sealed_plan)."
+    if script := view.get("script_sha256"):
+        line += (
+            f"\nSealed job description sha256 {script} (script): what JARVIS hands PSI/J. "
+            "PSI/J writes the batch script from it at submit."
+            if described
+            else f"\nSealed batch script sha256 {script} (script)."
+        )
+    if shown := sized({SIZED_KEY: view.get("slurm_cpus")}):
+        line += f"\n{shown}."
+    written: dict[str, Any] = view.get("batch_script") or {}
+    if written.get("sha256"):
+        line += (
+            f"\nThe batch script PSI/J wrote at submit: {written.get('path')}, "
+            f"sha256 {written['sha256']} (batch_script)."
+        )
+    if view.get("state") == "awaiting_input" and isinstance(text := view.get("script"), str):
+        what = (
+            "job description the yes hands PSI/J" if described else "batch script the yes submits"
+        )
+        line += f"\nThe {what}:\n{text.rstrip()}"
+    elif found := directives(str(written.get("text") or "")):
+        line += "\nIts directives (the full script is batch_script.text):\n" + "\n".join(found)
+    return line
+
+
 def _summary(view: dict[str, Any]) -> str:
     declined: dict[str, Any] | None = view.get("declined")
     if declined:
@@ -72,6 +110,7 @@ def _summary(view: dict[str, Any]) -> str:
         line += f" with exit code {view['exit_code']}"
     line += "."
     line += _held(view)
+    line += _sealed(view)
     result: dict[str, Any] = view.get("result") or {}
     if not OperationState(view["state"]).final:
         seen = observation_line(view)

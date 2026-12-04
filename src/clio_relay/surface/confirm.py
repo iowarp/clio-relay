@@ -21,8 +21,11 @@ whatever the site's spend rule or guard says:
 
 Each is a choice (``approve`` is a ``oneOf``), never a plain confirm, so a host
 that answers plain confirms itself still shows it. A client that cannot show a
-form gets a typed ``needs_approval`` refusal and nothing runs. Unflagged calls
-ask as before.
+form gets a typed ``needs_approval`` refusal and nothing runs. An unflagged call
+asks only what the site's rules ask, its reviews and sign-in on their own asks;
+when the spend rule asks, its approval is the same one the card is (:func:`_approval`):
+JARVIS's sealed plan, its sizing, its batch script's directives and sha256, bound
+to the submit.
 """
 
 from __future__ import annotations
@@ -61,7 +64,6 @@ from clio_relay.surface.elicit import (
 )
 from clio_relay.surface.files_approval import NeedsPerson
 from clio_relay.surface.guarding import (
-    approval_message,
     cost_text,
     review_asks,
 )
@@ -74,7 +76,7 @@ EXEC_CONFIRM_KIND = "exec_confirm"
 CANCEL_KIND = "cancel_confirm"
 _LEFT_TO_RELAY = "Your host left this call's confirm to relay: this is the one question for it."
 REVIEW_FIRST = "review_first"
-"""The ``record.result`` key of a package job whose own asks wait on its reviews.
+"""The ``record.result`` key of a package job whose own asks wait on its reviews or sign-in.
 
 It holds the job's action and whether the host left the confirm to relay, for
 :func:`after_reviews`.
@@ -101,65 +103,38 @@ async def operation_asks(
         asks.append(
             await service.ask_provider.url(site=site, operation_id=record.operation_id, need=need)
         )
-    if plan_card.reviewed_first(record, decision):
-        # JARVIS may load the package only once it is reviewed, so it checks the
-        # spec, and the job's own ask is put, after the review (after_reviews).
+    if plan_card.reviewed_first(record, decision) or (asks and plan_card.package_job(record)):
+        # JARVIS may load the package only once it is reviewed, and plans it only
+        # once relay reaches the site, so it checks the spec, and the job's own ask
+        # is put with the sealed plan, after the review and sign-in (after_reviews).
         record.result = {**(record.result or {}), REVIEW_FIRST: [action, confirm]}
         asks.extend(await review_asks(service, site, record, decision))
         return asks
     why = plan_card.SIGN_IN_FIRST if asks else plan_card.NOT_PLANNED
-    if confirm:
-        if not asks:
-            _, why = await plan_card.plan_first(
-                service, site, record, adapter=adapter, decision=decision
-            )
-        asks.append(await _card(service, site, record, job, decision, charge, action, spends, why))
-        return asks
     held = await held_services.question(service, site, kind, record.operation_id)
-    asking = spends and site.spend.needs_approval(charge.node_hours)
-    planned: dict[str, Any] | None = None
-    if not asks and (asking or held is not None):
-        # A spec JARVIS refuses comes back to the agent before anyone is asked.
-        planned, why = await plan_card.check_first(
+    approving = confirm or (spends and site.spend.needs_approval(charge.node_hours))
+    if not asks and (approving or held is not None):
+        # Any ask before the submit seals the plan JARVIS makes of the job, and a
+        # spec JARVIS refuses comes back to the agent first, with no ask.
+        _, why = await plan_card.plan_first(
             service, site, record, adapter=adapter, decision=decision
         )
-    sizing = plan_card.sizing(service, site, job, planned, why)
-    asks.extend(await review_asks(service, site, record, decision))
-    if asking:
-        binding = {
-            "site": site.id,
-            "spec_digest": record.spec_digest,
-            "charge": charge.model_dump(mode="json"),
-        }
-        spend = await service.ask_provider.approve(
-            site=site,
-            operation_id=record.operation_id,
-            message=approval_message(
-                action,
-                site,
-                charge,
-                job.steps(),
-                pilot=job.pilot,
-                sizing=plan_card.sizing_line(sizing),
-            ),
-            binding=binding,
-            plain=False,
+    if approving:
+        # One approval, whatever raises it: the host's confirm or the spend rule.
+        if not confirm:
+            asks.extend(await review_asks(service, site, record, decision))
+        approval = await _approval(
+            service, site, record, job, decision, charge, action, why, (spends, confirm), held
         )
-        _explain(spend, action, site, charge, spends=True)
-        plan_card.keep_sizing(spend, record, sizing)
-        snapshot = job_card.snapshot(service, record)
-        if snapshot:
-            spend.meta = {**(spend.meta or {}), job_card.JOB_META: snapshot}
-        service.asks.put(spend.ask_id, spend)
-        asks.append(spend)
+        return [*asks, approval]
+    asks.extend(await review_asks(service, site, record, decision))
+    own = [a for a in asks if a.kind == "approve"]
     if held is not None:
         # The job's last yes-or-no ask carries the choice; one ask, not two.
-        own = [a for a in asks if a.kind == "approve"]
         if own:
             held_services.fold(service, own[-1], record, held)
         else:
             asks.append(await held_services.ask(service, site, record, held))
-    own = [a for a in asks if a.kind == "approve"]
     if own and (other := await same_run.twin(service, record)) is not None:
         same_run.fold(service, own[-1], record, other)
     return asks
@@ -178,10 +153,11 @@ async def proceed(service: RelayService, operation_id: str) -> OperationRecord:
 async def after_reviews(
     service: RelayService, record: OperationRecord, action: str, confirm: bool
 ) -> OperationRecord:
-    """Have JARVIS check a package job once its reviews are answered, then ask or submit.
+    """Have JARVIS check a package job once its reviews and sign-in are answered, then ask.
 
     The guard records the reviews as it looks again, so JARVIS may load the
-    package. A spec JARVIS refuses (its check, or the package's own
+    package, and relay now reaches the site, so JARVIS can plan it. A spec
+    JARVIS refuses (its check, or the package's own
     ``check_config``) ends the operation in the package's words, and nobody is
     asked to approve the job. Otherwise the job's own asks are put, as a new
     operation's would be, or the job is submitted when there are none.
@@ -218,7 +194,7 @@ async def after_reviews(
     return current if asks else await service.submit(operation_id)
 
 
-async def _card(
+async def _approval(
     service: RelayService,
     site: SiteEntry,
     record: OperationRecord,
@@ -226,19 +202,29 @@ async def _card(
     decision: GuardDecision,
     charge: Charge,
     action: str,
-    spends: bool,
     why: str,
+    raised: tuple[bool, bool],
+    held: tuple[str, list[str]] | None,
 ) -> Ask:
+    """The job's one approval: the sealed plan, its sizing, its script, its charge.
+
+    ``raised`` is whether the job spends and whether the host left its confirm to
+    relay. The host's confirm folds the package reviews into it; the choice about
+    the site's running services (``held``) and a twin run are folded in either way.
+    The binding names the plan and its batch script, so the yes submits that job.
+    """
+    spends, confirm = raised
     plan = plan_card.plan_of(record)
-    # A plan the card shows says how it sizes the job; without one the card says why not.
-    sizing = plan_card.sizing(service, site, job, plan, why)
-    shown = None if plan is not None else plan_card.sizing_line(sizing)
-    lines = approval_message(
-        action, site, charge, job.steps(), pilot=job.pilot, sizing=shown
-    ).split("\n")
-    if not (spends and site.spend.needs_approval(charge.node_hours)):
-        lines = lines[:-2]  # the spend rule does not ask here; the host left the ask to relay
-    message = "\n".join(lines)
+    message, sizing = plan_card.job_message(
+        service,
+        site,
+        record,
+        job,
+        charge,
+        action,
+        why,
+        spend_rule=spends and site.spend.needs_approval(charge.node_hours),
+    )
     binding: dict[str, Any] = {
         "kind": CARD_KIND,
         "site": site.id,
@@ -246,13 +232,11 @@ async def _card(
     }
     if spends:
         binding["charge"] = charge.model_dump(mode="json")
-    if plan is not None:
-        if plan.get("plan_sha256"):
-            binding["plan_sha256"] = plan["plan_sha256"]
-        message += "\n\n" + jarvis_plan.summary(plan)
-        if record.kind == "serve" and plan_card.unbound(plan):
-            message += "\n" + plan_card.SERVICE_NOTE
-    reviews: list[dict[str, Any]] = decision.data.get("asks", [])
+    if plan is not None and plan.get("plan_sha256"):
+        binding["plan_sha256"] = plan["plan_sha256"]
+        if script := jarvis_plan.script_sha(plan):
+            binding["script_sha256"] = script
+    reviews: list[dict[str, Any]] = decision.data.get("asks", []) if confirm else []
     if reviews:
         packages: list[dict[str, Any]] = []
         for review in reviews:
@@ -264,10 +248,10 @@ async def _card(
                 packages.append({k: v for k, v in found.items() if k != "kind"})
             message += "\n\n" + review["message"]
         binding.update(kind=REVIEW_KIND, packages=packages)
-    held = await held_services.question(service, site, record.kind, record.operation_id)
     if held is not None:
         message += "\n\n" + held[0]
-    message += "\n\n" + _LEFT_TO_RELAY
+    if confirm:
+        message += "\n\n" + _LEFT_TO_RELAY
     ask = await service.ask_provider.approve(
         site=site, operation_id=record.operation_id, message=message, binding=binding, plain=False
     )

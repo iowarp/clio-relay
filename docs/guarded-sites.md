@@ -97,7 +97,7 @@ site's root does not hold is refused with the packages it does hold.
 
 Before anything is asked or submitted, relay checks the job's layout against
 what JARVIS reports in `describe(site=...)` for its partition: the node
-count, ranks per node times threads per rank against the CPUs per node, the
+count, ranks per node times cores per rank against the CPUs per node, the
 memory per node (up to 90% of a node's), and the walltime against the
 partition's limit. A job that does not fit is refused with the limits, so the
 agent can size it again. The agent can say why it chose the layout, with up
@@ -237,8 +237,25 @@ Compute page's defaults row, or `clio-relay site defaults --spend`, sets what
 new sites start with. A site where your allocation is unlimited can be set to
 Always allow.
 
-The question shows the nodes, the ranks per node, the walltime, the most the
-job may use in node-hours, the queue and the account. Relay never sets a walltime itself. A package job takes
+The question shows the nodes, the ranks per node, the cores per rank and
+whether the job takes whole nodes (exclusive), the walltime, the most the
+job may use in node-hours, the queue and the account. For a package job it is
+JARVIS's own plan, made and sealed before the question is asked: the Slurm
+CPUs per rank (cores per rank times the resource graph's threads per core, or
+a typed unknown with its reason), the plan's directives and packages, what
+the sealed job asks the scheduler for as written in its sealed text, that
+text's sha256 and the plan's sha256. On a PSI/J site the sealed text is the
+job description JARVIS hands PSI/J (node count, processes per node, cores per
+process, exclusive use, queue, duration and Slurm options); PSI/J writes the
+`#SBATCH` script from it at submit. The yes submits that plan and no other.
+It is the same question a host that leaves its confirm to relay gets as the
+job's card: relay has one approval, not a second, lighter one. A site you must
+sign in to first asks the sign-in first, and the question comes after it, once
+JARVIS can plan the job. While the job waits for the answer, `describe` of the
+job shows the sealed plan (`sealed_plan`), its `plan_sha256`, the sealed text
+(`script`, with `script_kind`) and its `script_sha256`, and `slurm_cpus`.
+Once the job is submitted, `describe` also shows the batch script PSI/J wrote,
+read back from the site, with its path and sha256 (`batch_script`). Relay never sets a walltime itself. A package job takes
 its walltime, queue and process layout from its contract's `resources`, read
 with the run's parameters (an omitted parameter takes its default), wherever
 the job leaves them unset; the site's defaults fill what is still open. A job

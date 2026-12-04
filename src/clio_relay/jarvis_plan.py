@@ -482,10 +482,11 @@ def advisories(
     return list(found.values())
 
 
-def summary(plan: Mapping[str, Any]) -> str:
+def summary(plan: Mapping[str, Any], *, with_sizing: bool = True) -> str:
     """The plan in one line, for a host that shows only the ask's text.
 
-    Each of JARVIS's warnings follows on a line of its own.
+    Each of JARVIS's warnings follows on a line of its own. ``with_sizing=False``
+    leaves out the Slurm CPUs line, for an ask that shows it with the job's nodes.
     """
     parts = [
         f"partition {plan.get('partition') or 'the site default'}",
@@ -511,5 +512,5 @@ def summary(plan: Mapping[str, Any]) -> str:
     notes = [f"JARVIS notes: {a['message']}" for a in advisories(plan) if a.get("message")]
     # JARVIS repeats the cores sentence as a warning when the cores do not fit.
     notes = [note for note in notes if cores is None or note != f"JARVIS notes: {cores}"]
-    shown_sized = [found] if (found := sized(plan)) else []
+    shown_sized = [found] if with_sizing and (found := sized(plan)) else []
     return "\n".join([line, *([f"Cores: {cores}"] if cores else []), *shown_sized, *notes])

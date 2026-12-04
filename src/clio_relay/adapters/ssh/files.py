@@ -41,6 +41,31 @@ case "$p" in
 esac
 """
 
+# A replace is a new file. It goes to the file a symlink names, so the link stays
+# a link, and takes the mode, owner and group of the file it replaces, as far as
+# the account may set them (the group usually, the owner only as root), never the
+# writer's umask. GNU stat, then BSD's.
+_KEEP = """\
+real() {
+  _rq=$1; _rn=0
+  while [ -L "$_rq" ] && [ "$_rn" -lt 40 ]; do
+    _rl=$(readlink "$_rq") || break
+    case $_rl in /*) _rq=$_rl ;; *) _rq=$(dirname "$_rq")/$_rl ;; esac
+    _rn=$((_rn + 1))
+  done
+  printf '%s\\n' "$_rq"
+}
+keep() {
+  [ -e "$1" ] || return 0
+  _km=$(stat -L -c '%a %u %g' "$1" 2>/dev/null || stat -L -f '%Lp %u %g' "$1" 2>/dev/null) \\
+    || return 0
+  set -- "$2" $_km
+  chmod "$2" "$1" 2>/dev/null
+  chown "$3:$4" "$1" 2>/dev/null || chgrp "$4" "$1" 2>/dev/null || :
+}
+p=$(real "$p")
+"""
+
 # A chunk lands in a temporary file first, so a stream cut short appends
 # nothing. A chunk sent again after its answer was lost is recognised by the
 # part's size and the hash of its tail, so a retry is safe.
@@ -72,6 +97,7 @@ else
 fi
 if [ "$fin" = 0 ]; then echo "@@entry"; st "$part"; exit 0; fi
 if [ -e "$p" ] && [ "$ow" = 0 ]; then echo "@@exists"; exit 0; fi
+keep "$p" "$part"
 mv -f "$part" "$p" || exit 45
 echo "@@entry"; st "$p"
 """
@@ -226,6 +252,7 @@ class SshFileAccess:
             self._start(path)
             + f"ow={1 if overwrite else 0}; fin={1 if final else 0}\n"
             + f"off={offset}; n={len(data)}; h={hashlib.sha256(data).hexdigest()}\n"
+            + _KEEP
             + _CHUNK
         )
         result = await self.transport.ssh(script, data=data, timeout_s=None, what="writing")
@@ -251,10 +278,11 @@ class SshFileAccess:
         script = (
             self._start(path)
             + f"ow={1 if overwrite else 0}\n"
+            + _KEEP
             + 'if [ -e "$p" ] && [ "$ow" = 0 ]; then cat >/dev/null; echo "@@exists"; exit 0; fi\n'
             + 'd=$(dirname "$p"); mkdir -p "$d" || exit 45\n'
             + 't="$d/.relay-write.$$"\n'
-            + 'cat > "$t" && mv -f "$t" "$p" || { rm -f "$t"; exit 45; }\n'
+            + 'cat > "$t" && keep "$p" "$t" && mv -f "$t" "$p" || { rm -f "$t"; exit 45; }\n'
             + 'echo "@@entry"; st "$p"\n'
         )
         # Without overwrite, a second try would find the first one's file and refuse.

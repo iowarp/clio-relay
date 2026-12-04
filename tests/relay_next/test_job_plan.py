@@ -339,6 +339,99 @@ def test_a_package_card_carries_jarvis_plan_and_the_yes_binds_it(
     asyncio.run(scenario())
 
 
+def test_a_spend_ask_seals_the_plan_and_says_its_sizing_as_the_card_does(
+    monkeypatch: pytest.MonkeyPatch, relay_paths: RelayPaths, jarvis: _Jarvis
+) -> None:
+    sized = {
+        "schema_version": "clio-relay.cores.v1",
+        "cores_per_rank": 20,
+        "scheduler": "slurm",
+        "unit": "hardware threads",
+        "threads_per_core": 2,
+        "cpus_per_task": 40,
+        "graph": "/g.yaml",
+        "unknown": None,
+    }
+
+    script = "#!/bin/bash\n#SBATCH --nodes=3\n#SBATCH --cpus-per-task=40\n#SBATCH --exclusive\n"
+
+    async def plan_job(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
+        jarvis.plans.append(operation_id)
+        document = {**jarvis.document(), "script": {"text": script, "sha256": "5c"}}
+        return jarvis_plan.parse(json.dumps(sized) + "\n" + _line(document))
+
+    monkeypatch.setattr(FixtureAdapter, "plan_job", plan_job)
+    add_site(relay_paths, "spend", spend="always")
+    guard: Any = RelayService(relay_paths).guard
+    guard.reviews.put(
+        Review(site="spend", package="demo.hello", version="1", sha256=SHA, answered_by="test")
+    )
+    resources = {
+        "node_count": 3,
+        "processes_per_node": 1,
+        "cpu_cores_per_process": 20,
+        "exclusive_node_use": True,
+    }
+    spec = SPEC.model_copy(update={"resources": SPEC.resources.model_validate(resources)})
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        record = await service.start_run("spend", spec)
+        (ask,) = service.outstanding(service.operation(record.operation_id))
+        assert ask.binding["kind"] == confirm.CARD_KIND
+        assert (ask.binding["plan_sha256"], ask.binding["script_sha256"]) == ("5eed", "5c")
+        text = ask_text(ask)
+        assert "1 rank per node (3 in all), 20 cores per rank" in text
+        assert "whole nodes (exclusive)" in text
+        assert "Slurm CPUs per rank: 20 cores x 2 threads per core = 40" in text
+        assert (
+            "Batch script directives: #SBATCH --nodes=3; #SBATCH --cpus-per-task=40; "
+            "#SBATCH --exclusive"
+        ) in text
+        assert "Sealed batch script sha256 5c." in text
+        assert "Sealed plan sha256 5eed" in text
+        assert text.count("Slurm CPUs per rank") == 1
+        seen = service.view(service.operation(record.operation_id))
+        assert seen["state"] == OperationState.AWAITING_INPUT.value
+        assert seen["plan_sha256"] == "5eed" and seen["slurm_cpus"] == sized
+        assert (seen["script_sha256"], seen["script"]) == ("5c", script)
+        assert seen["script_kind"] == "batch_script" and seen["batch_script"] is None
+        assert seen["sealed_plan"]["plan_sha256"] == "5eed"
+        service.answer(ask.ask_id, "accept", {"approve": "approve"}, by="test")
+        await service.advance(record.operation_id)
+        (submitted,) = jarvis.submitted
+        assert submitted.environment[jarvis_plan.BIND_ENV] == "sha256:5eed"
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_sign_in_holds_the_spend_ask_until_jarvis_can_plan_it(
+    relay_paths: RelayPaths, jarvis: _Jarvis
+) -> None:
+    add_site(relay_paths, "signs", config={"sign_in": True}, spend="always")
+    guard: Any = RelayService(relay_paths).guard
+    guard.reviews.put(
+        Review(site="signs", package="demo.hello", version="1", sha256=SHA, answered_by="test")
+    )
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        record = await service.start_run("signs", SPEC)
+        (sign_in,) = service.outstanding(service.operation(record.operation_id))
+        assert sign_in.kind == "url" and jarvis.plans == []
+        adapter = service.adapter_named(service.site("signs"), record.adapter)
+        await adapter.sign_in_done({})
+        await service.advance(record.operation_id)
+        (spend,) = service.outstanding(service.operation(record.operation_id))
+        assert spend.binding["plan_sha256"] == "5eed"
+        assert "Sealed plan sha256 5eed" in ask_text(spend)
+        assert jarvis.submitted == []
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_the_planned_record_keeps_the_partitions_current_facts(
     monkeypatch: pytest.MonkeyPatch, relay_paths: RelayPaths, jarvis: _Jarvis
 ) -> None:

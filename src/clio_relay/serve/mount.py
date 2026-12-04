@@ -12,9 +12,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client, FastMCP
 from fastmcp.resources import Resource, ResourceTemplate
@@ -23,12 +23,49 @@ from fastmcp.server.providers.proxy import ProxyResource, ProxyTemplate, ProxyTo
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec
 
+from clio_relay.jobs.refusals import Refusal, RefusalReason
+
+if TYPE_CHECKING:
+    from clio_relay.jobs.records import OperationRecord, RecordStore
+    from clio_relay.serve.plan import ServePlan
+
 logger = logging.getLogger(__name__)
 
 
 def tool_prefix(site: str, service: str) -> str:
     """Return the prefix of a mounted server's tools."""
     return f"{site}_{service}_"
+
+
+def refuse_a_second_mount(
+    plans: Iterable[ServePlan],
+    records: RecordStore[OperationRecord],
+    site_id: str,
+    service: str,
+    operation_id: str,
+) -> None:
+    """Refuse a served MCP server whose tool names a live one on this host already uses."""
+    for other in plans:
+        if other.operation_id == operation_id or other.final is not None:
+            continue
+        if other.stop_requested_at is not None or (other.site, other.service) != (
+            site_id,
+            service,
+        ):
+            continue
+        if not any(port.protocol == "mcp" for port in other.ports):
+            continue
+        record = records.get(other.operation_id)
+        if record is not None and record.state.final:
+            continue
+        raise Refusal(
+            RefusalReason.INVALID_SPEC,
+            f"{other.operation_id} already serves an MCP server named {service!r} on "
+            f"{site_id}, and its tools are mounted as {tool_prefix(site_id, service)}*. "
+            "Stop it, or give this job another name",
+            site=site_id,
+            operation_id=other.operation_id,
+        )
 
 
 @dataclass

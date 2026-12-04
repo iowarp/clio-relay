@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,7 +11,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from clio_relay import jarvis_submit, relay_state, site_clean, site_outputs, site_writes
+from clio_relay import (
+    jarvis_batch,
+    jarvis_submit,
+    relay_state,
+    site_clean,
+    site_outputs,
+    site_writes,
+)
 from clio_relay.adapters.ssh.config import SshConfig
 from clio_relay.adapters.worker.adapter import WorkerConfig
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -91,6 +100,24 @@ def test_a_handle_names_the_execution_in_the_pipeline_directory_the_script_names
     assert unnamed["execution_dir"] == f"{root}/shared/op_x/executions/op_x"
     for text in ("", '{"schema_version":"clio-relay.shared.v1","path":"relative"}', '{"x":1}'):
         assert jarvis_submit.shared_dir(text) is None
+
+
+def test_a_handle_keeps_the_batch_script_psij_wrote_with_its_own_sha256() -> None:
+    script = b"#!/bin/bash\n#SBATCH --nodes=3\n#SBATCH --cpus-per-task=40\n"
+    encoded = base64.b64encode(script).decode()
+    printed = (
+        '{"schema_version":"jarvis.execution.handle.v1","execution_id":"op_x"}\n'
+        '{"schema_version":"clio-relay.batch-script.v1","path":"/x/psij/a.job",'
+        f'"base64":"{encoded}"}}\n'
+    )
+    assert jarvis_batch.parse(printed) == {
+        "path": "/x/psij/a.job",
+        "sha256": hashlib.sha256(script).hexdigest(),
+        "text": script.decode(),
+    }
+    broken = '{"schema_version":"clio-relay.batch-script.v1","path":"/x","base64":"@@"}'
+    assert jarvis_batch.parse(broken) is None
+    assert jarvis_batch.parse(printed.splitlines()[0]) is None
 
 
 class _Cleaner:
