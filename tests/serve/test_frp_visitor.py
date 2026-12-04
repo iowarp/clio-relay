@@ -413,6 +413,12 @@ def test_a_stalled_reader_holds_the_peer_back_and_loses_nothing(tmp_path: Path) 
     asyncio.run(scenario())
 
 
+def test_the_peers_lan_addresses_are_dialed_only_behind_a_shared_nat() -> None:
+    hole = nathole.Hole("sid-1", "quic", ["203.0.113.9:7000"], ["172.20.1.1:7000"], {})
+    assert nathole.reachable(hole, ["198.51.100.4:5000", "198.51.100.4:5000"]).assisted == []
+    assert nathole.reachable(hole, ["203.0.113.9:5000"]) == hole
+
+
 def test_a_punch_with_no_answer_says_so_in_frps_words() -> None:
     async def scenario() -> None:
         sock = nathole.udp_socket()

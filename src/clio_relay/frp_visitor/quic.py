@@ -556,8 +556,15 @@ class DirectPath:
             f"address {_go_list(hole.candidates)}, assisted address "
             f"{_go_list(hole.assisted)}, detectBehavior: {_go_behavior(hole.behavior)}",
         )
+        dialed = nathole.reachable(hole, prepared.addrs)
+        if dialed.assisted != hole.assisted:
+            self._say(
+                "I",
+                f"skip assisted address {_go_list(hole.assisted)}: the peer is behind "
+                "another public address",
+            )
         try:
-            sock, peer = await nathole.make_hole(prepared.sock, hole, visitor.secret_key)
+            sock, peer = await nathole.make_hole(prepared.sock, dialed, visitor.secret_key)
         except failures as exc:
             self._say("W", f"make hole error: {exc}")
             return
