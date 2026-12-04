@@ -310,6 +310,11 @@ def test_a_site_copy_question_offers_the_site_s_copies_or_a_spack_build() -> Non
     assert "JARVIS records the answer for ior on this site" in note
 
 
+class _NoPages:
+    def page_address(self, ask: Ask) -> str | None:
+        return None
+
+
 def test_a_choice_ask_is_a_titled_select_with_typed_options() -> None:
     options = [
         ChoiceOption(value="a", label="Option A", description="Does A.", recommended=True),
@@ -353,7 +358,7 @@ def test_a_choice_ask_is_a_titled_select_with_typed_options() -> None:
     other = choice_ask(
         ask_id="ask_2", site="fx", operation_id="op", message="m", field_name="x", options=["y"]
     )
-    merged = input_required([ask, other], "state", reads_meta=True).meta or {}
+    merged = input_required([ask, other], "state", _NoPages(), reads_meta=True).meta or {}
     assert set(merged[CHOICE_META]) == {"ask_1", "ask_2"}
     assert set(merged[ASK_META]) == {"ask_1", "ask_2"}
     # A form that names only values still reads, each its own label.

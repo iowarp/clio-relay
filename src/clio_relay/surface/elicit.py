@@ -9,7 +9,7 @@ any other.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import mcp_types
 from fastmcp import Context
@@ -32,6 +32,18 @@ from clio_relay.site.graph import SIZED_KEY
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
+
+
+class Pages(Protocol):
+    """Where an ask's page is now: the ask provider, the one address path.
+
+    It keeps an external sign-in page's own ``url`` and refreshes relay's own page
+    against the current listener and token, so an address stored before relay
+    started again is never handed out.
+    """
+
+    def page_address(self, ask: Ask) -> str | None: ...
+
 
 _BY_ASK = (CHOICE_META, ASK_META)
 _LOOKUP_ERRORS = (AttributeError, RuntimeError, LookupError, TypeError)
@@ -145,15 +157,17 @@ def request_reads_ask_meta(rc: Any) -> bool:
     return _declares(settings, getattr(rc, "session", None))
 
 
-def elicit_request(ask: Ask, *, reads_meta: bool) -> mcp_types.ElicitRequest:
+def elicit_request(ask: Ask, pages: Pages, *, reads_meta: bool) -> mcp_types.ElicitRequest:
     """Return the elicitation for one ask, worded for whether the client reads its ``_meta``."""
-    ask = short_ask(ask, reads_meta=reads_meta)
     if ask.kind == "url":
         return mcp_types.ElicitRequest(
             params=mcp_types.ElicitRequestURLParams(
-                message=ask.message, url=ask.address or "", elicitation_id=ask.ask_id
+                message=short_ask(ask, reads_meta=reads_meta).message,
+                url=pages.page_address(ask) or "",
+                elicitation_id=ask.ask_id,
             )
         )
+    ask = short_ask(ask, reads_meta=reads_meta)
     return mcp_types.ElicitRequest(
         params=mcp_types.ElicitRequestFormParams(
             message=ask.message,
@@ -182,11 +196,11 @@ def asks_meta(asks: list[Ask], **beside: Any) -> dict[str, Any]:
 
 
 def input_required(
-    asks: list[Ask], request_state: str, *, reads_meta: bool
+    asks: list[Ask], request_state: str, pages: Pages, *, reads_meta: bool
 ) -> mcp_types.InputRequiredResult:
     """The modern input request for ``asks``, their ``_meta`` on the result (:func:`asks_meta`)."""
     requests: dict[str, Any] = {
-        ask.ask_id: elicit_request(ask, reads_meta=reads_meta) for ask in asks
+        ask.ask_id: elicit_request(ask, pages, reads_meta=reads_meta) for ask in asks
     }
     meta = asks_meta(asks)
     return mcp_types.InputRequiredResult(
@@ -196,19 +210,21 @@ def input_required(
     )
 
 
-async def elicit_inline(ctx: Context, ask: Ask) -> mcp_types.ElicitResult:
+async def elicit_inline(ctx: Context, ask: Ask, pages: Pages) -> mcp_types.ElicitResult:
     """Put one ask to a legacy client as an elicitation, with the ask's ``_meta``."""
-    request = elicit_request(ask, reads_meta=reads_ask_meta(ctx))
+    request = elicit_request(ask, pages, reads_meta=reads_ask_meta(ctx))
     if isinstance(request.params, mcp_types.ElicitRequestURLParams):
         return await ctx.session.elicit_url(
-            message=request.params.message, url=ask.address or "", elicitation_id=ask.ask_id
+            message=request.params.message,
+            url=request.params.url,
+            elicitation_id=ask.ask_id,
         )
     return await ctx.session.send_request(request, mcp_types.ElicitResult)
 
 
-def elicit_document(ask: Ask, *, reads_meta: bool) -> dict[str, Any]:
+def elicit_document(ask: Ask, pages: Pages, *, reads_meta: bool) -> dict[str, Any]:
     """The elicitation for one ask, as JSON."""
-    return elicit_request(ask, reads_meta=reads_meta).model_dump(
+    return elicit_request(ask, pages, reads_meta=reads_meta).model_dump(
         by_alias=True, mode="json", exclude_none=True
     )
 
@@ -243,9 +259,10 @@ def answer_response(service: RelayService, ask_id: str, response: Any, *, by: st
     return service.answer(ask_id, action, content, by=by, comment=response_comment(response))
 
 
-def ask_view(ask: Ask) -> dict[str, Any]:
+def ask_view(ask: Ask, pages: Pages) -> dict[str, Any]:
     """An ask as a client sees it on an operation, with the person's comment if any.
 
+    A URL ask still open carries its one address, ``page``, from ``pages`` (:class:`Pages`).
     An approval of a Slurm package job carries how its CPUs per rank are sized
     (``slurm_cpus``), or why that is not known yet, as its message says.
     """
@@ -257,10 +274,8 @@ def ask_view(ask: Ask) -> dict[str, Any]:
         "detail": ask_detail(ask),
     }
     if ask.kind == "url":
-        if ask.url:
-            shown["url"] = ask.url
-        if ask.listen_url:
-            shown["listen_url"] = ask.listen_url
+        if ask.state == "pending" and ask.completed_at is None:
+            shown["page"] = pages.page_address(ask)
         shown["completed"] = ask.completed_at is not None
     if comment := (ask.answer or {}).get("comment"):
         shown["comment"] = str(comment)

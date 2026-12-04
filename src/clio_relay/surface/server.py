@@ -223,7 +223,7 @@ class RelayTasksExtension(ServerExtension):
         if card is not None:
             fields["_meta"] = {job_card.JOB_META: card}
         if fields["status"] == "input_required":
-            asks = self.service.this_round(record)
+            asks, pages = self.service.this_round(record), self.service.ask_provider
             # The embedded requests carry no ``_meta``: their asks' detail and
             # choices ride on this result, beside the task's own job card.
             beside = {job_card.JOB_META: card} if card is not None else {}
@@ -232,7 +232,7 @@ class RelayTasksExtension(ServerExtension):
             return job_card.JobTaskResult(
                 **fields,
                 input_requests={
-                    ask.ask_id: elicit_document(ask, reads_meta=reads_meta) for ask in asks
+                    ask.ask_id: elicit_document(ask, pages, reads_meta=reads_meta) for ask in asks
                 },
             )
         if record.state.final or fields["status"] == "completed":
@@ -339,7 +339,7 @@ class RelayServer:
                 if ask_mode(ask) not in modes or ask.ask_id in asked:
                     break
                 asked.add(ask.ask_id)
-                said = await elicit_inline(ctx, ask)
+                said = await elicit_inline(ctx, ask, self.service.ask_provider)
                 answered.append(answer_response(self.service, ask.ask_id, said, by="elicitation"))
                 if answered[-1].state != "accepted":
                     break
@@ -387,13 +387,13 @@ class RelayServer:
             if outstanding and modern(ctx):
                 modes = elicitation_modes(ctx)
                 if all(ask_mode(ask) in modes for ask in outstanding):
-                    return InputRequiredToolResult(
-                        input_required(
-                            list(outstanding),
-                            record.operation_id,
-                            reads_meta=reads_ask_meta(ctx),
-                        )
+                    asked = input_required(
+                        list(outstanding),
+                        record.operation_id,
+                        self.service.ask_provider,
+                        reads_meta=reads_ask_meta(ctx),
                     )
+                    return InputRequiredToolResult(asked)
             elif outstanding:
                 record = await self._ask_inline(ctx, record)
         record = await self.service.wait(record.operation_id, wait_s)

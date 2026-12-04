@@ -28,6 +28,11 @@ class _Ctx:
         return {} if identifier in self._declared else None
 
 
+class _NoPages:
+    def page_address(self, ask: Ask) -> str | None:
+        return None
+
+
 def _ask() -> Ask:
     return short_ask(Ask(ask_id="ask_c", kind="approve", site="fx", message=COMPILER))
 
@@ -60,15 +65,15 @@ def test_one_path_words_the_ask_for_either_client() -> None:
     assert "log: /op_1/log" in whole.message
     assert ask.message == "Which compiler should builds use?"
 
-    reader = elicit_document(ask, reads_meta=True)["params"]
-    generic = elicit_document(ask, reads_meta=False)["params"]
+    reader = elicit_document(ask, _NoPages(), reads_meta=True)["params"]
+    generic = elicit_document(ask, _NoPages(), reads_meta=False)["params"]
     assert reader["message"] == "Which compiler should builds use?"
     assert generic["message"] == ask_text(ask)
     for params in (reader, generic):
         assert "log: /op_1/log" in params["_meta"][ASK_META]["ask_c"]["detail"]
 
     for reads_meta in (True, False):
-        found = input_required([_ask()], "state", reads_meta=reads_meta)
+        found = input_required([_ask()], "state", _NoPages(), reads_meta=reads_meta)
         dumped = found.model_dump(by_alias=True, mode="json", exclude_none=True)
         message = dumped["inputRequests"]["ask_c"]["params"]["message"]
         assert (message == "Which compiler should builds use?") is reads_meta
