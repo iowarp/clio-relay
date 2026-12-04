@@ -3040,3 +3040,23 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
   Ratchet: `adapters/hooks.py` passed the 800-line cap for new files, so the charge model (`Charge`, `ChargeStep`, `charge_steps`) moved to `adapters/charge.py`; `hooks` still imports `Charge`. `surface/server.py`'s task-tool builder moved to `surface/results.py` (`task_optional`, `TASK_POLL_INTERVAL_MS`), and its baseline falls to 834. Behaviour is unchanged.
 
   No tests run locally; ruff and pyright only.
+
+- **A recorded JARVIS answer stands while its choice still fits; a re-ask says why (2.0.0a110, jarvis-cd relay_ready 08b645e9, main 55d534d9).** The OpenSEMBA take's ops op_db45ab3a, op_9d0f0113 and op_0d20a2e3 each asked "Use the site's copy, or build semba.semba-fdtd@2026.12.01 build_type=Release with Spack?" again and recommended the same /ed5nzhp. jarvis-cd keyed a recorded site_copy answer by `issue_id`, a hash of the needs text, so every change in that text (a reordered variant, a dropped `^dep` or `/hash`) superseded the answer, though /ed5nzhp still satisfied every version of the needs. Relay's `choice_note` then blamed "what JARVIS finds", while JARVIS's own reason was only "the package's needs changed".
+
+  jarvis-cd now lets a recorded answer stand while what it chose still exists and still fits, by JARVIS's own fit check:
+  - site_copy: the chosen copy is still found and `evaluate()` fits the current needs. A Spack build stands unless a copy it wasn't offered now fits.
+  - Method choices (pip python, conda, container engine, install method): the choice is still offered and fits, or still validates.
+  - Spack root: it still has `bin/spack`. Build compiler: still usable on the build host.
+  - MPI: the chosen candidate is still offered (`resolved_by: still_on_offer`); the af290aef rule for an MPI external is unchanged.
+  - net.launch site fact: JARVIS's pick is unchanged and no new uncertainty appeared.
+
+  A standing answer is recorded for the new question with `carried_from`, `carried_at` and `carried_because`, keeping who answered and when. When it doesn't stand, the issue carries `previous_reason` with the concrete cause (the need the copy fails, or that the copy is gone). Relay's `choice_note` shows that reason as written, and the site-copy note promises only what JARVIS keeps: "later installs use it while that copy is still found and still fits the package's needs". `JARVIS_PIN` moves to 55d534d9; clio-jarvis stays at 6f00b0c9.
+
+  Open edges: a Spack-build answer stands across query changes until a fitting copy appears; a copy gone under an exact-needs answer shows only at load time; an answer published without an asked record is asked again.
+
+  Proof, live from native Windows: a scratch CLIO home on clio-agent a6855e8f8 with the a110 wheel, Copilot gpt-6.2-sol, and an own site area on Ares (`a110-proof`, removed after), set up through CLIO's "Set up JARVIS" ask at 55d534d9 6f00b0c9 (setup.log shows jsonschema 4.26.0). A test package a110proof.ior (install_method: site), each turn through the composer:
+  1. install_query `ior`: one ask, "Use the site's copy, or build ior with Spack?", with the new note. Answered `module:ior/3.3.0-fihmxeb`; decisions.yaml recorded it with needs `ior`.
+  2. install_query `ior@3.3.0`: no ask. decisions.yaml gained an entry for the new issue_id with `carried_from` the first and `carried_because` "the recorded copy module:ior/3.3.0-fihmxeb still fits the package's needs: version 3.3.0 satisfies @3.3.0; it uses openmpi@5.0.5".
+  3. install_query `ior@3.2.0`: one ask, whose note read "JARVIS asks again about the earlier answer, module:ior/3.3.0-fihmxeb: the recorded copy module:ior/3.3.0-fihmxeb no longer fits the package's needs: version 3.3.0 is outside @3.2.0." Declined, so nothing was built.
+
+  No tests run locally; ruff and pyright only.
