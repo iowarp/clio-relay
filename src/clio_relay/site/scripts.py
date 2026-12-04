@@ -406,10 +406,12 @@ def find_script(remote_dir: str, operation_id: str, scheduler: str | None = None
 
 
 def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
-    """Print where JARVIS keeps the site's record, and its net report when JARVIS is placed.
+    """Print where JARVIS keeps the site's record, its net report and its graph's proposals.
 
-    ``jarvis rg net show +json`` only reads the site graph, so it is safe on a
-    login host. It needs the site's JARVIS root set up (:data:`jarvis_submit.SETUP_SCRIPT`).
+    ``jarvis rg net show +json`` and ``jarvis rg proposals +json`` only read, so
+    they are safe on a login host. The net report names the one graph JARVIS
+    reads (``graph_status``). They need the site's JARVIS root set up
+    (:data:`jarvis_submit.SETUP_SCRIPT`).
     ``jarvis`` is the site's ``jarvis`` setting; empty is relay's pin.
     ``graph`` is the site's ``jarvis_graph`` setting; empty is the graph the site
     publishes as ``$JARVIS_RESOURCE_GRAPH``, else the home's own
@@ -430,6 +432,9 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         'echo "@@graph"\n'
         'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
         '$T "$JB" rg net show +json </dev/null 2>&1\n'
+        'echo "@@proposals"\n'
+        'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
+        '$T "$JB" rg proposals +json </dev/null 2>&1\n'
         "fi\n"
     )
 
@@ -445,10 +450,11 @@ def graph_collect_command(
     site graph in the site's JARVIS root,
     printing JARVIS's handle as JSON. An argument after the argv's own (``$1``)
     is the queue the job goes to; with none, the scheduler's default. ``graph``
-    is the site's ``jarvis_graph`` setting. JARVIS only reads a named graph and
-    writes what it collects to its own graph in relay's site home, over it. A
-    graph the site publishes as ``$JARVIS_RESOURCE_GRAPH`` is the site's record,
-    so relay generates none beside it (exit 64).
+    is the site's ``jarvis_graph`` setting. Without a named graph, JARVIS writes
+    what it collects into relay's own graph. Beside a named graph (the site's
+    ``$JARVIS_RESOURCE_GRAPH``, or the setting's) it writes nothing there: what it
+    collects becomes proposals in relay's site home, which the person confirms
+    into that one graph (:func:`graph_confirm_command`).
     """
     home = remote_dir.rstrip("/") or "/"
     pipeline = jarvis_submit.render_pipeline(jarvis_submit.graph_pipeline(scheduler))
@@ -469,9 +475,6 @@ def graph_collect_command(
         f"JB={root_expression(jarvis or jarvis_submit.jarvis_program(home))}\n"
         + _SET_UP
         + jarvis_submit.graph_lines(home, graph, root_expression)
-        + '[ "$GS" != site ] || { printf "%s\\n" "the site publishes its resource graph at $G '
-        '($JARVIS_RESOURCE_GRAPH); relay generates one only for a site that publishes none" '
-        ">&2; exit 64; }\n"
         + jarvis_graph.write_lines('"$S"')
         + f'printf %s {q(pipeline)} > "$S/site_net.yaml"\n'
         + queue
@@ -480,6 +483,29 @@ def graph_collect_command(
         'exec "$JB" ppl submit "$S/site_net.yaml" +json\n'
     )
     return ["sh", "-c", script, "site_net"]
+
+
+def graph_confirm_command(
+    remote_dir: str, section: str, source: str, jarvis: str = "", graph: str = ""
+) -> list[str]:
+    """Return the ``exec`` argv that writes one proposed section into the site's one graph.
+
+    ``jarvis rg confirm`` splices ``section``, as the ``source`` proposal has it,
+    alone into the graph JARVIS reads, keeping every other byte, the file's mode
+    and its owner. A person who cannot write the cluster's file gets a full copy
+    of it with the section, which JARVIS then reads instead. Run it once the
+    person agrees to that proposal. ``graph`` is the site's ``jarvis_graph`` setting.
+    """
+    home = remote_dir.rstrip("/") or "/"
+    script = (
+        f"R={root_expression(jarvis_submit.site_root(home))}\n"
+        f"JB={root_expression(jarvis or jarvis_submit.jarvis_program(home))}\n"
+        + jarvis_submit.graph_lines(home, graph, root_expression)
+        + 'mkdir -p "$SH"\n'
+        + 'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
+        'exec "$JB" rg confirm "$1" source="$2" +json\n'
+    )
+    return ["sh", "-c", script, "graph_confirm", section, source]
 
 
 def _jarvis_env(home: str, jarvis: str, graph: str = "") -> str:
@@ -570,7 +596,8 @@ def describe_script(
     )
     jarvis_part = ""
     if remote_dir is not None:
-        jarvis_part = graph_script(remote_dir, jarvis, graph) + sched_script(
+        # sched info first: it records the scheduler's cpu proposal the graph part lists.
+        jarvis_part = sched_script(remote_dir, jarvis, graph) + graph_script(
             remote_dir, jarvis, graph
         )
     return (
