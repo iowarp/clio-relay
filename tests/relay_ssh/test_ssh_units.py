@@ -27,6 +27,7 @@ from clio_relay.jobs.spec import (
     JobResources,
     JobSpec,
 )
+from clio_relay.login_load import light_argv
 from clio_relay.site import jobs as site_jobs
 from clio_relay.site import scripts
 from clio_relay.site.render import walltime
@@ -363,6 +364,37 @@ async def test_the_exec_script_runs_a_login_shell_function_without_reparsing(
     )
     assert result.exit_code == 0, result.text()
     assert result.text().endswith("a b; touch hit|$HOME|")
+    assert not (tmp_path / "hit").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_bare_spack_is_relays_spack_and_a_light_program_still_finds_the_login_path(
+    tmp_path: Path,
+) -> None:
+    """The guard tells exec_read to name Spack bare; on a site whose PATH has no
+    spack, that must still reach relay's Spack at ``facts.jarvis.spack_root``,
+    through the light wrapper and an ``env`` prefix alike."""
+    spack = tmp_path / ".clio-relay" / "spack" / "bin" / "spack"
+    spack.parent.mkdir(parents=True)
+    spack.write_text('#!/bin/sh\nprintf "relay-spack[%s]|" "$SPACK_DISABLE_LOCAL_CONFIG" "$@"\n')
+    spack.chmod(0o755)
+    (tmp_path / ".bash_profile").write_text('relayfn() { printf "fn|%s|" "$@"; }\n')
+    env = {**os.environ, "HOME": str(tmp_path)}
+    remote = "~/.clio-relay"
+    for command, expected in (
+        (
+            light_argv(["env", "SPACK_DISABLE_LOCAL_CONFIG=1", "spack", "find", "a b"]),
+            "relay-spack[1]|find|a b|",
+        ),
+        (["spack", "info", "x"], "relay-spack[]|info|x|"),
+        (light_argv(["relayfn", "a; touch hit"]), "fn|a; touch hit|"),
+    ):
+        script = scripts.exec_script(command, remote)
+        result = await run_process(
+            ["sh", "-c", script], timeout_s=None, stdin=b"", hold_stdin=True, env=env
+        )
+        assert result.exit_code == 0, result.text()
+        assert result.text().endswith(expected)
     assert not (tmp_path / "hit").exists()
 
 

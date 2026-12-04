@@ -594,7 +594,7 @@ def test_a_bare_jarvis_in_exec_is_relays_jarvis_with_its_arguments_unparsed() ->
         assert relay_jarvis(other, home) == other
     script = exec_script(read, home)
     assert "set -- sh -c " in script and "jarvis rg facts show +json\n" in script
-    assert exec_script(read).startswith('cd "$HOME" 2>/dev/null\nset -- jarvis rg')
+    assert "relay-exec jarvis rg facts show +json\n" in exec_script(read)
 
 
 def test_site_level_jarvis_calls_use_the_set_up_site_root_without_builtin() -> None:

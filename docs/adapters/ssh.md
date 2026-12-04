@@ -373,7 +373,12 @@ fact. `info.facts.jarvis.read` is
 record, and its arguments reach JARVIS as they are, never parsed by a shell.
 Reads go that way, with no plan even on a guarded site, when they have one of
 these exact shapes: `jarvis sched info +json`, `jarvis rg facts show +json`,
-`jarvis rg skill list +json` or `jarvis rg skill show <name> +json`.
+`jarvis rg skill list +json` or `jarvis rg skill show <name> +json`. In the
+same way a bare `spack` is relay's Spack, `info.facts.jarvis.spack_root`, once
+relay has prepared it, so `exec_read` runs `spack find`, `info` and `spec` even
+where the site's `PATH` has no Spack. Any other bare program the ssh session's
+`PATH` lacks, including one after an `env NAME=VALUE`, runs as the person's
+login shell finds it.
 `info.facts.jarvis.exec` is an `exec` argument prefix (a shell) that runs the
 same JARVIS for everything else; append JARVIS's own arguments, such as `rg
 facts answer ...` or `spack prepare ...`. On a guarded site each call through

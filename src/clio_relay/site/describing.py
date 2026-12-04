@@ -208,6 +208,7 @@ def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str,
         "spack_root": posixpath.join(home, jarvis_submit.SPACK_DIR),
         "note": (
             "exec_read + sched info|rg facts show|rg skill list|show NAME +json: no plan. "
+            "exec_read + spack find|info|spec, named bare: relay's Spack at spack_root. "
             "exec + rg facts answer|rg skill set|rg net set|spack prepare --root <spack_root> "
             "--site_spack <root> +json, once the person agrees; a guarded site asks a plan"
         ),
