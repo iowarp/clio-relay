@@ -14,6 +14,13 @@ The steps, each with frp's own error text so relay reads it as it reads frpc:
 The socket that wins is handed to the QUIC tunnel. Every other socket is closed
 on every path out of here. Nothing here logs; the visitor logs each step's
 outcome in frpc's words.
+
+Where the host's variables name a UDP proxy (:func:`clio_relay.net.proxy.udp_from_environment`),
+the "socket" is a SOCKS5 UDP association (:class:`~clio_relay.net.proxy.Association`):
+STUN, the punch and QUIC all leave from the proxy's one socket, and the steps
+are the same. Only two things differ. A datagram's time to live can't be set
+through a proxy. And this side offers no assisted (LAN) addresses, because its
+local address is the proxy's, which the peer cannot reach.
 """
 
 from __future__ import annotations
@@ -33,8 +40,12 @@ from typing import Any, cast
 
 from clio_relay.frp_visitor.pipe import ProtocolError
 from clio_relay.frp_visitor.wire import NAT_HOLE_SID, auth_key, pack, parse, seal, unseal
+from clio_relay.net import proxy
+from clio_relay.net.proxy import Association
 
 Address = tuple[str, int]
+Endpoint = socket.socket | Association
+"""Where this side's datagrams leave from: its own UDP socket, or a UDP proxy's."""
 Transact = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 """Send one NatHoleVisitor message on the control connection and return frps' NatHoleResp."""
 
@@ -63,11 +74,13 @@ class HoleError(Exception):
 class Prepared:
     """What ``prepare`` learned, with the socket the hole is punched from."""
 
-    sock: socket.socket
+    sock: Endpoint
     addrs: list[str]
     assisted: list[str]
     nat_type: str
     behavior: str
+    route: str | None = None
+    """The UDP proxy the datagrams go through, without its credentials; None when direct."""
 
 
 @dataclass(frozen=True)
@@ -117,7 +130,7 @@ async def resolve(address: str) -> Address:
     return str(sockaddr[0]), int(sockaddr[1])
 
 
-async def receive(sock: socket.socket, size: int = 65536) -> tuple[bytes, Address]:
+async def receive(sock: Endpoint, size: int = 65536) -> tuple[bytes, Address]:
     """Read one datagram, skipping the "unreachable" errors an earlier send left behind.
 
     Windows reports an ICMP "port unreachable" for an earlier datagram on the
@@ -127,6 +140,8 @@ async def receive(sock: socket.socket, size: int = 65536) -> tuple[bytes, Addres
     loop = asyncio.get_running_loop()
     while True:
         try:
+            if isinstance(sock, Association):
+                return await sock.recvfrom(size)
             data, address = await loop.sock_recvfrom(sock, size)
         except (ConnectionResetError, ConnectionRefusedError):
             continue
@@ -182,7 +197,7 @@ def _stun_address(value: bytes, *, xor: bool) -> str:
     return f"{ipaddress.IPv4Address(raw)}:{port}"
 
 
-async def _stun(sock: socket.socket, server: str) -> tuple[str, str]:
+async def _stun(sock: Endpoint, server: str) -> tuple[str, str]:
     address = await resolve(server)
     request, tid = stun_request()
     sock.sendto(request, address)
@@ -199,7 +214,7 @@ async def _stun(sock: socket.socket, server: str) -> tuple[str, str]:
     raise HoleError("wait response from stun server timeout")
 
 
-async def discover(sock: socket.socket, server: str) -> list[str]:
+async def discover(sock: Endpoint, server: str) -> list[str]:
     """Return this socket's public addresses, as seen from both of the STUN server's addresses."""
     mapped, other = await _stun(sock, server)
     if not mapped:
@@ -259,6 +274,13 @@ def _usable(text: str) -> bool:
     return not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified)
 
 
+async def _another(sock: Endpoint) -> Endpoint:
+    """Return one more endpoint like ``sock``: its address on a new port, or a new association."""
+    if isinstance(sock, Association):
+        return await Association.open(sock.proxy)
+    return udp_socket(str(sock.getsockname()[0]))
+
+
 async def precheck(transact: Transact, proxy_name: str) -> None:
     """Ask frps whether the peer's xtcp proxy exists, before any STUN traffic."""
     answer = await transact(
@@ -268,22 +290,21 @@ async def precheck(transact: Transact, proxy_name: str) -> None:
         raise HoleError(str(answer["error"]))
 
 
-async def prepare(stun_server: str, rendezvous: str, *, disable_assisted: bool) -> Prepared:
+async def prepare(
+    stun_server: str, rendezvous: str, *, disable_assisted: bool, udp_proxy: str | None = None
+) -> Prepared:
     """Open the punching socket and learn its public addresses.
 
     The socket is bound to the address toward the STUN server, so a split-tunnel
     VPN can't carry the punch from an address STUN never saw (ledger, a44).
+    With ``udp_proxy`` it is an association of that SOCKS5 proxy instead.
     """
+    if udp_proxy is not None:
+        return await _prepare_proxied(stun_server, udp_proxy)
     bound = await route_source(stun_server)
     sock = udp_socket(bound or "0.0.0.0")
     try:
-        try:
-            addrs = await discover(sock, stun_server)
-        except (HoleError, OSError, ValueError) as exc:
-            raise HoleError(f"discover error: {exc}") from exc
-        if len(addrs) < 2:
-            raise HoleError("discover error: not enough addresses")
-        nat_type, behavior = classify(addrs)
+        addrs, nat_type, behavior = await _learn(sock, stun_server)
         # A bound socket hears only its own address.
         ips = [bound] if bound else await local_ips([rendezvous, stun_server])
         port = int(sock.getsockname()[1])
@@ -292,6 +313,30 @@ async def prepare(stun_server: str, rendezvous: str, *, disable_assisted: bool) 
         sock.close()
         raise
     return Prepared(sock, addrs, assisted, nat_type, behavior)
+
+
+async def _prepare_proxied(stun_server: str, url: str) -> Prepared:
+    try:
+        found = proxy.parse(url)
+        sock = await Association.open(found)
+    except (OSError, ValueError) as exc:
+        raise HoleError(f"udp proxy error: {exc}") from exc
+    try:
+        addrs, nat_type, behavior = await _learn(sock, stun_server)
+    except BaseException:
+        sock.close()
+        raise
+    return Prepared(sock, addrs, [], nat_type, behavior, route=found.shown)
+
+
+async def _learn(sock: Endpoint, stun_server: str) -> tuple[list[str], str, str]:
+    try:
+        addrs = await discover(sock, stun_server)
+    except (HoleError, OSError, ValueError) as exc:
+        raise HoleError(f"discover error: {exc}") from exc
+    if len(addrs) < 2:
+        raise HoleError("discover error: not enough addresses")
+    return addrs, *classify(addrs)
 
 
 async def exchange(
@@ -348,9 +393,9 @@ def _sid_message(hole: Hole, tid: str, secret: str, *, response: bool = False) -
     return seal(pack(NAT_HOLE_SID, body), secret)
 
 
-def _send(sock: socket.socket, data: bytes, address: Address, ttl: int) -> None:
+def _send(sock: Endpoint, data: bytes, address: Address, ttl: int) -> None:
     original: int | None = None
-    if ttl > 0:
+    if ttl > 0 and isinstance(sock, socket.socket):
         with contextlib.suppress(OSError):
             original = sock.getsockopt(socket.IPPROTO_IP, socket.IP_TTL)
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, ttl)
@@ -358,13 +403,13 @@ def _send(sock: socket.socket, data: bytes, address: Address, ttl: int) -> None:
         with contextlib.suppress(OSError):
             sock.sendto(data, address)
     finally:
-        if original is not None:
+        if original is not None and isinstance(sock, socket.socket):
             with contextlib.suppress(OSError):
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, original)
 
 
 async def _send_to(
-    sock: socket.socket, hole: Hole, tid: str, secret: str, address: str, ttl: int
+    sock: Endpoint, hole: Hole, tid: str, secret: str, address: str, ttl: int
 ) -> None:
     with contextlib.suppress(OSError, ValueError):
         target = await resolve(address)
@@ -372,7 +417,7 @@ async def _send_to(
 
 
 async def _random_ports(
-    sock: socket.socket, hole: Hole, tid: str, secret: str, count: int, ttl: int
+    sock: Endpoint, hole: Hole, tid: str, secret: str, count: int, ttl: int
 ) -> None:
     used: set[int] = set()
     ips = _ips(hole.candidates)
@@ -389,7 +434,7 @@ async def _random_ports(
 
 
 async def _wait_sid(
-    sock: socket.socket, hole: Hole, secret: str, timeout: float, sender: bool
+    sock: Endpoint, hole: Hole, secret: str, timeout: float, sender: bool
 ) -> Address:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -413,7 +458,7 @@ async def _wait_sid(
     raise TimeoutError("i/o timeout")
 
 
-async def make_hole(sock: socket.socket, hole: Hole, secret: str) -> tuple[socket.socket, Address]:
+async def make_hole(sock: Endpoint, hole: Hole, secret: str) -> tuple[Endpoint, Address]:
     """Send the session id to the peer until it answers, and return the socket it answered on.
 
     ``sock`` is owned from here on: it is returned, or closed when the punch fails.
@@ -423,7 +468,7 @@ async def make_hole(sock: socket.socket, hole: Hole, secret: str) -> tuple[socke
     ttl = int(behavior.get("ttl") or 0)
     ranges = cast(list[dict[str, Any]], behavior.get("candidate_ports") or [])
     tid = transaction_id()
-    socks = [sock]
+    socks: list[Endpoint] = [sock]
     background: list[asyncio.Task[None]] = []
     try:
         if sender:
@@ -435,7 +480,7 @@ async def make_hole(sock: socket.socket, hole: Hole, secret: str) -> tuple[socke
             detect = [] if ranges else list(hole.candidates)
             for _ in range(int(behavior.get("listen_random_ports") or 0)):
                 with contextlib.suppress(OSError):
-                    socks.append(udp_socket(str(sock.getsockname()[0])))
+                    socks.append(await _another(sock))
         for address in _compact(detect):
             for each in socks:
                 await _send_to(each, hole, tid, secret, address, ttl)
@@ -471,8 +516,8 @@ async def make_hole(sock: socket.socket, hole: Hole, secret: str) -> tuple[socke
 
 
 async def _first_answer(
-    socks: list[socket.socket], hole: Hole, secret: str, timeout: float, sender: bool
-) -> tuple[socket.socket, Address]:
+    socks: list[Endpoint], hole: Hole, secret: str, timeout: float, sender: bool
+) -> tuple[Endpoint, Address]:
     if len(socks) == 1:
         try:
             return socks[0], await _wait_sid(socks[0], hole, secret, timeout, sender)
