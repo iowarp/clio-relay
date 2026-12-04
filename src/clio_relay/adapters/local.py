@@ -42,6 +42,7 @@ from clio_relay.adapters._files import LocalFileAccess
 from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
 from clio_relay.jarvis_batch import job_records as jarvis_records
+from clio_relay.jarvis_installs import ROOT_FILE, recorded
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
@@ -668,10 +669,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         self, handle: JobHandle, verb: jarvis_submit.ExecutionVerb
     ) -> ExecResult:
         job_dir = Path(handle.data["job_dir"])
-        try:
-            jarvis = (job_dir / jarvis_submit.JARVIS_FILE).read_text("utf-8").strip()
-        except FileNotFoundError:
-            jarvis = ""
+        jarvis = recorded(job_dir, jarvis_submit.JARVIS_FILE)
         if not jarvis:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
@@ -681,7 +679,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         argv = jarvis_submit.execution_argv(
             verb,
             execution_id,
-            root=jarvis_submit.site_root(self._home()),
+            root=recorded(job_dir, ROOT_FILE) or jarvis_submit.site_root(self._home()),
             jarvis=jarvis,
             pipeline=pipeline,
         )

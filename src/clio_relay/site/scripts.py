@@ -22,7 +22,8 @@ per change), ``cancel`` once cancelled, and ``final`` once the job ended.
 A package job is JARVIS's instead (``scheduler`` says ``jarvis``): the
 directory holds ``relay.pipeline.yaml`` and ``relay-jarvis.sh`` from
 :mod:`clio_relay.jarvis_submit`, and the handle ``ppl submit`` printed. The
-execution lives in the site's JARVIS root ``R/jarvis``, and its record is the job record.
+execution lives in the JARVIS install that submitted it (``R/jarvis-cd/installs``), with
+its pipelines and outputs in the site's JARVIS state ``R/jarvis``; its record is the job record.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from pathlib import PurePosixPath
 
 from clio_relay import jarvis_graph, jarvis_submit
 from clio_relay.adapters import sched_info
+from clio_relay.jarvis_installs import root_lines
 from clio_relay.jarvis_remote import ENTER_JOB, FRESH
 from clio_relay.login_load import BATCH_HINT_SH
 from clio_relay.site import store
@@ -411,20 +413,18 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
     ``jarvis rg net show +json`` and ``jarvis rg proposals +json`` only read, so
     they are safe on a login host. The net report names the one graph JARVIS
     reads (``graph_status``). They need the site's JARVIS root set up
-    (:data:`jarvis_submit.SETUP_SCRIPT`).
+    (:data:`clio_relay.jarvis_installs.SETUP_SCRIPT`).
     ``jarvis`` is the site's ``jarvis`` setting; empty is relay's pin.
     ``graph`` is the site's ``jarvis_graph`` setting; empty is the graph the site
     publishes as ``$JARVIS_RESOURCE_GRAPH``, else the home's own
     (:data:`jarvis_submit.GRAPH_LOOKUP`). ``@@graph_source`` says which.
     """
     home = remote_dir.rstrip("/") or "/"
-    program = root_expression(jarvis or jarvis_submit.jarvis_program(home))
     return (
         jarvis_submit.graph_lines(home, graph, root_expression)
         + f"D={root_expression(jarvis_submit.site_decisions(home))}\n"
-        f"R={root_expression(jarvis_submit.site_root(home))}\n"
-        f"JB={program}\n"
-        'printf "%s\\n" "@@graph_path $G" "@@graph_source $GS" "@@site_home $SH" '
+        + root_lines(home, jarvis, root_expression)
+        + 'printf "%s\\n" "@@graph_path $G" "@@graph_source $GS" "@@site_home $SH" '
         '"@@decisions_path $D"\n'
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
         + jarvis_graph.NO_BUILTIN
@@ -471,8 +471,8 @@ def graph_collect_command(
     # Relay's own collection files stay under the site home, even beside a published graph.
     site = posixpath.dirname(jarvis_submit.site_graph(home))
     script = (
-        f"S={root_expression(site)}; R={root_expression(jarvis_submit.site_root(home))}\n"
-        f"JB={root_expression(jarvis or jarvis_submit.jarvis_program(home))}\n"
+        f"S={root_expression(site)}\n"
+        + root_lines(home, jarvis, root_expression)
         + _SET_UP
         + jarvis_submit.graph_lines(home, graph, root_expression)
         + jarvis_graph.write_lines('"$S"')
@@ -498,8 +498,7 @@ def graph_confirm_command(
     """
     home = remote_dir.rstrip("/") or "/"
     script = (
-        f"R={root_expression(jarvis_submit.site_root(home))}\n"
-        f"JB={root_expression(jarvis or jarvis_submit.jarvis_program(home))}\n"
+        root_lines(home, jarvis, root_expression)
         + jarvis_submit.graph_lines(home, graph, root_expression)
         + 'mkdir -p "$SH"\n'
         + 'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
@@ -513,13 +512,12 @@ def _jarvis_env(home: str, jarvis: str, graph: str = "") -> str:
     return (
         jarvis_submit.graph_lines(home, graph, root_expression)
         + f"D={root_expression(jarvis_submit.site_decisions(home))}\n"
-        f"R={root_expression(jarvis_submit.site_root(home))}\n"
         f"SR={root_expression(posixpath.join(home, jarvis_submit.SPACK_DIR))}\n"
-        f"JB={root_expression(jarvis or jarvis_submit.jarvis_program(home))}\n"
+        + root_lines(home, jarvis, root_expression)
     )
 
 
-# The site's JARVIS root (``$R``) is set up by relay's setup (jarvis_site.SETUP_SCRIPT),
+# The current install's JARVIS root (``$R``) is set up by relay's setup (jarvis_installs),
 # without jarvis-cd's builtin; every call leaves builtin out too.
 _SET_UP = (
     '[ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ] '

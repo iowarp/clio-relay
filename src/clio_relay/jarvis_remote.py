@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from clio_relay import jarvis_batch, jarvis_exits, jarvis_plan, jarvis_submit
+from clio_relay.jarvis_installs import job_root_line
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
@@ -66,7 +67,10 @@ ENTER_JOB = (
 
 
 def job_root(job_dir: str) -> str:
-    """The site's JARVIS root, for a job directory ``<CLIO site home>/jobs/<operation>``."""
+    """The site's JARVIS state, for a job directory ``<CLIO site home>/jobs/<operation>``.
+
+    It is the root of a job submitted before installs had their own directories.
+    """
     return jarvis_submit.site_root(posixpath.dirname(posixpath.dirname(job_dir)))
 
 
@@ -214,10 +218,8 @@ def status_script(
     JARVIS's ``components.jsonl``, printed under ``@@components`` after ``get``.
     """
     root = job_root(job_dir)
-    get = jarvis_submit.execution_shell("get", execution_id, root=root, pipeline=pipeline)
-    artifacts = jarvis_submit.execution_shell(
-        "artifacts", execution_id, root=root, pipeline=pipeline
-    )
+    get = jarvis_submit.execution_shell("get", execution_id, pipeline=pipeline)
+    artifacts = jarvis_submit.execution_shell("artifacts", execution_id, pipeline=pipeline)
     execution = q(jarvis_submit.execution_dir(root, execution_id, pipeline=pipeline))
     return (
         f"J={q(job_dir)}\n"
@@ -226,6 +228,7 @@ def status_script(
         + '[ -e inputs.dropped ] && echo "@@dropped"\n'
         + f"fresh {execution}; jarvis=$(cat {jarvis_submit.JARVIS_FILE} 2>/dev/null)\n"
         + '[ -n "$jarvis" ] || { echo "@@nojarvis"; exit 0; }\n'
+        + job_root_line(root, q)
         + f"out=$({get} 2>&1 </dev/null); rc=$?\n"
         + 'printf "%s\\n" "@@getrc $rc"; echo "@@get"; printf "%s\\n" "$out"\n'
         + (f'echo "@@components"; cat {q(states)} 2>/dev/null; echo\n' if states else "")
@@ -251,14 +254,13 @@ def execution_script(
     line is the document JARVIS printed: the execution record it committed, its
     service runtimes, or a typed refusal.
     """
-    command = jarvis_submit.execution_shell(
-        verb, execution_id, root=job_root(job_dir), pipeline=pipeline, extra=extra
-    )
+    command = jarvis_submit.execution_shell(verb, execution_id, pipeline=pipeline, extra=extra)
     return (
         f"J={q(job_dir)}\n"
         + ENTER_JOB
         + f"jarvis=$(cat {jarvis_submit.JARVIS_FILE} 2>/dev/null)\n"
         + '[ -n "$jarvis" ] || { echo "@@nojarvis"; exit 0; }\n'
+        + job_root_line(job_root(job_dir), q)
         + f"out=$({command} 2>&1 </dev/null); rc=$?\n"
         + 'printf "%s\\n" "@@rc $rc"; echo "@@out"; printf "%s\\n" "$out"\n'
         + "exit 0\n"

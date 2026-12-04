@@ -436,9 +436,11 @@ change; the person's override is `jarvis rg net set`. `site clean` removes
 relay's own graph with the rest of relay's directory, never a published one,
 and keeps the decisions file, unless
 `--forget-decisions` (`forget_decisions` over MCP) says otherwise.
-Relay runs its own pinned jarvis-cd, at `<home>/bin/jarvis` in the CLIO site
-home, by absolute path for submit, install, check, execution and stop, always
-with `JARVIS_ROOT=<home>/jarvis`. It never runs a `jarvis` found on the site's
+Relay runs its own pinned jarvis-cd, the current install's `bin/jarvis` under
+`<home>/jarvis-cd` in the CLIO site home, by absolute path for submit, install,
+check, execution and stop, always with `JARVIS_ROOT` set to that install's root.
+A job keeps the install it was submitted with, recorded as `relay.jarvis` and
+`relay.root` in its job directory. It never runs a `jarvis` found on the site's
 `PATH`: an older one rejects the service reports and builds on the login node.
 When the root is not set up, or not at relay's pins, a `run`, `serve` or
 `install` refuses and names the setup step: `install(site=..., package={name: ...})`,
@@ -451,9 +453,12 @@ up JARVIS on <site>?". The setup installs uv (the
 one on `PATH`, else `<home>/bin/uv`, else uv's installer puts it there), then
 jarvis-cd at its pinned commit with `uv tool install`, which brings its own
 Python, then makes the root without jarvis-cd's builtin repository and clones
-clio-jarvis into it at its pinned ref. It needs the site to reach github.com.
-An update where only clio-jarvis's ref moved keeps the installed jarvis-cd and
-moves only the clio-jarvis clone. An operation the update met that pinned a
+clio-jarvis into it at its pinned ref, all in a new directory keyed by the
+pins. It needs the site to reach github.com. An update never changes what a
+submitted job runs: only once the new install is ready does `current` move to
+it, and an old install is removed by a later setup once it has been retired for
+a day, no login-host process uses it and every execution recorded against it
+has ended. An operation the update met that pinned a
 package the update changed ends once the root is updated and names the change,
 old digest to new: what you approved was the old package, so run or install it
 again.

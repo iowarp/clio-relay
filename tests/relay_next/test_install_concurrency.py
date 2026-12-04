@@ -270,22 +270,27 @@ def test_two_setups_at_once_set_the_site_up_once(tmp_path: Path) -> None:
     assert builds.read_text(encoding="utf-8").splitlines() == ["build"]
     lines = [out.strip().splitlines()[-1] for out, _ in outputs]
     assert sum('"from":"reused"' in line for line in lines) == 1, lines
-    root = Path(home) / "jarvis"
-    assert jarvis_submit.setup_result(0, outputs[0][0], site="lab") == f"{home}/bin/jarvis"
-    assert (root / "relay.pin").read_text().strip() == site_pin()
+    state = Path(home) / "jarvis"
+    current = (Path(home) / "jarvis-cd" / "current").resolve()
+    assert current.parent.name == "installs"
+    assert jarvis_submit.setup_result(0, outputs[0][0], site="lab") == f"{current}/bin/jarvis"
+    assert (current / "root" / "relay.pin").read_text().strip() == site_pin()
     calls = Path(f"{builds}.jarvis").read_text(encoding="utf-8").splitlines()
     assert calls == [
-        f"init {root}/config {root}/private {(root / 'shared').resolve()}",
+        f"init {state}/config {state}/private {(state / 'shared').resolve()}",
         "repo rm builtin",
         f"repo add {CLIO_JARVIS_URL} --ref {CLIO_JARVIS_REF}",
     ]
 
-    # A root at another setup moves clio-jarvis's clone to the ref, without a new build.
-    (root / "relay.pin").write_text("older\n")
+    # current at another install: setup points it back at the complete one for the pin,
+    # without a build, and keeps the one it replaced, which a running job may still use.
+    older = current.parent / "older"
+    (older / "root").mkdir(parents=True)
+    (older / "root" / "relay.pin").write_text("older\n")
+    (Path(home) / "jarvis-cd" / "current").unlink()
+    (Path(home) / "jarvis-cd" / "current").symlink_to(older)
     again = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
     assert again.returncode == 0, again.stderr
-    assert builds.read_text(encoding="utf-8").splitlines() == ["build"] * 2
-    assert Path(f"{builds}.jarvis").read_text(encoding="utf-8").splitlines()[3:] == [
-        "repo rm builtin",
-        f"repo update clio_jarvis --ref {CLIO_JARVIS_REF}",
-    ]
+    assert builds.read_text(encoding="utf-8").splitlines() == ["build"]
+    assert (Path(home) / "jarvis-cd" / "current").resolve() == current
+    assert (older / "relay.retired").is_file()

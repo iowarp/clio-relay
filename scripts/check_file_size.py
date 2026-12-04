@@ -55,7 +55,7 @@ RATCHET_BASELINE: dict[str, int] = {
     # Recorded again at 2.0.0a40: the live-proof fixes of a19 to a39 grew these
     # (and packages.py) while CI ran only on release tags, so the check already
     # failed at v2.0.0a39. Splitting them is tracked as its own change.
-    "src/clio_relay/adapters/local.py": 943,
+    "src/clio_relay/adapters/local.py": 941,
     "src/clio_relay/adapters/worker/adapter.py": 940,
     "src/clio_relay/jarvis_submit.py": 1439,
     "src/clio_relay/serve/runtime.py": 878,
@@ -103,7 +103,7 @@ DISTRIBUTION_TARGET_PERCENT = 90.0
 #: dropped the share below the floor, so the check already failed at 21fffaa5.
 #: 88.28 (211/239) recorded at 2.0.0a40: the live-proof fixes of a19 to a39 had
 #: dropped it below 91.70 while CI ran only on release tags.
-SRC_DISTRIBUTION_BASELINE_PERCENT = 89.81
+SRC_DISTRIBUTION_BASELINE_PERCENT = 89.84
 
 #: Same guard for tests/. May only RISE.
 #: 95.45 (105/110) after the old queue, storage and models tests were deleted.

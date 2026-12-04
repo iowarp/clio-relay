@@ -3,7 +3,7 @@
 Operations that find a site's JARVIS root not set up at the same time share one
 site-scoped approval (its binding names the site and the pins, not one job). The
 setup script takes a lock in the site's CLIO home, so a second setup waits for
-the first and reuses it (:data:`~clio_relay.jarvis_site.SETUP_SCRIPT`).
+the first and reuses it (:data:`~clio_relay.jarvis_installs.SETUP_SCRIPT`).
 
 JARVIS's own site-scope questions (which MPI, which compiler) are shared the same
 way: operations on the site that get the same question, the same ``issue_id``

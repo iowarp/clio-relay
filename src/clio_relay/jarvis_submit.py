@@ -35,9 +35,10 @@ record, never through relay's own tracking of the batch job or the scheduler.
 Relay always runs its own pinned JARVIS, by absolute path, never a ``jarvis``
 found on the site's ``PATH``: an older one would reject the service reports and
 skip JARVIS's refusal to build on the login node. :data:`SETUP_SCRIPT` puts
-jarvis-cd at :data:`JARVIS_PIN` under the CLIO site home and sets up the root
-with clio-jarvis, after the person approves it, and the site script refuses when
-the root is not set up at the pin (:func:`missing_jarvis`).
+jarvis-cd at :data:`JARVIS_PIN` under the CLIO site home with a root and
+clio-jarvis, each pin in a directory of its own so a job keeps the one it was
+submitted with, after the person approves it, and the site script refuses when
+the current root is not set up at the pin (:func:`missing_jarvis`).
 A site that needs another JARVIS names its path in the adapter's ``jarvis``
 setting (:func:`explicit_jarvis`).
 """
@@ -58,13 +59,13 @@ import yaml
 
 from clio_relay.jarvis_graph import NO_BUILTIN_ENV
 from clio_relay.jarvis_graph import PKG_TYPE as GRAPH_PKG_TYPE
+from clio_relay.jarvis_installs import SETUP_SCRIPT
 from clio_relay.jarvis_record import install_progress, scheduler_start
 from clio_relay.jarvis_site import (
     CLIO_JARVIS_REF,
     CLIO_JARVIS_URL,
     JARVIS_SOURCE,
     PACKAGES_SCRIPT,
-    SETUP_SCRIPT,
     SITE_ROOT_DIR,
     Unset,
     root_sentence,
@@ -278,11 +279,6 @@ def install_execution_id(operation_id: str) -> str:
     return f"{operation_id}-install"
 
 
-def jarvis_program(home: str) -> str:
-    """Return where :data:`SETUP_SCRIPT` installs relay's ``jarvis`` under ``home``."""
-    return posixpath.join(home, "bin", "jarvis")
-
-
 def explicit_jarvis(value: str) -> str:
     """Check an adapter's ``jarvis`` setting; empty means relay's pinned JARVIS.
 
@@ -341,7 +337,11 @@ def site_decisions(home: str) -> str:
 
 
 def site_root(home: str) -> str:
-    """Return the site's one JARVIS root, which every JARVIS call relay makes there uses."""
+    """Return the site's JARVIS state: the pipelines' config and the default shared directory.
+
+    Before each install had its own directory (:mod:`clio_relay.jarvis_installs`),
+    it was the one JARVIS root too, and a job submitted then still names it.
+    """
     return posixpath.join(home, SITE_ROOT_DIR)
 
 
@@ -385,9 +385,9 @@ def site_environment(
 ) -> dict[str, str]:
     """Return the site script's settings for ``spec`` and the CLIO site home ``home``.
 
-    Relay's pinned JARVIS there (:func:`jarvis_program`) is the one the script
-    runs, unless the site's ``jarvis`` setting names another, in the site's root
-    (:func:`site_root`), whose pin file must say :func:`~clio_relay.jarvis_site.site_pin`.
+    Relay's pinned JARVIS there (the current install's, :mod:`clio_relay.jarvis_installs`)
+    is the one the script runs, unless the site's ``jarvis`` setting names another,
+    in that install's root, whose pin file must say :func:`~clio_relay.jarvis_site.site_pin`.
     A relative ``home`` is from the home directory, as ssh's ``remote_dir`` is.
 
     The site's facts are kept beside the root: the resource graph (:func:`site_graph`, exported as
@@ -963,22 +963,22 @@ def execution_shell(
     verb: ExecutionVerb,
     execution_id: str,
     *,
-    root: str,
     pipeline: str | None = None,
     extra: Sequence[str] = (),
 ) -> str:
-    """Return ``jarvis execution <verb>`` as shell, with JARVIS from ``relay.jarvis``.
+    """Return ``jarvis execution <verb>`` as shell, with the job's JARVIS and root.
 
-    The command runs in the job directory, after ``jarvis=$(cat relay.jarvis)``.
+    The command runs in the job directory, after ``jarvis=$(cat relay.jarvis)`` and
+    the job's ``root`` (:func:`clio_relay.jarvis_installs.job_root_line`), so it
+    runs the install that submitted the job, whatever setup made current since.
     The env prefix is built apart from JARVIS's own argv, so neither moves the other.
     """
     if verb not in EXECUTION_VERBS:
         raise ValueError(f"unknown execution verb {verb!r}")
-    env = " ".join(shlex.quote(part) for part in execution_env(root))
     tail = " ".join(
         shlex.quote(part) for part in _execution_tail(verb, execution_id, pipeline, extra)
     )
-    return f'{env} "$jarvis" {tail}'
+    return f'env JARVIS_ROOT="$root" {NO_BUILTIN_ENV}=1 "$jarvis" {tail}'
 
 
 def handle_pipeline(data: Mapping[str, Any]) -> tuple[str, str]:
