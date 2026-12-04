@@ -108,15 +108,26 @@ refuse() {
   fail 69 "$3"
 }
 # Relay runs its pinned JARVIS, or the one the site's setting names by path, and never
-# looks one up on PATH, always in the site's one JARVIS root that relay set up.
+# looks one up on PATH, always in a JARVIS root that relay set up: the current install's,
+# by its real path (jarvis_installs), or the one an earlier step of this job used while
+# it is still at the pin, so a job's steps and its stop all run the install it began on.
 [ -n "$site" ] || refuse "" '' "relay has no CLIO site home here"
-root="$site/jarvis"
+root=$(cat "$job/relay.root" 2>/dev/null) || root=
+found=$(cat "$job/relay.jarvis" 2>/dev/null) || found=
+if [ -z "$pin" ] || [ -z "$root" ] || [ ! -x "$found" ] \
+  || [ "$(head -n 1 "$root/relay.pin" 2>/dev/null)" != "$pin" ] \
+  || { [ -n "$jarvis" ] && [ "$found" != "$(home "$jarvis")" ]; }; then
+  if cur=$(cd -P "$site/jarvis-cd/current" 2>/dev/null && pwd); then
+    root="$cur/root" found="$cur/bin/jarvis"
+  else
+    root="$site/jarvis" found="$site/bin/jarvis"
+  fi
+  [ -z "$jarvis" ] || found=$(home "$jarvis")
+fi
 if [ -n "$jarvis" ]; then
-  found=$(home "$jarvis")
   [ -f "$found" ] && [ -x "$found" ] \
     || refuse "$found" ',"explicit":true' "the site's jarvis setting $found is not a program"
 else
-  found="$site/bin/jarvis"
   [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "relay has not set up jarvis-cd at $site"
 fi
 got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
@@ -127,6 +138,7 @@ got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
 # would submit, so any other JARVIS makes no plan and submits unbound.
 plans=; [ -n "$jarvis" ] || [ -z "$pin" ] || plans=1
 printf '%s\n' "$found" > "$job/relay.jarvis"
+printf '%s\n' "$root" > "$job/relay.root"
 # The Python JARVIS runs with (its script's shebang), for relay's reads of JSON.
 py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
 case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
@@ -388,10 +400,14 @@ exit 0
 ``<repo>.<package>@<digest>,...`` (:func:`steps_argument`).
 
 It picks JARVIS by absolute path, never from ``PATH``: the path the site's
-setting names when it names one, else ``<$CLIO_RELAY_JARVIS_HOME>/bin/jarvis``,
-relay's pinned jarvis-cd. It runs every JARVIS call in the site's one root,
-``<$CLIO_RELAY_JARVIS_HOME>/jarvis``, whose ``relay.pin`` must say
-``$CLIO_RELAY_JARVIS_PIN`` (:func:`clio_relay.jarvis_site.site_pin`). When that
+setting names when it names one, else relay's pinned jarvis-cd in the current
+install (:mod:`clio_relay.jarvis_installs`, ``<$CLIO_RELAY_JARVIS_HOME>/jarvis-cd/current``,
+or ``bin/jarvis`` and ``jarvis`` under the home before installs had directories).
+It runs every JARVIS call in that install's root, by its real path, whose
+``relay.pin`` must say ``$CLIO_RELAY_JARVIS_PIN`` (:func:`clio_relay.jarvis_site.site_pin`),
+and writes both to the job directory (``relay.jarvis``, ``relay.root``): a later
+mode of the same job keeps them while that root is at the pin, and relay's
+``jarvis execution`` calls for the job read them. When that
 JARVIS is missing or the root is not set up at the pin it writes
 ``relay.refusal.json`` (with ``explicit`` or ``pin`` when they apply) and exits
 69. Then it recomputes each step's digest in the root
