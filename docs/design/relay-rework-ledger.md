@@ -3100,3 +3100,10 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
   - Proof, from native Windows: a bare FastAPI app with fastapi 0.165.1 answers 200 with opentelemetry-api 1.45.2, and with 1.46.0 it raises the same TypeError.
 
   No tests run locally; ruff and pyright only.
+
+
+- **A bare `spack` in exec is relay's Spack, and a light program still finds the login PATH (2.0.0a116).** In the clean stcp take, CLIO's `exec_read` Spack queries all failed. That cost it three calls before it fell back to grepping JARVIS's `installed.jsonl`.
+  - Trace (take sess_763741586ab7, 20:42–20:45Z): `env SPACK_DISABLE_LOCAL_CONFIG=1 /home/…/.clio-relay/spack/bin/spack find --json …` ? `policy_refused` (the guard names its Spack home-relative, `.clio-relay/spack/bin/spack`, while describe advertises the absolute `spack_root`). The refusal said "name the program bare". Bare `spack find …` ? exit 1, `Failed to find executable spack` from `systemd-run`. Ares has no `spack` on any PATH. A Spack query runs light, and `exec_script`'s login-shell lookup checked only `command[0]`, which under the light wrapper is `sh`, never the program inside it.
+  - Fix, in `site/scripts.py` (`found_program`), one path for ssh and the worker: the program is found past the light wrapper and an `env NAME=VALUE` prefix. A bare `spack` is relay's Spack at `<remote_dir>/spack` (`facts.jarvis.spack_root`) when it is there, as a bare `jarvis` is relay's JARVIS. Any other bare program that the non-login PATH lacks runs as the login shell finds it, with its arguments as `"$@"`. The guard is unchanged: bare stays the one accepted name, and now it works. describe's `jarvis.note` says so.
+
+  No tests run locally; ruff and pyright only.

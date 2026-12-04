@@ -624,6 +624,56 @@ def relay_jarvis(
     return [*argv[:at], *jarvis_command(remote_dir, jarvis, graph), *argv[at + 1 :]]
 
 
+_FIND_PROGRAM = (
+    'case "$1" in */*) ;; *)\n'
+    '  case "$(command -v -- "$1" 2>/dev/null)" in /*) ;; *)\n'
+    "    if command -v bash >/dev/null 2>&1; then\n"
+    '      set -- bash -lc \'"$@"\' relay-exec "$@"\n'
+    "    fi ;;\n"
+    "  esac ;;\n"
+    "esac\n"
+    'exec "$@"\n'
+)
+
+
+def _program_index(argv: Sequence[str]) -> int:
+    """Return where the program sits in ``argv``: past the light wrapper and ``env NAME=VALUE``."""
+    at = 4 if argv[:2] == ["sh", "-c"] and argv[3:4] == ["clio-light"] else 0
+    if argv[at : at + 1] == ["env"]:
+        at += 1
+        while at < len(argv) and "=" in argv[at] and not argv[at].startswith("-"):
+            at += 1
+    return at
+
+
+def found_program(command: Sequence[str], remote_dir: str | None = None) -> list[str]:
+    """Return ``command`` with its program found the way a person's login finds it.
+
+    A bare program that is not a file on the non-login ``PATH``, such as Lmod's
+    ``module`` shell function or a Spack a login profile puts on the ``PATH``,
+    runs in a login shell, which defines it; the login shell gets the arguments
+    as ``"$@"``, so it never parses them again. This holds for the program
+    after the light wrapper (:func:`clio_relay.login_load.light_argv`) and after
+    ``env NAME=VALUE`` too. With ``remote_dir``, a bare ``spack`` is relay's
+    Spack (``<remote_dir>/spack``, ``facts.jarvis.spack_root``) when it is there,
+    as a bare ``jarvis`` is relay's JARVIS.
+    """
+    argv = list(command)
+    at = _program_index(argv)
+    if at >= len(argv) or "/" in argv[at]:
+        return argv
+    spack = ""
+    if remote_dir is not None:
+        home = remote_dir.rstrip("/") or "/"
+        spack = (
+            f"SR={root_expression(posixpath.join(home, jarvis_submit.SPACK_DIR))}\n"
+            'if [ "$1" = spack ] && [ -x "$SR/bin/spack" ]; then\n'
+            '  shift; set -- "$SR/bin/spack" "$@"\n'
+            "fi\n"
+        )
+    return [*argv[:at], "sh", "-c", spack + _FIND_PROGRAM, "relay-exec", *argv[at:]]
+
+
 def exec_script(
     command: Sequence[str], remote_dir: str | None = None, jarvis: str = "", graph: str = ""
 ) -> str:
@@ -633,25 +683,15 @@ def exec_script(
     call ended, timed out or was cancelled, or the connection dropped, the
     watchdog stops the command's process group.
 
-    A program that is not a file on the ssh session's PATH, such as Lmod's
-    ``module`` shell function, runs in a login shell, which defines it. The
-    login shell gets the arguments as ``"$@"``, so it never parses them again.
-    With ``remote_dir``, a bare ``jarvis`` is relay's JARVIS (:func:`relay_jarvis`).
+    The program is found as :func:`found_program` says. With ``remote_dir``, a
+    bare ``jarvis`` is relay's JARVIS (:func:`relay_jarvis`).
     """
     if remote_dir is not None:
         command = relay_jarvis(command, remote_dir, jarvis, graph)
-    joined = shlex.join(list(command))
-    program = shlex.quote(command[0])
+    joined = shlex.join(found_program(command, remote_dir))
     return (
         'cd "$HOME" 2>/dev/null\n'
         f"set -- {joined}\n"
-        f"case {program} in */*) ;; *)\n"
-        f'  case "$(command -v -- {program} 2>/dev/null)" in /*) ;; *)\n'
-        "    if command -v bash >/dev/null 2>&1; then\n"
-        '      set -- bash -lc \'"$@"\' relay-exec "$@"\n'
-        "    fi ;;\n"
-        "  esac ;;\n"
-        "esac\n"
         "exec 3<&0\n"
         "if command -v setsid >/dev/null 2>&1; then\n"
         '  setsid "$@" </dev/null 3<&- &\n'

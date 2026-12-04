@@ -211,7 +211,8 @@ only commands that read:
   list +json` and `jarvis rg skill show <name> +json`. On an ssh site a bare
   `jarvis` is relay's JARVIS with the site's record;
 - Spack queries: `spack find`, `spack info`, `spack spec` (see Spack on a
-  guarded site, below).
+  guarded site, below). On an ssh site a bare `spack` is relay's Spack
+  (`facts.jarvis.spack_root`) once relay has prepared it.
 
 A program must be named bare, so that a file called `/tmp/x/ls` cannot pass as
 `ls`. Add a site's own read-only tools in `guard.yaml` (below).
@@ -329,11 +330,14 @@ sites:
 `exec` runs Spack's read-only queries, `spack find`, `spack info` and
 `spack spec`, with a bare `spack` or one listed under `spack` in `guard.yaml`
 (by default the CLIO Spack, `.clio-relay/spack/bin/spack` from the home
-directory). An `env SPACK_DISABLE_LOCAL_CONFIG=1` in front is allowed. Options
-that name another configuration or environment (`-C`, `-e`, `-D`) are refused:
-a configuration there could add a package repository, and `spack info` loads
-a repository's package code. A Spack query runs at the lowest priority on the
-login node, under a CPU quota and a memory cap.
+directory). An `env SPACK_DISABLE_LOCAL_CONFIG=1` in front is allowed. On an
+ssh site a bare `spack` runs relay's Spack, `facts.jarvis.spack_root`, when
+relay has prepared it there, and otherwise the `spack` the person's login
+shell finds; so name it bare, even where the site's `PATH` has no Spack.
+Options that name another configuration or environment (`-C`, `-e`, `-D`) are
+refused: a configuration there could add a package repository, and `spack
+info` loads a repository's package code. A Spack query runs at the lowest
+priority on the login node, under a CPU quota and a memory cap.
 
 A command that is not read-only, such as preparing the CLIO Spack checkout,
 runs only as an approved plan. The tool sends the exact argument list with a
