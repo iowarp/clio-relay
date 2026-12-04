@@ -244,7 +244,7 @@ Relay adds two things PSI/J does not have: the list of inputs (RL16), and on a g
 
 `serve` answers the seven questions in `plans/remote-visualization-scope.md`. Each decision names the question it answers.
 
-**RL19. A service is a job with ports.** A service spec is a job spec plus the ports the service listens on, each with a name and a protocol (`tcp`, `http`, `ws` or `mcp`), a health path, and a lifetime: bound to another job, or until stopped, with an optional idle release. Today's `ServiceRuntimeSpec` and gateway sessions become this. (Question 1: a service, not only a job.)
+**RL19. A service is a job with ports.** A service spec is a job spec plus the ports the service listens on, each with a name and a protocol (`tcp`, `http`, `ws` or `mcp`), a health path, and a lifetime: bound to another job, or until stopped, with an optional idle release. A bound service outlives its job (it records when the job ended, so a view can show the last output) until it is closed, idles out, reaches its walltime, or passes an optional hold the caller sets. Today's `ServiceRuntimeSpec` and gateway sessions become this. (Question 1: a service, not only a job.)
 
 **RL20. frp is the rendezvous.** An frp client starts beside the service and dials the rendezvous host. The desktop side binds a loopback port to it. A WebSocket rides it unchanged. (Question 2.)
 

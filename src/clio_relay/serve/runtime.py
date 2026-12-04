@@ -15,6 +15,7 @@ import json
 import logging
 import shlex
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -176,6 +177,12 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         self, site: Any, adapter: Any, record: OperationRecord
     ) -> tuple[JobStatus, Endpoint | None]:
         """Observe a service, and bring its desktop port up once it answers."""
+        status, endpoint = await self._status(site, adapter, record)
+        return self._marked(self._plan(record.operation_id), status), endpoint
+
+    async def _status(
+        self, site: Any, adapter: Any, record: OperationRecord
+    ) -> tuple[JobStatus, Endpoint | None]:
         await self.resume()
         plan = self._plan(record.operation_id)
         self._adapters[plan.operation_id] = adapter
@@ -208,6 +215,10 @@ class ServeRuntime(ForwardCare, ForwardOwning):
 
     async def stop(self, site: Any, adapter: Any, record: OperationRecord) -> JobStatus:
         """Close the desktop port, then stop the service with its grace period."""
+        status = await self._stop(adapter, record)
+        return self._marked(self._plan(record.operation_id), status)
+
+    async def _stop(self, adapter: Any, record: OperationRecord) -> JobStatus:
         await self.resume()
         plan = self._plan(record.operation_id)
         if plan.final is not None:
@@ -791,17 +802,45 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         return f"{len(mount.tools)} tools mounted under {mount.prefix}"
 
     async def _follow_binding(self, plan: ServePlan, adapter: Any) -> None:
+        """Hold the service once the job it is bound to ends; stop it when its hold passes.
+
+        The service stays up after that job, so a view can show the job's last output:
+        until it is closed, its idle release passes, its own walltime ends, or the
+        ``hold_after_bound`` the caller chose passes. Relay sets no hold of its own.
+        """
         if not plan.bound_to or plan.stop_requested_at is not None:
             return
-        bound = self.records.get(plan.bound_to)
-        if bound is None or not bound.state.final:
+        if plan.bound_ended_at is None:
+            bound = self.records.get(plan.bound_to)
+            if bound is None or not bound.state.final:
+                return
+            plan.bound_ended_at = bound.history[-1].at if bound.history else utc_now()
+            self._save(plan)
+        held = (
+            f"the job it is bound to ({plan.bound_to}) ended at {plan.bound_ended_at:%H:%M:%S} UTC"
+        )
+        hold = plan.hold_after_bound_s
+        if hold is None or (utc_now() - plan.bound_ended_at).total_seconds() < hold:
+            until = (
+                f"; held until {plan.bound_ended_at + timedelta(seconds=hold):%H:%M:%S} UTC"
+                if hold
+                else ""
+            )
+            self.notes[plan.operation_id] = f"{held}; the service stays up for viewing{until}"
             return
         plan.stop_requested_at = utc_now()
-        self.notes[plan.operation_id] = f"stopping: the job it is bound to ({plan.bound_to}) ended"
+        self.notes[plan.operation_id] = f"stopping: {held} and its hold of {int(hold)} s passed"
         self._save(plan)
         await self._close_desktop(plan)
         if plan.handle is not None:
             await self._request_stop(plan, adapter, plan.handle)
+
+    @staticmethod
+    def _marked(plan: ServePlan, status: JobStatus) -> JobStatus:
+        """Carry ``bound_ended_at`` on every status, so the record and the card show it."""
+        if plan.bound_ended_at is None or status.bound_ended_at is not None:
+            return status
+        return status.model_copy(update={"bound_ended_at": plan.bound_ended_at})
 
     # Stopping
 

@@ -145,6 +145,13 @@ class JobStatus(BaseModel):
             "None while it waits or when the scheduler does not say"
         ),
     )
+    bound_ended_at: datetime | None = Field(
+        default=None,
+        description=(
+            "For a service bound to a job (lifetime.bound_to): when that job ended. The "
+            "service stays up after it, so a view can show the job's last output"
+        ),
+    )
     components: list[dict[str, Any]] = Field(
         default_factory=list[dict[str, Any]],
         description=(

@@ -492,6 +492,9 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "time_limit_s": None if walltime is None else int(walltime),
         "started_at": started.isoformat() if started else None,
         "ended_at": ended.isoformat() if ended else None,
+        "bound_ended_at": (record.result or {}).get("bound_ended_at")
+        if record.kind == "serve"
+        else None,
         "queue": (
             {
                 "reason": queue.get("reason"),
@@ -587,6 +590,7 @@ def command_snapshot(
         "time_limit_s": _seconds(directives.get("time")),
         "started_at": None,
         "ended_at": None,
+        "bound_ended_at": None,
         "queue": None,
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,

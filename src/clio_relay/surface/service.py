@@ -868,6 +868,7 @@ class RelayService:
                 "components",
                 "outcomes",
                 "started_at",
+                "bound_ended_at",
             ):
                 result.pop(key, None)
                 if getattr(status, key):

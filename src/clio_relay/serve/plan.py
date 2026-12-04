@@ -119,6 +119,11 @@ class ServePlan(BaseModel):
     handle: JobHandle | None = None
     job_dir: str | None = None
     bound_to: str | None = None
+    hold_after_bound_s: float | None = None
+    bound_ended_at: datetime | None = Field(
+        default=None,
+        description="When the job it is bound to ended; the service stays up after it",
+    )
     idle_release_s: float | None = None
     ssh_argv: list[str] = Field(default_factory=list[str])
     forward_in_relay: bool = Field(
