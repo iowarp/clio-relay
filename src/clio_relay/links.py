@@ -474,6 +474,10 @@ class Link:
                 last = str(exc) or type(exc).__name__
             else:
                 return
+            if SITE_GONE in (self.said() or ""):
+                # The site's end announces ready only once its proxies are taken, so
+                # waiting longer can't bring up a link to an end that is not there.
+                raise self._failed(f"found nothing registered on the site's end ({last})")
             if time.monotonic() >= deadline:
                 raise self._failed(f"did not come up in {timeout_s:g} s ({last})")
             time.sleep(0.2)
