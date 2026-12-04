@@ -395,6 +395,12 @@ async def refused(
         operation_id=operation_id,
         message=f"{CHANGED}\n\nWhat changed:\n{listed}\n\n{message}",
         binding=binding,
+        title=f"Submit the changed plan on {site.title}",
+        yes=(
+            f"Relay submits the job with the changed plan, sealed as "
+            f"{str(plan.get('plan_sha256'))[:12]}: {'; '.join(line.strip() for line in what)}."
+        ),
+        no="Nothing is submitted and nothing is spent.",
         plain=False,
     )
     with service.operations.locked(operation_id):

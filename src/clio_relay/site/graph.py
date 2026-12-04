@@ -160,11 +160,9 @@ def sized(plan: Mapping[str, Any]) -> str | None:
     keys = ("cores_per_rank", "cpus_per_task", "threads_per_core")
     cores, cpus, tpc = (record.get(k) for k in keys)
     if cpus is None:
-        return (
-            f"Slurm CPUs per rank for {cores} cores per rank: "
-            f"{record.get('unknown') or 'not known yet'}"
-        )
-    if isinstance(tpc, int):
+        asked = f" for {cores} cores per rank" if cores is not None else ""
+        return f"Slurm CPUs per rank{asked}: {record.get('unknown') or 'not known yet'}"
+    if isinstance(tpc, int) and cores is not None:
         graph = record.get("graph") or "the resource graph"
         return (
             f"Slurm CPUs per rank: {cores} cores x {tpc} threads per core = {cpus} "

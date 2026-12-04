@@ -89,7 +89,8 @@ def script_request(plan: dict[str, Any]) -> str:
     custom: object = document.get("custom_attributes")
     if isinstance(custom, dict):
         for key, value in sorted(cast(dict[str, Any], custom).items()):
-            asked.append(f"{key} {json.dumps(value)}")
+            if value is not None:
+                asked.append(f"{key} {json.dumps(value)}")
     return "Job description asks the scheduler for: " + ", ".join(asked) if asked else ""
 
 

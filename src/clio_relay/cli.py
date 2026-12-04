@@ -522,11 +522,15 @@ def site_clean(
     async def approved(service: RelayService, planned: dict[str, Any]) -> bool:
         if yes:
             return True
+        title, yes_text, no_text = cleaning.plan_meanings(planned)
         ask = await service.ask_provider.approve(
             site=service.site(site_id),
             operation_id=None,
             message=cleaning.describe_plan(planned),
             binding={"action": "site_clean", **planned},
+            title=title,
+            yes=yes_text,
+            no=no_text,
             plain=False,
         )
         if service.asks.get(ask.ask_id) is None:

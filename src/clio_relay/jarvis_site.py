@@ -27,7 +27,7 @@ from typing import Any, NamedTuple, cast
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
-JARVIS_PIN = "43ee7bd098861bc2121f460b95502c672c26ea88"
+JARVIS_PIN = "9b92688d6b9cf8013beb7d4d5991cbbe9ce7f7e6"
 """The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: one graph per site)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
@@ -113,6 +113,28 @@ def pin_words(pin: str) -> str:
         else f"the jarvis program {jarvis}"
     )
     return f"{said} with clio-jarvis {ref[:12]}" if ref else said
+
+
+def _said_ref(value: str, width: int) -> str:
+    return value[:width] if re.fullmatch(r"[0-9a-f]{40}", value) else value
+
+
+def pin_change(unset: Unset) -> str:
+    """What moving the root from ``unset.at`` to ``unset.want`` changes, part by part."""
+    want = pin_parts(unset.want)
+    at = pin_parts(unset.at) if unset.at else {"jarvis_cd": "", "clio_jarvis": ""}
+    said: list[str] = []
+    for name, key, width in (("jarvis-cd", "jarvis_cd", 8), ("clio-jarvis", "clio_jarvis", 12)):
+        old, new = at[key], want[key]
+        if not new:
+            continue
+        if old == new:
+            said.append(f"{name} {_said_ref(old, width)} unchanged")
+        elif old:
+            said.append(f"{name} {_said_ref(old, width)} → {_said_ref(new, width)}")
+        else:
+            said.append(f"{name} {_said_ref(new, width)} (new)")
+    return ", ".join(said)
 
 
 def root_sentence(site: str, unset: Unset) -> str:

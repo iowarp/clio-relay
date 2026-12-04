@@ -151,7 +151,7 @@ def elicit_request(ask: Ask, *, reads_meta: bool) -> mcp_types.ElicitRequest:
     if ask.kind == "url":
         return mcp_types.ElicitRequest(
             params=mcp_types.ElicitRequestURLParams(
-                message=ask.message, url=ask.url or "", elicitation_id=ask.ask_id
+                message=ask.message, url=ask.address or "", elicitation_id=ask.ask_id
             )
         )
     return mcp_types.ElicitRequest(
@@ -163,25 +163,32 @@ def elicit_request(ask: Ask, *, reads_meta: bool) -> mcp_types.ElicitRequest:
     )
 
 
-def input_required(
-    asks: list[Ask], request_state: str, *, reads_meta: bool
-) -> mcp_types.InputRequiredResult:
-    """The modern input request for ``asks``, with their ``_meta`` on the result.
+def asks_meta(asks: list[Ask], **beside: Any) -> dict[str, Any]:
+    """The ``_meta`` that carries ``asks``' typed data, with ``beside`` (a job card, say) on top.
 
-    The 2026-07-28 schema gives an embedded input request no ``_meta``, so each
-    ask's typed data (a job card, say) rides on the result's own ``_meta``.
+    The 2026-07-28 schema gives an embedded input request no ``_meta``, so every
+    result that carries input requests (an ``InputRequiredResult``, a task's
+    ``tasks/get``) carries its asks' :data:`ASK_META` and :data:`CHOICE_META` here,
+    merged by ask id so each ask's entry survives beside the others'.
     """
-    requests: dict[str, Any] = {
-        ask.ask_id: elicit_request(ask, reads_meta=reads_meta) for ask in asks
-    }
     meta: dict[str, Any] = {}
     for ask in asks:
         for key, value in (ask.meta or {}).items():
             if key in _BY_ASK and isinstance(meta.get(key), dict) and isinstance(value, dict):
-                # Keyed by ask id, so each ask's options survive beside the others'.
                 meta[key] = {**meta[key], **cast(dict[str, Any], value)}
             else:
                 meta[key] = value
+    return {**meta, **beside}
+
+
+def input_required(
+    asks: list[Ask], request_state: str, *, reads_meta: bool
+) -> mcp_types.InputRequiredResult:
+    """The modern input request for ``asks``, their ``_meta`` on the result (:func:`asks_meta`)."""
+    requests: dict[str, Any] = {
+        ask.ask_id: elicit_request(ask, reads_meta=reads_meta) for ask in asks
+    }
+    meta = asks_meta(asks)
     return mcp_types.InputRequiredResult(
         input_requests=requests,
         request_state=request_state,
@@ -194,7 +201,7 @@ async def elicit_inline(ctx: Context, ask: Ask) -> mcp_types.ElicitResult:
     request = elicit_request(ask, reads_meta=reads_ask_meta(ctx))
     if isinstance(request.params, mcp_types.ElicitRequestURLParams):
         return await ctx.session.elicit_url(
-            message=request.params.message, url=ask.url or "", elicitation_id=ask.ask_id
+            message=request.params.message, url=ask.address or "", elicitation_id=ask.ask_id
         )
     return await ctx.session.send_request(request, mcp_types.ElicitResult)
 
@@ -250,7 +257,10 @@ def ask_view(ask: Ask) -> dict[str, Any]:
         "detail": ask_detail(ask),
     }
     if ask.kind == "url":
-        shown["url"] = ask.url
+        if ask.url:
+            shown["url"] = ask.url
+        if ask.listen_url:
+            shown["listen_url"] = ask.listen_url
         shown["completed"] = ask.completed_at is not None
     if comment := (ask.answer or {}).get("comment"):
         shown["comment"] = str(comment)

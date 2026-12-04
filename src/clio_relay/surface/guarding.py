@@ -6,7 +6,8 @@ import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, charge_steps, explain_approval
+from clio_relay.adapters.charge import Charge, charge_steps
+from clio_relay.adapters.hooks import Ask, GuardDecision
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.spec import Layout, PackageRef
 from clio_relay.sites.models import SiteEntry
@@ -218,13 +219,10 @@ async def review_asks(
                 "site": site.id,
                 "spec_digest": record.spec_digest,
             },
-            plain=False,
-        )
-        explain_approval(
-            ask,
             title=_review_title(review["binding"], site),
             yes="Relay runs what was reviewed.",
             no="Nothing runs and nothing is spent.",
+            plain=False,
         )
         service.asks.put(ask.ask_id, ask)
         asks.append(ask)

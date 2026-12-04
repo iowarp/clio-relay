@@ -337,12 +337,12 @@ async def test_globus_redirect_sign_in(
     stub = GlobusStub()
     _stubbed(provider, stub.handler)
     ask = await _identity_ask(service, "globus")
-    assert ask.url is not None
+    assert ask.listen_url is not None
     with httpx.Client(timeout=30) as client:
-        page = client.get(ask.url)
+        page = client.get(ask.listen_url)
         assert "Sign in with Globus" in page.text
-        assert submit(ask.url, "start", client=client).status_code == 303
-        page = client.get(ask.url)
+        assert submit(ask.listen_url, "start", client=client).status_code == 303
+        page = client.get(ask.listen_url)
         link = page.text.split("href='", 1)[1].split("'", 1)[0].replace("&amp;", "&")
         assert link.startswith(f"{AUTH}/v2/oauth2/authorize?")
         state = stub.remember(link)
@@ -384,23 +384,23 @@ async def test_globus_paste_sign_in(
     stub = GlobusStub()
     _stubbed(provider, stub.handler)
     ask = await _identity_ask(service, "globus")
-    assert ask.url is not None
-    assert submit(ask.url, "start").status_code == 303
-    page = httpx.get(ask.url, timeout=30)
+    assert ask.listen_url is not None
+    assert submit(ask.listen_url, "start").status_code == 303
+    page = httpx.get(ask.listen_url, timeout=30)
     assert "name='value'" in page.text and "Finish sign-in" in page.text
     link = page.text.split("href='", 1)[1].split("'", 1)[0].replace("&amp;", "&")
     stub.remember(link)
     assert parse_qs(urlsplit(link).query)["redirect_uri"] == [f"{AUTH}/v2/web/auth-code"]
-    wrong = submit(ask.url, "code", "not-the-code")
+    wrong = submit(ask.listen_url, "code", "not-the-code")
     assert wrong.status_code == 303
-    assert "Globus refused the code" in httpx.get(ask.url, timeout=30).text
+    assert "Globus refused the code" in httpx.get(ask.listen_url, timeout=30).text
     assert _completed(service, ask.ask_id) is None
     # A failed sign-in starts again from the page.
-    assert submit(ask.url, "start").status_code == 303
-    page = httpx.get(ask.url, timeout=30)
+    assert submit(ask.listen_url, "start").status_code == 303
+    page = httpx.get(ask.listen_url, timeout=30)
     link = page.text.split("href='", 1)[1].split("'", 1)[0].replace("&amp;", "&")
     stub.remember(link)
-    done = submit(ask.url, "code", "the-code")
+    done = submit(ask.listen_url, "code", "the-code")
     assert done.status_code == 200 and "Signed in" in done.text
     assert stub.redirects == [f"{AUTH}/v2/web/auth-code"]
     assert _completed(service, ask.ask_id) is not None
@@ -412,9 +412,9 @@ async def test_globus_without_a_client_says_so(relay_paths: RelayPaths) -> None:
     add_site(relay_paths)
     service = RelayService(relay_paths)
     ask = await _identity_ask(service, "globus")
-    assert ask.url is not None
-    assert submit(ask.url, "start").status_code == 303
-    assert "CLIO_RELAY_GLOBUS_CLIENT_ID" in httpx.get(ask.url, timeout=30).text
+    assert ask.listen_url is not None
+    assert submit(ask.listen_url, "start").status_code == 303
+    assert "CLIO_RELAY_GLOBUS_CLIENT_ID" in httpx.get(ask.listen_url, timeout=30).text
     assert _completed(service, ask.ask_id) is None
     await service.close()
 
@@ -502,9 +502,9 @@ async def test_github_device_sign_in(
     stub = GitHubStub(["authorization_pending", "slow_down", "authorization_pending", "done"])
     _stubbed(provider, stub.handler)
     ask = await _identity_ask(service, "github")
-    assert ask.url is not None
-    assert submit(ask.url, "start").status_code == 303
-    page = httpx.get(ask.url, timeout=30)
+    assert ask.listen_url is not None
+    assert submit(ask.listen_url, "start").status_code == 303
+    page = httpx.get(ask.listen_url, timeout=30)
     if _completed(service, ask.ask_id) is None:
         assert "WDJB-MJHT" in page.text
     eventually(lambda: _completed(service, ask.ask_id), "the device sign-in")
@@ -529,10 +529,11 @@ async def test_github_declined_on_github(
     provider = provider_of(service)
     _stubbed(provider, GitHubStub(["access_denied"]).handler)
     ask = await _identity_ask(service, "github")
-    assert ask.url is not None
-    assert submit(ask.url, "start").status_code == 303
+    assert ask.listen_url is not None
+    assert submit(ask.listen_url, "start").status_code == 303
     eventually(
-        lambda: "declined on GitHub" in httpx.get(ask.url or "", timeout=30).text, "the refusal"
+        lambda: "declined on GitHub" in httpx.get(ask.listen_url or "", timeout=30).text,
+        "the refusal",
     )
     current = service.asks.get(ask.ask_id)
     assert current is not None and current.state == "pending" and current.completed_at is None
@@ -571,11 +572,11 @@ async def test_github_expired_code_is_asked_again(
     stub = GitHubStub(["authorization_pending", "expired_token", "authorization_pending"])
     _stubbed(provider, stub.handler)
     ask = await _identity_ask(service, "github")
-    assert ask.url is not None
-    assert submit(ask.url, "start").status_code == 303
+    assert ask.listen_url is not None
+    assert submit(ask.listen_url, "start").status_code == 303
 
     def new_code_page() -> str | None:
-        text = httpx.get(ask.url or "", timeout=30).text
+        text = httpx.get(ask.listen_url or "", timeout=30).text
         return text if "NEW2-CODE" in text else None
 
     page = eventually(new_code_page, "the new code on the page")
@@ -626,8 +627,8 @@ async def test_device_flow_on_the_providers_page_is_polled(relay_paths: RelayPat
         add_site(relay_paths)
         service = RelayService(relay_paths)
         ask = await _identity_ask(service, "devstub")
-        assert ask.url is not None
-        assert submit(ask.url, "start").status_code == 303
+        assert ask.listen_url is not None
+        assert submit(ask.listen_url, "start").status_code == 303
         eventually(lambda: _completed(service, ask.ask_id), "the device sign-in")
         assert _DeviceStub.begun == ["CODE-1", "CODE-2"]
         assert _DeviceStub.polled == ["CODE-2", "CODE-2", "CODE-2"]

@@ -83,10 +83,10 @@ from clio_relay import (
     jarvis_submit,
 )
 from clio_relay.adapters.base import BaseAdapter
-from clio_relay.adapters.hooks import Ask, explain_approval
+from clio_relay.adapters.hooks import Ask
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
-from clio_relay.jarvis_site import Unset, pin_parts, root_sentence
+from clio_relay.jarvis_site import Unset, pin_change, pin_parts, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -255,6 +255,9 @@ async def ask_install(
         else:
             package = _what(job_of(record))
             runs = record.kind != "install"
+            title, yes, no = install_wording.install_meanings(
+                report, site=site.title, package=package, names=names, run=runs
+            )
             approval = await provider.approve(
                 site=site,
                 operation_id=operation_id,
@@ -272,12 +275,11 @@ async def ask_install(
                     "kind": SOFTWARE_KIND,
                     BUILD_KEY: sorted(missing_keys),
                 },
+                title=title,
+                yes=yes,
+                no=no,
                 plain=False,
             )
-            title, yes, no = install_wording.install_meanings(
-                report, site=site.title, package=package, names=names, run=runs
-            )
-            explain_approval(approval, title=title, yes=yes, no=no)
             service.asks.put(approval.ask_id, approval)
             asks.append(approval)
         with service.asks.locked(site_lock_id(site.id)):
@@ -324,6 +326,9 @@ async def ask_install(
                     "kind": JARVIS_KIND,
                     "jarvis": jarvis_submit.site_pin(),
                 },
+                title=f"{verb} JARVIS on {site.title}",
+                yes=f"{pin_change(unset)}. {how}.",
+                no=f"JARVIS on {site.title} stays as it is.",
                 plain=False,
             )
             return _hold(service, operation_id, state, [ask], refusal.message)

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
-from fastmcp.tools import ToolResult
+from fastmcp.tools import FunctionTool, ToolResult
+from fastmcp.utilities.tasks import TaskConfig
 
 from clio_relay.jarvis_plan import TERMINAL
 from clio_relay.jobs.records import OperationRecord, OperationState
@@ -34,6 +36,27 @@ CHANGE = mcp_types.ToolAnnotations(
 START = mcp_types.ToolAnnotations(
     read_only_hint=False, destructive_hint=False, open_world_hint=False
 )
+TASK_POLL_INTERVAL_MS = 2000
+
+
+def task_optional(
+    fn: Any, name: str, title: str, *, meta: dict[str, Any] | None = None
+) -> FunctionTool:
+    """A start tool a client of the tasks extension may run as a task."""
+    tool = FunctionTool.from_function(
+        fn,
+        name=name,
+        title=title,
+        annotations=START,
+        meta=meta,
+        task=TaskConfig(
+            mode="optional", poll_interval=timedelta(milliseconds=TASK_POLL_INTERVAL_MS)
+        ),
+    )
+    # Tasks are the 2026-07-28 extension only. A 2025-11-25 client gets the
+    # handle path, so its listing must not claim core task support.
+    tool.execution = mcp_types.ToolExecution(task_support="forbidden")
+    return tool
 
 
 def text(value: dict[str, Any]) -> str:

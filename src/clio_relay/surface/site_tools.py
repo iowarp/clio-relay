@@ -67,11 +67,15 @@ async def _approve(service: RelayService, planned: dict[str, Any]) -> Ask:
     if found:
         ask = found[0]
     else:
+        title, yes, no = cleaning.plan_meanings(planned)
         ask = await service.ask_provider.approve(
             site=service.site(str(planned["site"])),
             operation_id=None,
             message=cleaning.describe_plan(planned),
             binding=binding,
+            title=title,
+            yes=yes,
+            no=no,
             plain=False,
         )
         if service.asks.get(ask.ask_id) is None:

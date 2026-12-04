@@ -462,6 +462,16 @@ def describe_plan(planned: dict[str, Any]) -> str:
     )
 
 
+def plan_meanings(planned: dict[str, Any]) -> tuple[str, str, str]:
+    """A clean approval's title, and what approving and declining it do."""
+    site = planned["site"]
+    return (
+        f"Clean {site}",
+        f"Relay stops its processes on {site} and deletes {', '.join(planned['targets'])}.",
+        f"Relay cleans nothing on {site}.",
+    )
+
+
 async def clean(service: RelayService, planned: dict[str, Any]) -> dict[str, Any]:
     """Stop the site's relay processes, remove the deployment, then the local state.
 

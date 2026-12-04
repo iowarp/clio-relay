@@ -203,17 +203,17 @@ async def test_a_stray_prompt_becomes_a_page(relay_paths: RelayPaths, answer: st
     env = askpass.environment(site="fx", operation_id="op-stray", state_dir=relay_paths.state_dir)
     running = asyncio.create_task(asyncio.to_thread(_helper, env, "Password: "))
     ask = await asyncio.to_thread(eventually, lambda: _prompt_ask(service, "fx"), "the ask")
-    assert ask.operation_id == "op-stray" and ask.url is not None
-    page = await asyncio.to_thread(httpx.get, ask.url, timeout=30)
+    assert ask.operation_id == "op-stray" and ask.listen_url is not None
+    page = await asyncio.to_thread(httpx.get, ask.listen_url, timeout=30)
     assert "Password:" in page.text and "type='password'" in page.text
     prompt_id = hidden_fields(page.text)["prompt_id"]
     if answer is None:
         posted = await asyncio.to_thread(
-            submit, ask.url, "prompt_decline", extra={"prompt_id": prompt_id}
+            submit, ask.listen_url, "prompt_decline", extra={"prompt_id": prompt_id}
         )
     else:
         posted = await asyncio.to_thread(
-            submit, ask.url, "prompt", answer, extra={"prompt_id": prompt_id}
+            submit, ask.listen_url, "prompt", answer, extra={"prompt_id": prompt_id}
         )
     assert posted.status_code in (200, 303)
     done = await running
@@ -244,8 +244,8 @@ async def test_an_askpass_sign_in_runs_from_the_page(relay_paths: RelayPaths) ->
         provider = provider_of(service)
         need = SignInNeed(provider="fx-ssh", message="Sign in to fx")
         ask = await provider.url(site=service.site("fx"), operation_id=None, need=need)
-        assert ask.binding["mode"] == "askpass" and ask.url is not None
-        url = ask.url
+        assert ask.binding["mode"] == "askpass" and ask.listen_url is not None
+        url = ask.listen_url
         first = await asyncio.to_thread(httpx.get, url, timeout=30)
         assert "Start sign-in" in first.text
         assert (await asyncio.to_thread(submit, url, "start")).status_code == 303

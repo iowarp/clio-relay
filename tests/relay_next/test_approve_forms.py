@@ -135,7 +135,9 @@ def test_an_approval_says_what_each_answer_does() -> None:
         requested_schema=approve_schema(),
     )
     explain_approval(plain, title="t", yes="y", no="n")
-    assert plain.requested_schema == approve_schema() and plain.meta is None
+    shown = (plain.requested_schema or {})["properties"]["approve"]
+    assert shown == {**approve_schema()["properties"]["approve"], "title": "t", "description": "y"}
+    assert plain.meta is None
 
 
 def test_two_choices_on_one_ask_keep_both() -> None:

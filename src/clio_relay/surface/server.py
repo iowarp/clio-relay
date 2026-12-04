@@ -14,7 +14,6 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from typing import Annotated, Any, Literal
 
 import mcp_types
@@ -25,8 +24,8 @@ from fastmcp.server.extensions import (
     ServerExtension,
     read_client_extension_settings,
 )
-from fastmcp.tools import FunctionTool, InputRequiredToolResult, ToolResult
-from fastmcp.utilities.tasks import TASKS_EXTENSION_ID, TaskConfig
+from fastmcp.tools import InputRequiredToolResult, ToolResult
+from fastmcp.utilities.tasks import TASKS_EXTENSION_ID
 from fastmcp_tasks import wire_production
 from fastmcp_tasks.models import (
     MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -57,6 +56,7 @@ from clio_relay.surface.changes import ServerChanges
 from clio_relay.surface.elicit import (
     answer_response,
     ask_mode,
+    asks_meta,
     elicit_document,
     elicit_inline,
     elicitation_modes,
@@ -84,8 +84,14 @@ from clio_relay.surface.package_tool import packages as packages_op
 from clio_relay.surface.progress import latest_note
 from clio_relay.surface.read_tools import install as install_read_tools
 from clio_relay.surface.results import CHANGE as _CHANGE
-from clio_relay.surface.results import OPERATION_META, operation_result, record_result, text
-from clio_relay.surface.results import START as _START
+from clio_relay.surface.results import (
+    OPERATION_META,
+    TASK_POLL_INTERVAL_MS,
+    operation_result,
+    record_result,
+    task_optional,
+    text,
+)
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.surface.site_tools import install as install_site_tools
@@ -96,7 +102,7 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2026-07-28"
 TASK_TTL_MS = 7 * 24 * 3600 * 1000
-TASK_POLL_INTERVAL_MS = 2000
+_CONFIRMS: dict[str, Any] = {job_card.CONFIRM_META: job_card.CONFIRM_TOOL}
 TASK_TOOLS = frozenset({"run", "serve", "install"})
 _NOT_A_START = ("cancel", "resume", "service", "stop")
 _INLINE_ROUNDS = 16
@@ -213,14 +219,20 @@ class RelayTasksExtension(ServerExtension):
         relay's typed ask ``_meta`` (see :func:`elicit.reads_ask_meta`).
         """
         fields = self._fields(record)
-        if (card := job_card.snapshot(self.service, record)) is not None:
+        card = job_card.snapshot(self.service, record)
+        if card is not None:
             fields["_meta"] = {job_card.JOB_META: card}
         if fields["status"] == "input_required":
+            asks = self.service.this_round(record)
+            # The embedded requests carry no ``_meta``: their asks' detail and
+            # choices ride on this result, beside the task's own job card.
+            beside = {job_card.JOB_META: card} if card is not None else {}
+            if meta := asks_meta(asks, **beside):
+                fields["_meta"] = meta
             return job_card.JobTaskResult(
                 **fields,
                 input_requests={
-                    ask.ask_id: elicit_document(ask, reads_meta=reads_meta)
-                    for ask in self.service.this_round(record)
+                    ask.ask_id: elicit_document(ask, reads_meta=reads_meta) for ask in asks
                 },
             )
         if record.state.final or fields["status"] == "completed":
@@ -638,14 +650,14 @@ class RelayServer:
             describe(job=...) observes."""
             return await relay.run(ctx, site, spec, cancel, resume, wait_s)
 
-        server.add_tool(_task_optional(run, "run", "Run a job on a site", confirms=True))
-        server.add_tool(_task_optional(install_tool(relay), "install", "Install a package"))
+        server.add_tool(task_optional(run, "run", "Run a job on a site", meta=_CONFIRMS))
+        server.add_tool(task_optional(install_tool(relay), "install", "Install a package"))
 
         @server.tool(
             name="exec",
             title="Run one short command on a site",
             annotations=_CHANGE,
-            meta={job_card.CONFIRM_META: job_card.CONFIRM_TOOL},
+            meta=_CONFIRMS,
         )
         async def exec_(  # pyright: ignore[reportUnusedFunction]
             site: Annotated[str, Field(description="The site id")],
@@ -733,7 +745,7 @@ class RelayServer:
             waits, as a task, for its compute steps to end and returns their result."""
             return await relay.serve(ctx, site, spec, service, stop, wait_s, until)
 
-        server.add_tool(_task_optional(serve, "serve", "Start a service on a site", confirms=True))
+        server.add_tool(task_optional(serve, "serve", "Start a service on a site", meta=_CONFIRMS))
 
         @server.tool(
             name="shutdown",
@@ -792,23 +804,6 @@ class RelayServer:
             await asyncio.gather(observing, watching, refreshing, jobs, return_exceptions=True)
             self.changes.close()
             await self.service.close()
-
-
-def _task_optional(fn: Any, name: str, title: str, *, confirms: bool = False) -> FunctionTool:
-    tool = FunctionTool.from_function(
-        fn,
-        name=name,
-        title=title,
-        annotations=_START,
-        meta={job_card.CONFIRM_META: job_card.CONFIRM_TOOL} if confirms else None,
-        task=TaskConfig(
-            mode="optional", poll_interval=timedelta(milliseconds=TASK_POLL_INTERVAL_MS)
-        ),
-    )
-    # Tasks are the 2026-07-28 extension only. A 2025-11-25 client gets the
-    # handle path, so its listing must not claim core task support.
-    tool.execution = mcp_types.ToolExecution(task_support="forbidden")
-    return tool
 
 
 def create_server(

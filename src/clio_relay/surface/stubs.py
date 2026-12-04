@@ -19,7 +19,7 @@ from clio_relay.adapters.hooks import (
     ChoiceOption,
     GuardDecision,
     HookContext,
-    approve_schema,
+    approval_ask,
     choice_ask,
     short_ask,
 )
@@ -80,18 +80,24 @@ class StubAskProvider:
         operation_id: str | None,
         message: str,
         binding: dict[str, Any],
+        title: str,
+        yes: str,
+        no: str,
         plain: bool = True,
     ) -> Ask:
-        ask = Ask(
-            ask_id=new_id("ask"),
-            kind="approve",
-            site=site.id,
-            operation_id=operation_id,
-            message=message,
-            requested_schema=approve_schema(plain=plain),
+        return self._store(
+            approval_ask(
+                ask_id=new_id("ask"),
+                site=site.id,
+                operation_id=operation_id,
+                message=message,
+                binding=binding,
+                title=title,
+                yes=yes,
+                no=no,
+                plain=plain,
+            )
         )
-        ask.bind(binding)
-        return self._store(short_ask(ask))
 
     async def url(self, *, site: SiteEntry, operation_id: str | None, need: SignInNeed) -> Ask:
         ask = Ask(
@@ -104,7 +110,7 @@ class StubAskProvider:
             binding={"provider": need.provider},
         )
         if ask.url is None:
-            ask.url = self.pages.address(ask)
+            ask.listen_url = self.pages.address(ask)
         return self._store(ask)
 
     async def satisfied(self, ask: Ask) -> bool:
@@ -113,7 +119,7 @@ class StubAskProvider:
 
     def page_address(self, ask: Ask) -> str | None:
         if ask.kind == "url":
-            return ask.url
+            return ask.address
         return self.pages.address(ask)
 
     async def close(self) -> None:
