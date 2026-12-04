@@ -109,19 +109,21 @@ def approval_message(
     steps: Sequence[PackageRef] = (),
     *,
     pilot: bool = False,
+    exclusive: bool = False,
     sizing: str | None = None,
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
     The first line is the question. Short lines follow with what the job asks
-    the scheduler for (nodes, ranks and threads, memory, walltime and
-    node-hours, queue). A pipeline's steps share the allocation; a list after
-    the nodes line says which nodes (``host_slice``) each gets. When the job
-    says why it asks for that layout, a "Why" line and its alternatives follow.
-    A pilot (``JobSpec.pilot``) says it ends when its rate settles, so the yes
-    covers the agent's cancel then (:data:`PILOT_LINE`). ``sizing`` is how the
-    job's Slurm CPUs per rank are sized (:func:`~clio_relay.site.graph.sized`),
-    or why that is not known yet, so the yes sees it.
+    the scheduler for (nodes, ranks per node, cores per rank, whole nodes when
+    ``exclusive``, memory), then ``sizing``: how the job's Slurm CPUs per rank
+    are sized (:func:`~clio_relay.site.graph.sized`), or why that is not known
+    yet, so the yes sees it. A pipeline's steps share the allocation; a list
+    says which nodes (``host_slice``) each gets. Walltime and node-hours and the
+    queue follow. When the job says why it asks for that layout, a "Why" line
+    and its alternatives follow. A pilot (``JobSpec.pilot``) says it ends when
+    its rate settles, so the yes covers the agent's cancel then
+    (:data:`PILOT_LINE`).
     Then why relay asks and where the person changes that. It is plain
     Markdown, kept short so a client's question card shows it without
     scrolling.
@@ -139,9 +141,12 @@ def approval_message(
     elif charge.ranks is not None:
         nodes += f", {_plural(charge.ranks, 'rank')} in all"
     if charge.threads_per_rank is not None:
-        nodes += f", {_plural(charge.threads_per_rank, 'thread')} per rank"
+        # The charge's threads_per_rank is the spec's cpu_cores_per_process (with_layout).
+        nodes += f", {_plural(charge.threads_per_rank, 'core')} per rank"
     if charge.memory_mb is not None:
         nodes += f", {charge.memory_mb:g} MB per node"
+    if exclusive:
+        nodes += ", whole nodes (exclusive)"
     if charge.walltime_s is None:
         walltime = "- Walltime: none set, so the scheduler's default limit applies"
     else:
@@ -168,11 +173,11 @@ def approval_message(
             title,
             "",
             nodes,
+            *([f"- {sizing}"] if sizing else []),
             *_step_lines(charge, steps),
             walltime,
             queue,
             *_sizing_lines(charge),
-            *([f"- {sizing}"] if sizing else []),
             *([PILOT_LINE] if pilot else []),
             "",
             f"{why} {change}",

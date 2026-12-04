@@ -178,7 +178,17 @@ command, the card is the plan as one component.
 For a package job, the card is JARVIS's own plan of the job
 (`jarvis ppl submit +plan`), made before anything is submitted: the
 directives, each package with its nodes, ranks and node range, the couplings
-between packages, and the batch script. Its `source` is `jarvis`. The yes is
+between packages, and the text JARVIS submits: on a PSI/J site, the job
+description JARVIS hands PSI/J, from which PSI/J writes the batch script at
+submit. Its `source` is `jarvis`. The card's text quotes what that sealed text
+asks the scheduler for and gives its sha256 and the plan's. The site's spend
+question, for a host that keeps its own confirm, is this same approval with
+this same plan: relay has one approval path, and every yes is bound to the plan
+it showed. While it waits, `describe(job=...)` returns the sealed plan
+(`sealed_plan`), `plan_sha256`, the sealed text (`script`, with `script_kind`
+`job_description` or `batch_script`) and `script_sha256`. Once the job is
+submitted, it also returns the batch script PSI/J actually wrote, read back
+from the site (`batch_script`: `path`, `sha256`, `text`). The yes is
 bound to that plan: relay submits with its `plan_sha256`, and if the job JARVIS
 would submit has changed since (an edited pipeline, a new wall time), JARVIS
 refuses and relay shows the new plan as a second card rather than submitting

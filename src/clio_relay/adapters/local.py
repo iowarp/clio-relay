@@ -41,6 +41,7 @@ from clio_relay import jarvis_exits, jarvis_plan, jarvis_remote, jarvis_submit, 
 from clio_relay.adapters._files import LocalFileAccess
 from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
+from clio_relay.jarvis_batch import job_records as jarvis_records
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
@@ -481,8 +482,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             shared=Path(said).as_posix() if said and Path(said).is_absolute() else None,
         )
         data["job_name"] = self.job_name(operation_id)
-        if (planned := jarvis_plan.read_job(job_dir)) is not None:
-            data[jarvis_plan.KEY] = planned
+        data.update(jarvis_records(job_dir))
         return JobHandle(adapter=self.name, native_id=native, data=data)
 
     def _jarvis_found(self, job_dir: Path) -> JobHandle | None:

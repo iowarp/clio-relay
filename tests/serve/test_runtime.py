@@ -15,10 +15,11 @@ from clio_relay.adapters.worker.adapter import WorkerAdapter
 from clio_relay.jobs.handles import ExecResult, JobHandle, JobState, JobStatus, OutputRef
 from clio_relay.jobs.records import OperationRecord, OperationState, StateChange
 from clio_relay.jobs.refusals import Refusal
+from clio_relay.serve import binding
 from clio_relay.serve import config as serve_settings
 from clio_relay.serve import runtime as runtime_module
 from clio_relay.serve.desktop import decode, settings, visitor_plan
-from clio_relay.serve.mount import Mount, Mounter, tool_prefix
+from clio_relay.serve.mount import Mount, Mounter, refuse_a_second_mount, tool_prefix
 from clio_relay.serve.plan import ServePlan
 from clio_relay.serve.report import (
     connect_handle,
@@ -334,11 +335,11 @@ def test_a_second_mcp_server_with_the_same_tool_names_is_refused(tmp_path: Path)
     live = frp_plan(tmp_path, spec).model_copy(update={"operation_id": "op_live"})
     runtime._save(live)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(Refusal, match="op_live already serves an MCP server"):
-        runtime._refuse_a_second_mount("fx", "web_app", "op_new")  # pyright: ignore[reportPrivateUsage]
-    runtime._refuse_a_second_mount("fx", "other", "op_new")  # pyright: ignore[reportPrivateUsage]
-    runtime._refuse_a_second_mount("fx", "web_app", "op_live")  # pyright: ignore[reportPrivateUsage]
+        refuse_a_second_mount(runtime.store.all(), runtime.records, "fx", "web_app", "op_new")
+    refuse_a_second_mount(runtime.store.all(), runtime.records, "fx", "other", "op_new")
+    refuse_a_second_mount(runtime.store.all(), runtime.records, "fx", "web_app", "op_live")
     runtime._save(live.model_copy(update={"stop_requested_at": live.created_at}))  # pyright: ignore[reportPrivateUsage]
-    runtime._refuse_a_second_mount("fx", "web_app", "op_new")  # pyright: ignore[reportPrivateUsage]
+    refuse_a_second_mount(runtime.store.all(), runtime.records, "fx", "web_app", "op_new")
 
     mounter = Mounter()
     mounter.provider.mounts["op_live"] = Mount("op_live", "fx_web_app_", "u", cast(Any, None))
@@ -449,7 +450,7 @@ def test_a_bound_service_outlives_its_run_until_its_hold_passes(tmp_path: Path) 
         "ended at 07:49:42 UTC; the service stays up for viewing"
         in runtime.notes[plan.operation_id]
     )
-    marked = runtime._marked(plan, JobStatus(state=JobState.RUNNING))  # pyright: ignore[reportPrivateUsage]
+    marked = binding.marked(plan, JobStatus(state=JobState.RUNNING))
     assert marked.bound_ended_at == ended
 
     plan.hold_after_bound_s = 60.0

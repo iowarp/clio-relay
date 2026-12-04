@@ -423,7 +423,7 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         f"R={root_expression(jarvis_submit.site_root(home))}\n"
         f"JB={program}\n"
         'printf "%s\\n" "@@graph_path $G" "@@graph_source $GS" "@@site_home $SH" '
-        'printf "%s\\n" "@@decisions_path $D"\n'
+        '"@@decisions_path $D"\n'
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
         + jarvis_graph.NO_BUILTIN
         + 'T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"\n'

@@ -18,7 +18,7 @@ import shlex
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from clio_relay import jarvis_exits, jarvis_plan, jarvis_submit
+from clio_relay import jarvis_batch, jarvis_exits, jarvis_plan, jarvis_submit
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
@@ -192,6 +192,8 @@ def handle(adapter: str, submit_output: str, data: dict[str, Any]) -> JobHandle:
     )
     if (plan := jarvis_plan.parse(submit_output)) is not None:
         jarvis_data[jarvis_plan.KEY] = plan
+    if (written := jarvis_batch.parse(submit_output)) is not None:
+        jarvis_data[jarvis_batch.KEY] = written
     return JobHandle(adapter=adapter, native_id=native, data={**data, **jarvis_data})
 
 

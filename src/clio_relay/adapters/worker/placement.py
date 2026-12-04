@@ -60,6 +60,10 @@ def script(
     shell_dir = '"$HOME"/' + remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
     parts = [
         "set -euo pipefail",
+        # The worker serves under the login's own umask, as ssh's calls run, so what
+        # it creates for the person is the same on both. Its own state is under $D,
+        # which umask 077 keeps the account's alone.
+        'U="$(umask)"',
         "umask 077",
         f"D={shell_dir}",
         'mkdir -p "$D/run" "$D/bin" "$D/dist"',
@@ -150,8 +154,8 @@ def script(
         'rm -f "$D/run/settings.tmpl"',
         light_function(config.login_limits).rstrip("\n"),
         # In a subshell, so that clio_light's ulimit fallback limits only the worker.
-        '( clio_light setsid nohup "$D/bin/clio-relay" worker site-serve --state-dir "$D" '
-        f"--idle-exit-s {config.idle_exit_s} ) "
+        '( umask "$U"; clio_light setsid nohup "$D/bin/clio-relay" worker site-serve '
+        f'--state-dir "$D" --idle-exit-s {config.idle_exit_s} ) '
         '> "$D/run/site.log" 2>&1 < /dev/null &',
         "pid=$!",
         "alive() {",

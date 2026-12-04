@@ -15,7 +15,6 @@ import json
 import logging
 import shlex
 import time
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,12 +32,12 @@ from clio_relay.jobs.records import OperationRecord, RecordStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import light_argv
+from clio_relay.serve import binding, planning
 from clio_relay.serve import config as serve_settings
-from clio_relay.serve import planning
 from clio_relay.serve.forward import Forward, forward_marker, kill_recorded, mark_closed
 from clio_relay.serve.forward_owner import ForwardOwning
 from clio_relay.serve.keys import ForwardCare
-from clio_relay.serve.mount import Mounter, tool_prefix
+from clio_relay.serve.mount import Mounter, refuse_a_second_mount, tool_prefix
 from clio_relay.serve.plan import (
     HopState,
     ServePlan,
@@ -178,7 +177,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
     ) -> tuple[JobStatus, Endpoint | None]:
         """Observe a service, and bring its desktop port up once it answers."""
         status, endpoint = await self._status(site, adapter, record)
-        return self._marked(self._plan(record.operation_id), status), endpoint
+        return binding.marked(self._plan(record.operation_id), status), endpoint
 
     async def _status(
         self, site: Any, adapter: Any, record: OperationRecord
@@ -216,7 +215,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
     async def stop(self, site: Any, adapter: Any, record: OperationRecord) -> JobStatus:
         """Close the desktop port, then stop the service with its grace period."""
         status = await self._stop(adapter, record)
-        return self._marked(self._plan(record.operation_id), status)
+        return binding.marked(self._plan(record.operation_id), status)
 
     async def _stop(self, adapter: Any, record: OperationRecord) -> JobStatus:
         await self.resume()
@@ -435,7 +434,9 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         )
         site_id, mode, ports, package = plan.site, plan.mode, plan.ports, plan.package
         if any(port.protocol == "mcp" for port in ports):
-            self._refuse_a_second_mount(site_id, service_name(spec), operation_id)
+            refuse_a_second_mount(
+                self.store.all(), self.records, site_id, service_name(spec), operation_id
+            )
         plan.secret_key = new_secret() if mode == "frp" else ""
         plan.secrets = {port.secret_env: new_secret() for port in ports if port.secret_env}
         if mode == "ssh":
@@ -466,30 +467,6 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         self._record_handle(plan)
         await self._lease_hop(adapter, plan)
         return plan.endpoint(note="starting", connect_command=self.connect_command(plan))
-
-    def _refuse_a_second_mount(self, site_id: str, service: str, operation_id: str) -> None:
-        """Refuse a served MCP server whose tool names a live one on this host already uses."""
-        for other in self.store.all():
-            if other.operation_id == operation_id or other.final is not None:
-                continue
-            if other.stop_requested_at is not None or (other.site, other.service) != (
-                site_id,
-                service,
-            ):
-                continue
-            if not any(port.protocol == "mcp" for port in other.ports):
-                continue
-            record = self.records.get(other.operation_id)
-            if record is not None and record.state.final:
-                continue
-            raise Refusal(
-                RefusalReason.INVALID_SPEC,
-                f"{other.operation_id} already serves an MCP server named {service!r} on "
-                f"{site_id}, and its tools are mounted as {tool_prefix(site_id, service)}*. "
-                "Stop it, or give this job another name",
-                site=site_id,
-                operation_id=other.operation_id,
-            )
 
     async def _exec(
         self, adapter: Any, plan: ServePlan, argv: list[str], *, check: bool = True
@@ -802,45 +779,21 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         return f"{len(mount.tools)} tools mounted under {mount.prefix}"
 
     async def _follow_binding(self, plan: ServePlan, adapter: Any) -> None:
-        """Hold the service once the job it is bound to ends; stop it when its hold passes.
-
-        The service stays up after that job, so a view can show the job's last output:
-        until it is closed, its idle release passes, its own walltime ends, or the
-        ``hold_after_bound`` the caller chose passes. Relay sets no hold of its own.
-        """
+        """Hold the service once its bound job ends; stop it when its hold passes (binding)."""
         if not plan.bound_to or plan.stop_requested_at is not None:
             return
-        if plan.bound_ended_at is None:
-            bound = self.records.get(plan.bound_to)
-            if bound is None or not bound.state.final:
-                return
-            plan.bound_ended_at = bound.history[-1].at if bound.history else utc_now()
+        if binding.ended(plan, self.records.get(plan.bound_to)):
             self._save(plan)
-        held = (
-            f"the job it is bound to ({plan.bound_to}) ended at {plan.bound_ended_at:%H:%M:%S} UTC"
-        )
-        hold = plan.hold_after_bound_s
-        if hold is None or (utc_now() - plan.bound_ended_at).total_seconds() < hold:
-            until = (
-                f"; held until {plan.bound_ended_at + timedelta(seconds=hold):%H:%M:%S} UTC"
-                if hold
-                else ""
-            )
-            self.notes[plan.operation_id] = f"{held}; the service stays up for viewing{until}"
+        if plan.bound_ended_at is None:
+            return
+        self.notes[plan.operation_id], passed = binding.hold(plan)
+        if not passed:
             return
         plan.stop_requested_at = utc_now()
-        self.notes[plan.operation_id] = f"stopping: {held} and its hold of {int(hold)} s passed"
         self._save(plan)
         await self._close_desktop(plan)
         if plan.handle is not None:
             await self._request_stop(plan, adapter, plan.handle)
-
-    @staticmethod
-    def _marked(plan: ServePlan, status: JobStatus) -> JobStatus:
-        """Carry ``bound_ended_at`` on every status, so the record and the card show it."""
-        if plan.bound_ended_at is None or status.bound_ended_at is not None:
-            return status
-        return status.model_copy(update={"bound_ended_at": plan.bound_ended_at})
 
     # Stopping
 

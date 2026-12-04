@@ -37,6 +37,15 @@ On a guarded site, `delete` and any write that replaces an existing file ask a
 person first, on every adapter; a new file needs no approval. See
 [guarded sites](guarded-sites.md#deleting-and-replacing-files).
 
+A write that replaces a file keeps that file's mode, and its owner and group
+as far as the account may set them (the group usually, the owner only as
+root); the writer's umask never decides it. A symlink stays a symlink: the
+write replaces the file it names. The bytes land in a new file that is renamed
+over the old one, so a reader never sees half a file, and the result is a new
+inode: another hard link to the old file keeps the old content. This holds on
+ssh, local and worker sites. An adapter that writes through a service API
+(Tapis, Globus, IRI) keeps what that service keeps.
+
 ## Moving files by path
 
 A file that exists on the machine relay runs on moves with `upload` and
