@@ -1,16 +1,21 @@
-"""JARVIS's plan on a run's or serve's one card, and the card again when the plan changed.
+"""JARVIS's plan on a job's one approval, and the approval again when the plan changed.
 
-Before the one ask of a ``run`` or ``serve`` whose host left the confirm to relay,
-:func:`plan_first` has the adapter plan the job JARVIS would submit
-(:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`), and keeps that plan on
-the record, so the card shows JARVIS's directives, components, couplings,
-advisories and the script. The submit is bound to it
+Every approval of a ``run`` or ``serve`` is built the same way, whatever raises it
+(the card a host that leaves the confirm to relay gets, or the site's spend rule):
+before the ask, :func:`plan_first` has the adapter plan the job JARVIS would
+submit (:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`), and keeps that
+plan on the record, so the ask shows JARVIS's directives, components, couplings,
+advisories, what the sealed job asks the scheduler for (quoted from the sealed
+text), its sha256 and the plan's (:func:`job_message`), and ``describe(job)``
+shows the plan and its text (:func:`sealed`). For a PSI/J job the sealed text is
+the job description JARVIS hands PSI/J, which writes the batch script from it at
+submit; once submitted, ``describe(job)`` also shows the script PSI/J wrote and
+its sha256 (``batch_script``). The submit is bound to it
 (:func:`~clio_relay.jarvis_plan.bound`). A serve's job is the one its start
 submits, connector and all (:class:`~clio_relay.adapters.hooks.PlansServices`),
 and the start keeps what that plan chose. A spec JARVIS refuses there (its check,
 or the package's own ``check_config``) comes back to the agent in the package's
-words, with no ask; :func:`check_first` has JARVIS check a job the same way before
-an ask that is not its card. When JARVIS refuses the submit because
+words, with no ask. When JARVIS refuses the submit because
 the plan changed since the yes, :func:`refused` plans again: a plan the person
 sees no change in is bound and submitted without asking, and otherwise the
 person is asked once more, with what changed.
@@ -22,11 +27,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from clio_relay import jarvis_plan, jarvis_submit
+from clio_relay import jarvis_batch, jarvis_plan, jarvis_submit
 from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import (
     SERVICE_CHOICES,
     Ask,
+    Charge,
     GuardDecision,
     PlansServices,
     ask_text,
@@ -36,7 +42,8 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.site.graph import SIZED_KEY, sized
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import installing, job_card
+from clio_relay.surface import installing, job_card, sealed_text
+from clio_relay.surface.guarding import approval_message
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -111,26 +118,6 @@ async def plan_first(
     return plan, why
 
 
-async def check_first(
-    service: RelayService,
-    site: SiteEntry,
-    record: OperationRecord,
-    *,
-    adapter: BaseAdapter[Any],
-    decision: GuardDecision,
-) -> tuple[dict[str, Any] | None, str]:
-    """Have JARVIS refuse an invalid package job before an ask that is not its card.
-
-    The same plan as :func:`plan_first`. The submit is not bound to it, but the
-    ask shows how it sizes the job (:func:`sizing`). It returns the plan, or
-    None and why there is none, and raises what :func:`plan_first` raises.
-    """
-    if not _plans(record, decision):
-        return None, NOT_PLANNED
-    plan, kept = await _plan(service, site, record, adapter)
-    return plan, str(kept.get(NO_PLAN) or NOT_PLANNED)
-
-
 def sizing(
     service: RelayService,
     site: SiteEntry,
@@ -143,9 +130,9 @@ def sizing(
     The site script's ``clio-relay.cores.v1`` record JARVIS's plan carries
     (:data:`~clio_relay.site.graph.SIZED_KEY`), so the approval shows the very
     sizing the submit makes. Only a package job asking cores per rank is sized,
-    and only on Slurm: None for any other. Without a plan the record is
-    unknown, with no CPUs and ``why``, unless the site's last ``describe`` says
-    it runs no Slurm.
+    and only on Slurm: None for any other. Without a plan, or with a plan that
+    carries no such record, the record is unknown, with no CPUs and the reason,
+    unless the site's last ``describe`` says it runs no Slurm.
     """
     cores = job.resources.cpu_cores_per_process
     if cores is None or not job.steps():
@@ -153,6 +140,8 @@ def sizing(
     found: object = (plan or {}).get(SIZED_KEY)
     if isinstance(found, dict):
         return cast(dict[str, Any], found)
+    if plan is not None:
+        why = "JARVIS's plan carries no record of how the site script sizes it"
     described: object = getattr(service.guard, "described", None)
     info = cast(Callable[[SiteEntry], object], described)(site) if callable(described) else None
     if info is not None and getattr(info, "scheduler", None) != "slurm":
@@ -181,18 +170,19 @@ def keep_sizing(ask: Ask, record: OperationRecord, found: dict[str, Any] | None)
     record.result = {**(record.result or {}), SIZED_KEY: found}
 
 
+def package_job(record: OperationRecord) -> bool:
+    """Say whether the record is a package run or serve, a job JARVIS plans."""
+    return record.kind in ("run", "serve") and bool(installing.job_of(record).steps())
+
+
 def reviewed_first(record: OperationRecord, decision: GuardDecision) -> bool:
     """Say whether a package run or serve waits on reviews before JARVIS may check it."""
-    if record.kind not in ("run", "serve") or not decision.data.get("asks"):
-        return False
-    return bool(installing.job_of(record).steps())
+    return bool(decision.data.get("asks")) and package_job(record)
 
 
 def _plans(record: OperationRecord, decision: GuardDecision) -> bool:
     """Say whether JARVIS may plan the record's job now: a package run or serve, reviewed."""
-    if record.kind not in ("run", "serve") or decision.data.get("asks"):
-        return False
-    return bool(installing.job_of(record).steps())
+    return not decision.data.get("asks") and package_job(record)
 
 
 async def _partition(
@@ -264,6 +254,90 @@ def plan_of(record: OperationRecord) -> dict[str, Any] | None:
     return found if isinstance(found, dict) else None  # pyright: ignore[reportUnknownVariableType]
 
 
+def sealed(record: OperationRecord) -> dict[str, Any]:
+    """What ``describe(job)`` shows of the plan the approval seals, from the first ask on.
+
+    The sealed plan itself (``sealed_plan``: JARVIS's directives, components and
+    the text it submits), its ``plan_sha256``, that text's ``script_sha256`` and
+    the text (``script``), and how it sizes the Slurm CPUs per rank, so the person
+    or agent can check the very job the yes submits before saying it. Once the job
+    is submitted, ``batch_script`` is the script the scheduler was given, read
+    back from the site with its sha256 (:func:`~clio_relay.jarvis_batch.parse`).
+    """
+    plan = plan_of(record)
+    found = (record.result or {}).get(SIZED_KEY) or (plan or {}).get(SIZED_KEY)
+    script: object = (plan or {}).get("script")
+    text = cast(dict[str, Any], script).get("text") if isinstance(script, dict) else None
+    written = record.handle.data.get(jarvis_batch.KEY) if record.handle else None
+    return {
+        "plan_sha256": (plan or {}).get("plan_sha256"),
+        "script_sha256": jarvis_plan.script_sha(plan) if plan else None,
+        "script": text if isinstance(text, str) else None,
+        "script_kind": sealed_text.script_kind(plan),
+        "sealed_plan": plan,
+        SIZED_KEY: found,
+        jarvis_batch.KEY: written if isinstance(written, dict) else None,
+    }
+
+
+def job_message(
+    service: RelayService,
+    site: SiteEntry,
+    record: OperationRecord,
+    job: JobSpec,
+    charge: Charge,
+    action: str,
+    why: str,
+    *,
+    spend_rule: bool = True,
+) -> tuple[str, dict[str, Any] | None]:
+    """What every approval of a run or serve says of its job, and how it sizes it.
+
+    One builder for the card, the spend ask and the ask again after a plan
+    change: the nodes, ranks per node, cores per rank and whole nodes the job
+    asks for; how the plan the yes is sealed to sizes its Slurm CPUs per rank
+    (cores x the graph's threads per core), or the typed unknown and why
+    (:func:`sizing`); the walltime, queue and cost; then JARVIS's plan and its
+    sha256 (:func:`plan_text`). ``spend_rule=False`` leaves out the line on why
+    the spend rule asks. It returns the text and :func:`sizing`'s record.
+    """
+    plan = plan_of(record)
+    found = sizing(service, site, job, plan, why)
+    lines = approval_message(
+        action,
+        site,
+        charge,
+        job.steps(),
+        pilot=job.pilot,
+        exclusive=job.resources.exclusive_node_use,
+        sizing=sizing_line(found),
+    ).split("\n")
+    text = "\n".join(lines if spend_rule else lines[:-2])
+    if plan is not None:
+        text += "\n\n" + plan_text(record.kind, plan)
+    return text, found
+
+
+def plan_text(kind: str, plan: dict[str, Any]) -> str:
+    """JARVIS's plan as an approval shows it: what it asks the scheduler for, and its sha256s.
+
+    What the sealed job asks the scheduler for is quoted as it stands in the
+    sealed text, so the person reads what Slurm (or PBS, LSF, Flux) is asked
+    for, not relay's account of it (:func:`script_request`).
+    """
+    text = jarvis_plan.summary(plan, with_sizing=False)
+    sha = plan.get("plan_sha256")
+    if not sha:
+        return f"{text}\n{SERVICE_NOTE}" if kind == "serve" else text
+    lines = [text]
+    if asked := sealed_text.script_request(plan):
+        lines.append(asked)
+    if script := jarvis_plan.script_sha(plan):
+        lines.append(sealed_text.script_line(plan, script))
+    lines.append(f"Sealed plan sha256 {sha}: the yes submits this plan and no other.")
+    return "\n".join(lines)
+
+
 def bound(spec: JobSpec, record: OperationRecord) -> JobSpec:
     """``spec`` bound to the plan the person said yes to, when the card showed one."""
     return jarvis_plan.bound(spec, plan_of(record))
@@ -306,7 +380,12 @@ async def refused(
     rounds = int((record.result or {}).get(ROUNDS) or 0)
     if rounds >= MAX_ROUNDS:
         return service.finish(operation_id, OperationState.FAILED, refusal)
-    message = ask_text(card).replace(jarvis_plan.summary(old), jarvis_plan.summary(plan))
+    message = ask_text(card).replace(plan_text(record.kind, old), plan_text(record.kind, plan))
+    job = installing.job_of(record)
+    was = sizing_line(sizing(service, site, job, old, NOT_PLANNED))
+    now = sizing_line(sizing(service, site, job, plan, NOT_PLANNED))
+    if was and now:
+        message = message.replace(was, now)
     listed = "\n".join(
         f"  - {line.strip()}" if line.startswith("  ") else f"- {line}" for line in what
     )
@@ -329,7 +408,7 @@ async def refused(
             ROUNDS: rounds + 1,
             CHANGES: what,
         }
-        found = sizing(service, site, installing.job_of(record), plan, NOT_PLANNED)
+        found = sizing(service, site, job, plan, NOT_PLANNED)
         keep_sizing(ask, record, found)
         record.asks = [*record.asks, ask.ask_id]
         record.move(OperationState.AWAITING_INPUT, CHANGED)
@@ -389,10 +468,13 @@ def _unkept(site: SiteEntry, plan: dict[str, Any], submitted: dict[str, Any]) ->
 
 
 def _card_of(service: RelayService, record: OperationRecord) -> Ask | None:
+    """The ask whose yes sealed the record's plan: its card, or its spend ask."""
     from clio_relay.surface.confirm import CARD_KIND
 
     for ask_id in reversed(record.asks):
         ask = service.asks.get(ask_id)
-        if ask is not None and ask.binding.get("kind") == CARD_KIND:
+        if ask is None:
+            continue
+        if ask.binding.get("kind") == CARD_KIND or ask.binding.get("plan_sha256"):
             return ask
     return None

@@ -367,6 +367,20 @@ if [ "$rc" -eq 3 ]; then exit 3; fi
 [ "$rc" -eq 0 ] || exit "$rc"
 printf '%s\n' "$out" | tail -n 1 > "$job/$saved.tmp"
 mv -f "$job/$saved.tmp" "$job/$saved"
+# The batch script PSI/J wrote for this submit, read back as the site holds it, so
+# relay shows the very file the scheduler was given (relay.batch.json).
+if [ "$saved" = relay.submission.json ]; then
+  psij="$shared/executions/$execution/psij"
+  written=$(ls -t "$psij"/*/*.job "$psij"/*.job 2>/dev/null | head -n 1) || written=
+  if [ -n "$written" ] && [ -f "$written" ]; then
+    { printf '{"schema_version":"clio-relay.batch-script.v1","path":"%s","base64":"%s"}\n' \
+        "$(printf '%s' "$written" | sed 's/[\\"]/\\&/g')" \
+        "$(head -c 262144 "$written" | base64 | tr -d '\n')" > "$job/relay.batch.json.tmp" \
+      && mv -f "$job/relay.batch.json.tmp" "$job/relay.batch.json" \
+      && cat "$job/relay.batch.json"; } || rm -f "$job/relay.batch.json.tmp"
+  fi
+fi
+exit 0
 """
 )
 """The site script. ``bash -c SITE_SCRIPT <$0> <mode> <jarvis> <execution> <steps>
@@ -424,7 +438,11 @@ or ``submit``) and this ``host``, so a failure names the step it stopped at
   unbound). Then it runs ``ppl submit --plan_sha256`` under
   ``JARVIS_INSTALL_ON_LOAD=check`` (checked in the allocation) and keeps the
   handle line as ``relay.submission.json``; JARVIS refuses a submit whose
-  script or input changed since the plan (exit 5, ``submission_plan_changed``);
+  script or input changed since the plan (exit 5, ``submission_plan_changed``).
+  It then reads back the batch script PSI/J wrote for the submit (the newest
+  ``psij/<executor>/*.job`` in the execution directory), keeps it as ``relay.batch.json``
+  and prints it as a ``clio-relay.batch-script.v1`` line (``path`` and
+  ``base64``, :func:`~clio_relay.jarvis_batch.parse`);
 - ``plan`` runs only ``ppl submit +plan +json``, under the same install policy
   and execution id as the submit, with no Spack, no job and no record. It keeps
   and prints the ``jarvis.submit-plan.v1`` document and exits 10 when JARVIS

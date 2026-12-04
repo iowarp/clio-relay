@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
 import shutil
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,6 +33,33 @@ def _entry(path: Path, shown: str) -> FileEntry:
         size=info.st_size if kind == "file" else None,
         modified=datetime.fromtimestamp(info.st_mtime, UTC),
     )
+
+
+def _replaced(target: Path) -> Path:
+    """The file a write replaces: the one a symlink names, so the link stays a link."""
+    return Path(os.path.realpath(target)) if target.is_symlink() else target
+
+
+def _keep_target(target: Path, new: Path) -> None:
+    """Give ``new`` the mode, owner and group of the ``target`` it replaces.
+
+    A replace is a new file, so without this it would take the writer's umask
+    and group. The owner and group are kept where the account may set them
+    (the group usually, the owner only as root); otherwise they stay the writer's.
+    """
+    try:
+        info = target.stat()
+    except FileNotFoundError:
+        return
+    os.chmod(new, stat.S_IMODE(info.st_mode))
+    chown = getattr(os, "chown", None)
+    if chown is None:
+        return
+    try:
+        chown(new, info.st_uid, info.st_gid)
+    except OSError:
+        with contextlib.suppress(OSError):
+            chown(new, -1, info.st_gid)
 
 
 class LocalFileAccess:
@@ -109,7 +138,7 @@ class LocalFileAccess:
         final: bool = True,
     ) -> FileEntry:
         check_offset(path, offset)
-        target = self.resolve(path)
+        target = _replaced(self.resolve(path))
         part = target.with_name(target.name + PART_SUFFIX)
 
         def _write() -> FileEntry:
@@ -119,6 +148,7 @@ class LocalFileAccess:
             if offset == 0 and final:
                 tmp = target.with_name(f".{target.name}.relay-tmp")
                 tmp.write_bytes(data)
+                _keep_target(target, tmp)
                 os.replace(tmp, target)
                 return _entry(target, str(target))
             if offset == 0:
@@ -133,6 +163,7 @@ class LocalFileAccess:
                 return _entry(part, str(part))
             if target.exists() and not overwrite:
                 raise self._exists_refusal(path)
+            _keep_target(target, part)
             os.replace(part, target)
             return _entry(target, str(target))
 

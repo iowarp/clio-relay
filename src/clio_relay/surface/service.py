@@ -1009,7 +1009,6 @@ class RelayService:
 
     def view(self, record: OperationRecord) -> dict[str, Any]:
         """Return what a client sees of an operation."""
-        asks = [ask_view(ask) for ask in self.operation_asks(record)]
         declined_as = declines.outcome(record)
         return {
             "operation_id": record.operation_id,
@@ -1021,13 +1020,14 @@ class RelayService:
             "exit_code": record.exit_code,
             "outputs": [item.model_dump(mode="json") for item in record.outputs],
             "provenance": run_provenance(record.outputs),
-            "asks": asks,
+            "asks": [ask_view(ask) for ask in self.operation_asks(record)],
             "steps": steps_view.steps(record),
             "couplings": steps_view.couplings(record),
             "result": held_services.shown(self, record),
             "error": None if declined_as else record.error,
             "declined": declined_as,
             "spec_digest": record.spec_digest,
+            **job_plan.sealed(record),
             "owner": self.lease.shown(record.owner, final=record.state.final),
             "job": job_snapshot(self, record),
             "created_at": record.created_at.isoformat(),
