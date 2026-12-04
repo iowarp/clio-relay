@@ -118,8 +118,8 @@ class StubAskProvider:
         return current.completed_at is not None
 
     def page_address(self, ask: Ask) -> str | None:
-        if ask.kind == "url":
-            return ask.address
+        if ask.kind == "url" and ask.url:
+            return ask.url
         return self.pages.address(ask)
 
     async def close(self) -> None:

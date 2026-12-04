@@ -297,7 +297,7 @@ async def test_relays_own_page_is_stored_as_its_listen_address(relay_paths: Rela
         (relay_paths.state_dir / "asks" / f"{ask.ask_id}.json").read_text(encoding="utf-8")
     )
     assert stored["url"] is None and stored["listen_url"] == ask.listen_url
-    assert ask.listen_url is not None and ask.address == ask.listen_url
+    assert ask.listen_url is not None and provider.page_address(ask) == ask.listen_url
     pages = json.loads(base_file(relay_paths.state_dir).read_text(encoding="utf-8"))
     assert "base" not in pages and ask.listen_url.startswith(f"{pages['listen_url']}/")
     old = Ask.model_validate({**stored, "url": stored["listen_url"], "listen_url": None})

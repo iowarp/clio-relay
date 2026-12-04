@@ -470,11 +470,12 @@ async def with_person[T](
         ask = waiting.ask
         if "form" not in elicitation_modes(ctx):
             return needs_person(service, ask, again)
+        pages = service.ask_provider
         if modern(ctx):
-            return InputRequiredToolResult(
-                input_required([ask], ask.ask_id, reads_meta=reads_ask_meta(ctx))
-            )
-        answer_response(service, ask.ask_id, await elicit_inline(ctx, ask), by="elicitation")
+            asked = input_required([ask], ask.ask_id, pages, reads_meta=reads_ask_meta(ctx))
+            return InputRequiredToolResult(asked)
+        said = await elicit_inline(ctx, ask, pages)
+        answer_response(service, ask.ask_id, said, by="elicitation")
         try:
             return await call()
         except NeedsPerson as still:

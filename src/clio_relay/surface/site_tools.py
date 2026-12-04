@@ -144,11 +144,12 @@ async def site_clean_tool(
             ask = waiting.ask
             if "form" not in elicitation_modes(ctx):
                 return _needs_person(service, ask)
+            pages = service.ask_provider
             if modern(ctx):
-                return InputRequiredToolResult(
-                    input_required([ask], ask.ask_id, reads_meta=reads_ask_meta(ctx))
-                )
-            answer_response(service, ask.ask_id, await elicit_inline(ctx, ask), by="elicitation")
+                asked = input_required([ask], ask.ask_id, pages, reads_meta=reads_ask_meta(ctx))
+                return InputRequiredToolResult(asked)
+            said = await elicit_inline(ctx, ask, pages)
+            answer_response(service, ask.ask_id, said, by="elicitation")
             try:
                 cleaned = await _clean(service, site, **options)
             except NeedsPerson as still:

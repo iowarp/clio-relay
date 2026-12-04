@@ -1014,7 +1014,7 @@ class RelayService:
             "exit_code": record.exit_code,
             "outputs": [item.model_dump(mode="json") for item in record.outputs],
             "provenance": run_provenance(record.outputs),
-            "asks": [ask_view(ask) for ask in self.operation_asks(record)],
+            "asks": [ask_view(ask, self.ask_provider) for ask in self.operation_asks(record)],
             "steps": steps_view.steps(record),
             "couplings": steps_view.couplings(record),
             "result": held_services.shown(self, record),
