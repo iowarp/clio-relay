@@ -693,7 +693,8 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         if plan.rebinds:
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
         link = forward.path()
-        notes += [redact(plan, link.note)] if link.requested == "xtcp" else []
+        shown = link.requested == "xtcp" or (link.event is not None and link.state == "down")
+        notes += [redact(plan, link.note)] if shown else []
         extra = self.notes.get(plan.operation_id)
         if extra:
             notes.append(extra)
