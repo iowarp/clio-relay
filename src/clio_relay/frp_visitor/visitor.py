@@ -136,6 +136,8 @@ class VisitorProcess:
         self._servers: list[asyncio.Server] = []
         self._connections: set[asyncio.Task[None]] = set()
         self._direct: list[DirectPath] = []
+        self._failing: set[str] = set()
+        """Visitors whose last connection could not reach the site's end."""
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
     async def run(self) -> int:
@@ -339,7 +341,18 @@ class VisitorProcess:
                 self._connections.discard(task)
 
     async def _route(self, visitor: Visitor, direct: DirectPath | None) -> Pipe | None:
-        """Pick the path for one connection: the direct tunnel, else the STCP fallback."""
+        """Pick the path for one connection: the direct tunnel, else the STCP fallback.
+
+        A connection that reaches the site's end after one that could not says so
+        once (:data:`clio_relay.links.CONNECT_OPEN`), so relay sees the gap end.
+        """
+        remote = await self._pick(visitor, direct)
+        if remote is not None and visitor.name in self._failing:
+            self._failing.discard(visitor.name)
+            log("I", f"[{visitor.name}] visitor connection open again: the site's end answers")
+        return remote
+
+    async def _pick(self, visitor: Visitor, direct: DirectPath | None) -> Pipe | None:
         route: Visitor | None = visitor
         if direct is not None:
             route = self.config.fallback(visitor)
@@ -362,17 +375,25 @@ class VisitorProcess:
                     return stream
                 return CryptoPipe(BufferedPipe(stream), visitor.secret_key)
             if route is None:
+                self._failing.add(visitor.name)
+                log(
+                    "W",
+                    f"[{visitor.name}] start new visitor connection error: "
+                    "no direct path and no fallback",
+                )
                 return None
             if self.config.debug:
                 log("D", f"[{visitor.name}] try to transfer connection to visitor: {route.name}")
         try:
             await asyncio.wait_for(self._up.wait(), HOLD_S)
         except TimeoutError:
+            self._failing.add(visitor.name)
             log("W", f"[{visitor.name}] the rendezvous host is not connected; closed a connection")
             return None
         try:
             return await self._open(route)
         except NETWORK_ERRORS as exc:
+            self._failing.add(visitor.name)
             log("W", f"[{visitor.name}] start new visitor connection error: {_describe(exc)}")
             return None
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -30,6 +31,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Final, Literal, cast
 
@@ -66,6 +68,16 @@ DIRECT_FAILED: Final = (
 )
 FELL_BACK: Final = ("open tunnel error", "fell back to")
 RESTARTED: Final = ("start frpc service", "start relay frp visitor", "relay: forward ended")
+CONNECT_FAILED: Final = (
+    "start new visitor connection error",
+    "the rendezvous host is not connected",
+)
+"""What relay's frp visitor logs when a connection cannot reach the site's end."""
+CONNECT_OPEN: Final = "visitor connection open again"
+"""What relay's frp visitor logs when a connection reaches the site's end after a failure."""
+RENDEZVOUS_LOST: Final = ("lost the rendezvous host", "connect to server error")
+"""What relay's frp visitor logs when its own session with the rendezvous host is gone."""
+RENDEZVOUS_BACK: Final = "login to server success"
 SITE_GONE: Final = "doesn't exist"
 """What frps answers a visitor whose site holds no proxy of that name (``custom listener
 for [name] doesn't exist``, ``xtcp server for [name] doesn't exist``): nothing is
@@ -103,6 +115,23 @@ class Fallback(BaseModel):
     reason: str
 
 
+class LinkEvent(BaseModel):
+    """A gap: a connection over the link could not reach the site's end.
+
+    ``error`` is the link's own words for it. ``cleared_at`` is set once a later
+    connection reached the site's end again; until then the link is down.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    at: str | None = None
+    """When the link logged the failure, in UTC (ISO 8601), if its line says."""
+    error: str
+    site_gone: bool = False
+    """The rendezvous host holds nothing for the site's end: what serves it there is gone."""
+    cleared_at: str | None = None
+
+
 class LinkPath(BaseModel):
     """Which protocol carries a link's calls, as a record any caller can show."""
 
@@ -114,11 +143,20 @@ class LinkPath(BaseModel):
     state: LinkState = "starting"
     fallback: Fallback | None = None
     wait_s: float = DEFAULT_WAIT_S
+    event: LinkEvent | None = None
+    """The link's last gap, open or cleared; None when no connection over it has failed."""
 
     @computed_field
     @property
     def note(self) -> str:
         """Say the path plainly."""
+        gap = self.event
+        if self.state == "down" and gap is not None and gap.cleared_at is None:
+            since = f" since {gap.at}" if gap.at else ""
+            return (
+                f"the {self.requested} link cannot reach the site's end{since}: {gap.error}; "
+                "the next connection tries again"
+            )
         if self.state == "down":
             return f"the {self.requested} link is down"
         if self.requested == "ssh":
@@ -148,9 +186,27 @@ class PathReader:
         self._carrying: LinkProtocol | None = None if requested == "xtcp" else requested
         self._reason = ""
         self._fell_back = False
+        self._event: LinkEvent | None = None
+        self._rendezvous_gap = False
 
     def feed(self, line: str) -> None:
         """Take one log line."""
+        if any(marker in line for marker in CONNECT_FAILED):
+            said = _said(line)
+            open_gap = self._event is not None and self._event.cleared_at is None
+            since = self._event.at if open_gap and self._event is not None else _logged_at(line)
+            self._event = LinkEvent(at=since, error=said, site_gone=SITE_GONE in said)
+            self._rendezvous_gap = False
+        elif any(marker in line for marker in RENDEZVOUS_LOST):
+            if self._event is None or self._event.cleared_at is not None:
+                self._event = LinkEvent(at=_logged_at(line), error=_said(line))
+                self._rendezvous_gap = True
+        elif self._event is not None and self._event.cleared_at is None:
+            reached = (CONNECT_OPEN, DIRECT_OPEN, *RESTARTED)
+            if any(m in line for m in reached) or (
+                self._rendezvous_gap and RENDEZVOUS_BACK in line
+            ):
+                self._event = self._event.model_copy(update={"cleared_at": _logged_at(line)})
         if self.requested != "xtcp":
             return
         if any(marker in line for marker in RESTARTED):
@@ -166,18 +222,25 @@ class PathReader:
                 self._reason = f"no direct path within {self.wait_s:g} s"
 
     def path(self, state: LinkState) -> LinkPath:
-        """Return the path the lines so far show."""
+        """Return the path the lines so far show.
+
+        A gap no later connection has cleared holds an ``up`` link ``down``.
+        """
         carrying = self._carrying
         fallback = None
         if self._fell_back and carrying != "xtcp":
             carrying = FALLBACK[self.requested]
             fallback = Fallback(to=carrying, reason=self._reason)
+        event = self._event
+        if state == "up" and event is not None and event.cleared_at is None:
+            state = "down"
         return LinkPath(
             requested=self.requested,
             carrying=carrying,
             state=state,
             fallback=fallback,
             wait_s=self.wait_s,
+            event=event,
         )
 
 
@@ -198,6 +261,23 @@ def read_path(
 def _frp_message(line: str) -> str:
     """Drop frp's time, level and source prefix: ``... [W] [xtcp.go:1] [id] message``."""
     return line.rsplit("] ", 1)[-1].strip()
+
+
+_PREFIX = re.compile(r"^\S+ \S+ \[\w\] \[[^\]]*\] (?:\[[^\]]*\] )?")
+
+
+def _said(line: str) -> str:
+    """Return an frp line's whole message: only its time, level, source and name go."""
+    return _PREFIX.sub("", line, count=1).strip()
+
+
+def _logged_at(line: str) -> str | None:
+    """Return when an frp line was logged (frp logs local time), in UTC, if it says."""
+    try:
+        local = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        return None
+    return local.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 # --- what a link needs -------------------------------------------------------

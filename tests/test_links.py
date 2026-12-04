@@ -62,6 +62,49 @@ def test_only_a_direct_link_reads_its_log_for_a_path() -> None:
     assert read_path("stcp", [], state="down").note == "the stcp link is down"
 
 
+GONE = (
+    "2026-01-01 00:00:20.000 [W] [relay/visitor] [v-visitor] start new visitor connection "
+    "error: custom listener for [v] doesn't exist"
+)
+AGAIN = (
+    "2026-01-01 00:00:40.000 [I] [relay/visitor] [v-visitor] visitor connection open again: "
+    "the site's end answers"
+)
+
+
+def test_a_connection_that_cannot_reach_the_site_holds_the_link_down_until_one_does() -> None:
+    for protocol in ("stcp", "xtcp"):
+        first = read_path(protocol, [START, GONE]).event
+        gap = read_path(protocol, [START, GONE, GONE.replace("00:00:20", "00:00:30")])
+        assert gap.state == "down"
+        assert first is not None
+        assert gap.event is not None
+        assert gap.event.at == first.at
+        assert (
+            gap.event.error
+            == "start new visitor connection error: custom listener for [v] doesn't exist"
+        )
+        assert gap.event.site_gone
+        assert gap.event.cleared_at is None
+        assert "doesn't exist" in gap.note
+
+        cleared = read_path(protocol, [START, GONE, AGAIN])
+        assert cleared.state == "up"
+        assert cleared.event is not None
+        assert cleared.event.cleared_at is not None
+
+
+def test_losing_the_rendezvous_host_is_a_gap_until_the_visitor_logs_in_again() -> None:
+    lost = (
+        "2026-01-01 00:00:20.000 [W] [relay/visitor] lost the rendezvous host: reset; "
+        "logging in again"
+    )
+    back = "2026-01-01 00:00:22.000 [I] [relay/visitor] login to server success, get run id [x]"
+    assert read_path("stcp", [START, lost]).state == "down"
+    assert read_path("stcp", [START, lost, back]).state == "up"
+    assert read_path("stcp", [START, GONE, back]).state == "down"
+
+
 def test_a_link_spec_names_what_its_protocol_needs() -> None:
     port = (LinkPort("p", 0, 8765),)
     route = FrpRoute(address="h", port=7000, protocol="tcp", token="t", secret="s")

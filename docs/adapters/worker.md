@@ -107,6 +107,24 @@ or the site restarted it), so on every `link_mode` the answer is
 `needs_sign_in` with the same `link` record in its data, and signing in places
 the worker again.
 
+A gap after the link is up shows the same way. When a connection through the
+rendezvous host cannot reach the site's end (the site's proxy dropped off frps,
+or relay lost frps itself), the record's `state` turns `down` and `event` holds
+when it began and frp's own error text, for example
+
+```json
+{"requested": "stcp", "carrying": "stcp", "state": "down",
+ "event": {"at": "2026-12-04T17:25:15.487Z", "site_gone": true, "cleared_at": null,
+           "error": "start new visitor connection error: custom listener for [relay-op_...-paraview] doesn't exist"},
+ "note": "the stcp link cannot reach the site's end since 2026-12-04T17:25:15.487Z: ..."}
+```
+
+so `describe` and a serve's status never say `up` through a gap. The record
+keeps `event` once the gap ends, with `cleared_at` set and the state back to
+`up`. A gap ends when a connection reaches the site's end again, when the direct
+path opens, or when the forward starts again. A gap that began when relay lost
+frps also ends when relay logs in to frps again.
+
 An `ssh` link reaches the login node relay placed the worker on. If
 `ssh_profile` names a round-robin address that can land on another login node,
 the worker's identity check refuses the link, so name one login node. The
