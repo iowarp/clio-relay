@@ -79,8 +79,9 @@ class JobResources(_Spec):
         description=(
             "Whole physical cores per rank; each rank runs that many threads. Left out, JARVIS "
             "threads each rank with the CPUs the allocation gives a node divided by its ranks "
-            "per node, so on an exclusive node the ranks share the whole node. Relay asks the "
-            "scheduler for these cores in its own unit (Slurm's hardware threads)"
+            "per node, so on an exclusive node the ranks share the whole node. On Slurm, which "
+            "counts hardware threads, the site script asks these cores times the site's resource "
+            "graph's threads per core"
         ),
     )
     gpu_cores_per_process: int | None = Field(default=None, ge=1)

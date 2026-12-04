@@ -483,9 +483,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             shared=Path(said).as_posix() if said and Path(said).is_absolute() else None,
         )
         data["job_name"] = self.job_name(operation_id)
-        if (
-            planned := jarvis_plan.read(job_dir / jarvis_plan.PLAN_FILE, jarvis_plan.parse)
-        ) is not None:
+        if (planned := jarvis_plan.read_job(job_dir)) is not None:
             data[jarvis_plan.KEY] = planned
         return JobHandle(adapter=self.name, native_id=native, data=data)
 

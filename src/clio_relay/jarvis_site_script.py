@@ -46,9 +46,69 @@ graph in ``SH`` is relay's (``GO``; jarvis-cd 1.9.18 keeps its state in
 relay's own: JARVIS refuses a site home that holds the site graph.
 """
 
+CORES_PY = r"""import json, os, sys
+pipeline, graph, source, asked = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+record = {"schema_version": "clio-relay.cores.v1", "cores_per_rank": asked,
+          "scheduler": None, "unit": None, "threads_per_core": None,
+          "cpus_per_task": asked, "graph": graph or None, "graph_source": source or None,
+          "heterogeneous": None, "unknown": None}
+try:
+    import yaml
+except ImportError:
+    yaml = None
+def threads():
+    if not graph:
+        return None, "the site has no resource graph"
+    if not os.path.isfile(graph):
+        return None, "there is no resource graph at " + graph
+    try:
+        with open(graph, encoding="utf-8") as f:
+            found = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as error:
+        return None, "cannot read the resource graph " + graph + ": " + str(error)
+    cpu = found.get("cpu") if isinstance(found, dict) else None
+    if not isinstance(cpu, dict):
+        return None, "the resource graph " + graph + " has no cpu section (jarvis rg build)"
+    if isinstance(cpu.get("heterogeneous"), bool):
+        record["heterogeneous"] = cpu["heterogeneous"]
+    smallest = cpu.get("smallest")
+    tpc = smallest.get("threads_per_core") if isinstance(smallest, dict) else None
+    if isinstance(tpc, bool) or not isinstance(tpc, int) or tpc < 1:
+        return None, "the resource graph " + graph + " names no threads_per_core"
+    return tpc, None
+if yaml is None:
+    record["unknown"] = "the Python JARVIS runs with has no PyYAML"
+else:
+    with open(pipeline, encoding="utf-8") as f:
+        document = yaml.safe_load(f)
+    block = document.get("scheduler") if isinstance(document, dict) else None
+    if isinstance(block, dict) and "cpus_per_task" in block:
+        record["scheduler"] = block.get("name")
+        record["unit"] = "cores"
+        if block.get("name") == "slurm":
+            record["unit"] = "hardware threads"
+            tpc, record["unknown"] = threads()
+            record["threads_per_core"] = tpc
+            record["cpus_per_task"] = asked * (tpc or 1)
+        if block["cpus_per_task"] != record["cpus_per_task"]:
+            block["cpus_per_task"] = record["cpus_per_task"]
+            with open(pipeline + ".tmp", "w", encoding="utf-8") as f:
+                yaml.safe_dump(document, f, sort_keys=False, default_flow_style=False)
+            os.replace(pipeline + ".tmp", pipeline)
+print(json.dumps(record, separators=(",", ":")))
+"""
+"""The site script's cores step, run with JARVIS's Python: ``<pipeline> <graph> <source>
+<cores per rank>``. On Slurm it sets the pipeline's ``cpus_per_task`` to the cores per rank
+times the resource graph's ``cpu.smallest.threads_per_core`` (one per core when the graph
+does not say, and why it does not), and prints a ``clio-relay.cores.v1`` line. It sets
+rather than multiplies, so a plan and its submit render the same pipeline."""
+assert "'" not in CORES_PY
+
 SITE_SCRIPT = (
-    r"""set -eu
-mode=$1 jarvis=$2 execution=$3 steps=$4
+    "set -eu\nCORES_PY='"
+    + CORES_PY
+    + "'\n"
+    + r"""mode=$1 jarvis=$2 execution=$3 steps=$4
 shift 4
 job=$PWD
 fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
@@ -96,9 +156,11 @@ install_env=$(home "${CLIO_RELAY_JARVIS_INSTALL_ENV:-}")
 spack_root=$(home "${CLIO_RELAY_SPACK_ROOT:-}")
 outputs=$(home "${CLIO_RELAY_OUTPUTS:-}")
 bind=${CLIO_RELAY_PLAN:-}
+cores=${CLIO_RELAY_CORES_PER_RANK:-}
 unset CLIO_RELAY_JARVIS_HOME CLIO_RELAY_JARVIS_PIN CLIO_RELAY_JARVIS_DECISIONS
 unset CLIO_RELAY_JARVIS_GRAPH CLIO_RELAY_JARVIS_GRAPH_OWN CLIO_RELAY_OUTPUTS CLIO_RELAY_PLAN
 unset CLIO_RELAY_JARVIS_SPACK_ENV CLIO_RELAY_JARVIS_INSTALL_ENV CLIO_RELAY_SPACK_ROOT
+unset CLIO_RELAY_CORES_PER_RANK
 unset JARVIS_ALLOW_LOCAL_BUILD
 # Where checks and builds run is the site's choice: JARVIS asks it (install_placement),
 # relay relays it and sets no placement and no limits of its own.
@@ -164,6 +226,22 @@ printf '%s\n' "$found" > "$job/relay.jarvis"
 py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
 case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 [ -n "$py" ] || py=$(command -v python3 2>/dev/null) || py=
+# Slurm counts a rank's CPUs in hardware threads and the person asks whole cores: the
+# threads per core are the resource graph's, the one JARVIS places the ranks from ($G).
+if [ -n "$cores" ]; then
+  case $cores in *[!0-9]*|0*) fail 64 "the cores per rank $cores are not a whole number" ;; esac
+  rm -f "$job/relay.cores.json"
+  if [ -n "$py" ]; then
+    "$py" -c "$CORES_PY" "$pipeline" "$G" "$GS" "$cores" > "$job/relay.cores.json.tmp" \
+      || fail 66 "relay could not size the Slurm CPUs of $pipeline"
+  else
+    printf '{"schema_version":"clio-relay.cores.v1","cores_per_rank":%s,"cpus_per_task":%s,%s}\n' \
+      "$cores" "$cores" '"threads_per_core":null,"unknown":"the site has no Python to read it"' \
+      > "$job/relay.cores.json.tmp"
+  fi
+  mv -f "$job/relay.cores.json.tmp" "$job/relay.cores.json"
+  cat "$job/relay.cores.json"
+fi
 # jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 # Each step runs only as reviewed: its digest in the root now is the one the person saw.
@@ -434,7 +512,12 @@ directory, and which it refuses when the site's outputs directory is now another
 ``relay.shared`` and prints it as a ``clio-relay.shared.v1`` line, so relay names outputs there
 (:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
-resource graph selects. Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
+resource graph selects. When the spec asks cores per rank (``$CLIO_RELAY_CORES_PER_RANK``),
+every mode runs :data:`CORES_PY` on the pipeline first: on Slurm, whose
+``cpus_per_task`` counts hardware threads, it becomes the cores times the threads per core of
+that same graph (``cpu.smallest``), one per core when the graph does not say; it keeps the
+``clio-relay.cores.v1`` line as ``relay.cores.json`` and prints it.
+Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
 ``step`` (``requirements``, ``check``, ``login_build``, ``install_submit``, ``pipeline_check``
 or ``submit``) and this ``host``, so a failure names the step it stopped at
 (:func:`~clio_relay.jarvis_exits.step_failed`). Then it hands the pipeline to JARVIS:

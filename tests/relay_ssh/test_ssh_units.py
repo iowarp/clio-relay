@@ -175,21 +175,25 @@ def test_a_package_job_on_slurm_is_a_jarvis_pipeline(tmp_path: Path) -> None:
     )
 
 
-def test_cores_per_rank_reach_jarvis_as_hardware_threads_and_exclusive_as_is() -> None:
-    def block(threads_per_core: int | None, **resources: object) -> dict[str, object]:
-        spec = _package_spec(resources={"process_count": 32, "processes_per_node": 8, **resources})
-        return jarvis_submit.scheduler_block(
-            spec, scheduler="slurm", job_name="relay-op_x", threads_per_core=threads_per_core
-        )
+def test_cores_per_rank_reach_the_site_script_and_exclusive_as_is() -> None:
+    def spec(**resources: object) -> JobSpec:
+        return _package_spec(resources={"process_count": 32, "processes_per_node": 8, **resources})
 
-    # 2 whole cores per rank on 2-thread cores: Slurm's cpus_per_task counts threads.
-    assert block(2, cpu_cores_per_process=2)["cpus_per_task"] == 4
-    assert block(None, cpu_cores_per_process=3)["cpus_per_task"] == 3
+    def block(**resources: object) -> dict[str, object]:
+        return jarvis_submit.scheduler_block(spec(**resources), scheduler="slurm", job_name="r")
+
+    # The block asks the cores; the site script turns them into Slurm's hardware threads
+    # with the resource graph's threads per core, so no adapter looks those up.
+    assert block(cpu_cores_per_process=2)["cpus_per_task"] == 2
     # An explicit 1 is sent: left out, JARVIS threads a rank across its share of the node.
-    assert block(2, cpu_cores_per_process=1)["cpus_per_task"] == 2
-    assert "cpus_per_task" not in block(2)
-    assert block(2, exclusive_node_use=True)["exclusive"] is True
-    assert "exclusive" not in block(2)
+    assert block(cpu_cores_per_process=1)["cpus_per_task"] == 1
+    assert "cpus_per_task" not in block()
+    assert block(exclusive_node_use=True)["exclusive"] is True
+    assert "exclusive" not in block()
+    sent = jarvis_submit.site_environment(spec(cpu_cores_per_process=2), "~/.clio-relay", "", "x")
+    assert sent[jarvis_submit.CORES_ENV] == "2"
+    unsent = jarvis_submit.site_environment(spec(), "~/.clio-relay", "", "x")
+    assert jarvis_submit.CORES_ENV not in unsent
 
 
 def test_a_jarvis_handle_comes_from_the_submit_line(tmp_path: Path) -> None:

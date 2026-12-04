@@ -157,8 +157,14 @@ directories made before the submit, and the bound interpreter and
    when the job sets `stdout_path` or `stderr_path`. Otherwise JARVIS writes
    the logs into the execution directory. `cpu_cores_per_process` counts whole
    cores; whenever it is set, 1 included, it becomes `cpus_per_task`, which
-   keeps Slurm's meaning of hardware threads, so relay multiplies it by the
-   partition's threads per core. Left out, JARVIS threads each rank with the
+   keeps Slurm's meaning of hardware threads. The threads per core are a fact
+   of the site's resource graph, so the site script every adapter runs sets
+   `cpus_per_task` to the cores times the graph's `cpu.smallest.threads_per_core`,
+   from the same graph JARVIS places the ranks from. It records that as
+   `relay.cores.json` (`clio-relay.cores.v1`), which reaches the agent as
+   `plan.slurm_cpus` and the confirm ask as a line. A graph without a `cpu`
+   section (`jarvis rg build` collects it) leaves the threads per core unknown:
+   the rank asks one CPU per core, and the ask says why. Left out, JARVIS threads each rank with the
    allocation's CPUs per node over its ranks per node, so on an exclusive node
    the ranks share the whole node. `exclusive_node_use` becomes `exclusive: true`.
    JARVIS's `+plan` shows what the ranks claim in its `cores` section

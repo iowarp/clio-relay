@@ -77,7 +77,6 @@ def document(
     *,
     scheduler: str,
     job_name: str,
-    threads_per_core: int | None = None,
 ) -> dict[str, object]:
     """The job's pipeline for the site's ``scheduler`` (:func:`jarvis_submit.scheduler_block`),
     a relative ``stdout_path`` or ``stderr_path`` being in the job directory."""
@@ -92,7 +91,6 @@ def document(
         stdout=_in_job(spec.stdout_path),
         stderr=_in_job(spec.stderr_path),
         job_dir=job_dir,
-        threads_per_core=threads_per_core,
     )
     return jarvis_submit.pipeline_document(
         spec, pipeline=jarvis_submit.pipeline_id(operation_id), scheduler=block, job_dir=job_dir

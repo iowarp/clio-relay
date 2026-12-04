@@ -460,9 +460,6 @@ def test_describe_reports_compute_cores_from_jarvis_never_the_login_host() -> No
     assert cores["gpu"]["source"] == "resource_graph.cpu"
     assert cores["gpu"]["physical_cores"] == 32
     assert sched_info.compute_cores(listed[1:], None)["gpu"]["source"] is None
-    assert sched_info.threads_per_core(cores, listed, None) == 2
-    assert sched_info.threads_per_core(cores, listed, "gpu") == 2
-    assert sched_info.threads_per_core(cores, listed, "nope") is None
 
 
 def test_a_clean_site_reads_its_partitions_from_sinfo() -> None:

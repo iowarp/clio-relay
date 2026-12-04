@@ -35,11 +35,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from pydantic import BaseModel
 
 from clio_relay import jarvis_remote, jarvis_submit, site_outputs
-from clio_relay.adapters import sched_info
 from clio_relay.adapters.base import (
     AdapterContext,
     BaseAdapter,
-    PartitionInfo,
     Reach,
     SignInNeed,
     SiteInfo,
@@ -157,7 +155,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
         self.render_dir = context.state_dir / "ssh-psij"
         self.outbox = context.state_dir / "ssh-outbox"
         # The compute cores the last describe read from JARVIS, for the submits after it.
-        self._cores: tuple[dict[str, dict[str, Any]], list[PartitionInfo]] | None = None
 
     # helpers
 
@@ -237,7 +234,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
             graph_setting=self.config.jarvis_graph,
             outputs_dir=self.config.outputs_dir,
         )
-        self._cores = (described.compute_cores, described.partitions)
         return described.info
 
     # price
@@ -327,7 +323,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 name,
                 mode,
                 scheduler=scheduler or "local",
-                threads_per_core=await self._threads_per_core(spec),
             )
         else:
             if scheduler is not None:
@@ -437,21 +432,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
         data["scheduler"] = scheduler
         return JobHandle(adapter=self.name, native_id=native, data=data)
 
-    async def _threads_per_core(self, spec: JobSpec) -> int | None:
-        """Return the hardware threads per core of the job's partition, when it asks for
-        more than one core per rank; JARVIS's facts from the last describe, else a new one."""
-        cores = spec.resources.cpu_cores_per_process
-        if cores is None or cores <= 1:
-            return None
-        if self._cores is None:
-            try:
-                await self.describe()
-            except Exception as error:  # noqa: BLE001 - unknown leaves 1, which the plan shows
-                logger.info("no core topology on %s: %s", self.config.ssh_profile, error)
-                return None
-        assert self._cores is not None
-        return sched_info.threads_per_core(*self._cores, spec.attributes.queue_name)
-
     def _render_jarvis(
         self,
         spec: JobSpec,
@@ -461,7 +441,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
         mode: jarvis_submit.SiteMode,
         *,
         scheduler: str,
-        threads_per_core: int | None = None,
     ) -> _Rendered:
         document = jarvis_remote.document(
             spec,
@@ -469,7 +448,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
             str(job_dir),
             scheduler=scheduler,
             job_name=name,
-            threads_per_core=threads_per_core,
         )
         rendered = _Rendered()
         rendered.files[jarvis_submit.PIPELINE_FILE] = jarvis_submit.render_pipeline(document)
@@ -817,7 +795,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
             str(job_dir),
             job_name=job_name(operation_id),
             scheduler=detected if detected in _SCHEDULERS else "local",
-            threads_per_core=await self._threads_per_core(spec),
         )
         command = jarvis_submit.install_command(
             site_outputs.with_outputs(spec, self.config.outputs_dir),
