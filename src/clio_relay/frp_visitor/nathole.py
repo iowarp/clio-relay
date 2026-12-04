@@ -9,7 +9,9 @@ The steps, each with frp's own error text so relay reads it as it reads frpc:
 3. ``exchange``: send those addresses to frps, which pairs them with the
    peer's and answers with the peer's candidates and a detect behavior.
 4. ``make_hole``: send the session id, sealed with the secret key, to the
-   peer's candidates until one answers on one of this side's sockets.
+   peer's candidates until one answers on one of this side's sockets. The
+   peer's assisted (LAN) addresses are dialed too only when ``reachable``
+   finds both sides behind one public address; frp dials them always.
 
 The socket that wins is handed to the QUIC tunnel. Every other socket is closed
 on every path out of here. Nothing here logs; the visitor logs each step's
@@ -35,7 +37,7 @@ import socket
 import struct
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from clio_relay.frp_visitor.pipe import ProtocolError
@@ -381,6 +383,21 @@ def _ips(addrs: list[str]) -> list[str]:
         with contextlib.suppress(ValueError):
             ips.append(split(address)[0])
     return _compact(ips)
+
+
+def reachable(hole: Hole, mapped: list[str]) -> Hole:
+    """Return ``hole`` with the peer's assisted (LAN) addresses kept only behind a shared NAT.
+
+    frps passes the peer's assisted addresses on as they are, and frp's sender
+    dials them with the candidates. They lead to the peer only from inside its
+    network, which STUN shows as this side's public address (``mapped``) being
+    one of the peer's candidates. Elsewhere they name hosts on this side's own
+    networks or none, and inside CLIO's fence each is a connection the person is
+    asked about and can only decline.
+    """
+    if not hole.assisted or set(_ips(mapped)) & set(_ips(hole.candidates)):
+        return hole
+    return replace(hole, assisted=[])
 
 
 def _sid_message(hole: Hole, tid: str, secret: str, *, response: bool = False) -> bytes:
