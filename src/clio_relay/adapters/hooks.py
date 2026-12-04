@@ -497,11 +497,6 @@ class Ask(BaseModel):
             self.listen_url, self.url = self.url, None
         return self
 
-    @property
-    def address(self) -> str | None:
-        """Where the ask's page is: the sign-in page elsewhere, or relay's own."""
-        return self.url or self.listen_url
-
     def bind(self, binding: dict[str, Any]) -> None:
         """Set the binding and its digest."""
         self.binding = binding

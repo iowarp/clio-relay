@@ -169,7 +169,7 @@ def test_the_persons_comment_reaches_the_model(relay_paths: RelayPaths, response
     ask = Ask(ask_id="ask_c", kind="approve", site="fx", message="Spend 2 node-hours?")
     service.asks.put(ask.ask_id, ask)
     answered = answer_response(service, ask.ask_id, response, by="test")
-    shown = ask_view(answered)
+    shown = ask_view(answered, service.ask_provider)
     assert (shown["state"], shown["comment"]) == ("declined", "use the debug queue")
     view = {"operation_id": "op_1", "site": "fx", "state": "running", "asks": [shown]}
     said = operation_result(view).content[0]
@@ -182,4 +182,4 @@ def test_no_comment_says_nothing_more(relay_paths: RelayPaths) -> None:
     ask = Ask(ask_id="ask_n", kind="approve", site="fx", message="Spend 2 node-hours?")
     service.asks.put(ask.ask_id, ask)
     answered = answer_response(service, ask.ask_id, {"action": "accept"}, by="test")
-    assert "comment" not in ask_view(answered)
+    assert "comment" not in ask_view(answered, service.ask_provider)
