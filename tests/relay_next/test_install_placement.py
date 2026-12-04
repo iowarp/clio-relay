@@ -176,7 +176,12 @@ def test_the_question_is_one_short_question_and_the_rest_is_typed() -> None:
     assert jarvis_report.choice_evidence(PLACEMENT) == PLACEMENT["evidence"]
     assert "for this run only" in (jarvis_report.choice_note(OCCASION) or "")
     again = {**PLACEMENT, "previous_answer": {"constraint": "compute_job"}}
-    assert "compute_job, no longer matches" in (jarvis_report.choice_note(again) or "")
+    assert "compute_job, no longer stands" in (jarvis_report.choice_note(again) or "")
+    why = {**again, "previous_reason": "the recorded copy spack:/ed5nzhp is gone"}
+    assert (jarvis_report.choice_note(why) or "").startswith(
+        "JARVIS asks again about the earlier answer, compute_job: the recorded copy "
+        "spack:/ed5nzhp is gone."
+    )
     bare = {"kind": "spack_missing", "package": "*", "subject": "spack"}
     assert jarvis_report.choice_message(bare) == "Which option should JARVIS use for spack?"
     assert jarvis_report.choice_detail(bare) is None and jarvis_report.choice_evidence(bare) == []

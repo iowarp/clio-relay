@@ -614,18 +614,26 @@ def choice_note(issue: Mapping[str, Any]) -> str | None:
     earlier = (
         cast(dict[str, Any], previous).get("constraint") if isinstance(previous, dict) else previous
     )
+    details = issue.get("details")
+    reason: object = issue.get("previous_reason") or (
+        cast(dict[str, Any], details).get("previous_reason") if isinstance(details, dict) else None
+    )
     if isinstance(earlier, str) and earlier:
-        notes.append(
-            f"The earlier answer, {earlier}, no longer matches what JARVIS finds, so it asks again."
-        )
+        if isinstance(reason, str) and reason.strip():
+            notes.append(
+                f"JARVIS asks again about the earlier answer, {earlier}: "
+                f"{reason.strip().rstrip('.')}."
+            )
+        else:
+            notes.append(f"The earlier answer, {earlier}, no longer stands, so JARVIS asks again.")
     if once(issue):
         notes.append("The answer is for this run only; JARVIS asks again next time.")
     elif issue.get("scope") == "site":
         notes.append("JARVIS records the answer for the site's later installs.")
     elif issue.get("kind") == SITE_COPY_KIND and issue.get("package"):
         notes.append(
-            f"JARVIS records the answer for {issue['package']} on this site, and later "
-            "installs use it without searching again."
+            f"JARVIS records the answer for {issue['package']} on this site; later "
+            "installs use it while that copy is still found and still fits the package's needs."
         )
     return " ".join(notes) or None
 
