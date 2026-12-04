@@ -101,7 +101,11 @@ the link's path under `link`, for example
 ```
 
 and a served port's endpoint carries the same record. A link that cannot start
-on either path is refused with `punch_failed` and frp's reason.
+on either path is refused with `punch_failed` and frp's reason. When frps says
+the worker's proxy "doesn't exist", the worker is not running (it exited idle,
+or the site restarted it), so on every `link_mode` the answer is
+`needs_sign_in` with the same `link` record in its data, and signing in places
+the worker again.
 
 An `ssh` link reaches the login node relay placed the worker on. If
 `ssh_profile` names a round-robin address that can land on another login node,

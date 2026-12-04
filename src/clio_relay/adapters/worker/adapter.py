@@ -707,31 +707,43 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             if extra is not None:
                 extra.close()
             return keep
-        if (
-            isinstance(last, LinkFailed)
-            and last.path.requested == "xtcp"
-            and last.path.fallback is not None
-        ):
-            raise Refusal(
-                RefusalReason.PUNCH_FAILED,
-                f"relay could not reach the worker on {self.context.title}: the hole punch "
-                f"failed and its {last.path.fallback.to} fallback did not answer either ({last})",
-                link_mode=link.link_mode,
-                link=last.path.model_dump(mode="json"),
-                why=f"relay could not reach the worker there: the hole punch failed and its "
-                f"{last.path.fallback.to} fallback did not answer either",
-            )
+        failed = last if isinstance(last, LinkFailed) else None
+        facts: dict[str, Any] = {"link_mode": link.link_mode}
+        if failed is not None:
+            facts["link"] = failed.path.model_dump(mode="json")
         idle = (
             f" It exits after {self.config.idle_exit_s} s with no request from relay."
             if self.config.idle_exit_s
             else ""
         )
+        if failed is not None and failed.site_gone:
+            # No worker is registered on the site's end: no protocol, fallback or punch
+            # can carry the link, whichever link_mode asked for it, until it is placed.
+            raise Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                f"the worker on {self.context.title} is not running: the rendezvous host "
+                f"has no worker registered for it.{idle} Sign in again so relay can place it",
+                provider="ssh",
+                why="the worker there is not running any more",
+                **facts,
+            )
+        if failed is not None and failed.path.requested == "xtcp" and failed.path.fallback:
+            raise Refusal(
+                RefusalReason.PUNCH_FAILED,
+                f"relay could not reach the worker on {self.context.title}: the hole punch "
+                f"failed and its {failed.path.fallback.to} fallback did not answer either "
+                f"({last})",
+                why=f"relay could not reach the worker there: the hole punch failed and its "
+                f"{failed.path.fallback.to} fallback did not answer either",
+                **facts,
+            )
         raise Refusal(
             RefusalReason.NEEDS_SIGN_IN,
             f"the worker on {self.context.title} did not answer over its {link.link_mode} "
             f"link ({last}).{idle} Sign in again so relay can place it",
             provider="ssh",
             why=f"the worker there did not answer over its {link.link_mode} link",
+            **facts,
         )
 
     def _outdated(self, why: str, plain: str) -> Refusal:

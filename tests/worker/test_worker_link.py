@@ -173,6 +173,69 @@ def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
         assert need.text.endswith(". The worker there runs other relay code, so relay replaces it.")
 
 
+@pytest.mark.parametrize(
+    ("requested", "gone", "reason"),
+    [
+        ("xtcp", True, RefusalReason.NEEDS_SIGN_IN),
+        ("stcp", True, RefusalReason.NEEDS_SIGN_IN),
+        ("xtcp", False, RefusalReason.PUNCH_FAILED),
+    ],
+)
+def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: Any,
+    gone: bool,
+    reason: RefusalReason,
+) -> None:
+    # An xtcp worker that exited idle: the punch and its stcp fallback both get frps's
+    # "doesn't exist". That is a gone worker to place again, not a punch to retry.
+    from clio_relay.links import Fallback, LinkFailed, LinkPath
+
+    adapter = _adapter(tmp_path)
+    adapter._store_link(  # pyright: ignore[reportPrivateUsage]
+        WorkerLink(
+            cluster="worker-site",
+            session_id="session_1",
+            generation_id="generation_1",
+            api_token="api-token",
+            stcp_secret="stcp-secret",
+            proxy_name="clio-worker-0",
+            port=8765,
+            remote_dir="~/.clio-relay",
+            session_owner_token="owner-token",
+            placed_by=relay_code(),
+        )
+    )
+    fallback = Fallback(to="stcp", reason="nathole prepare error") if requested == "xtcp" else None
+    path = LinkPath(requested=requested, carrying="stcp", state="down", fallback=fallback)
+
+    class Unanswered:
+        connected = False
+
+        def connect(self) -> None:
+            raise LinkFailed("the link did not come up", path, site_gone=gone)
+
+        def close(self) -> None:
+            return None
+
+    def unanswered(link: WorkerLink) -> Unanswered:
+        return Unanswered()
+
+    monkeypatch.setattr(adapter, "_new_connection", unanswered)
+
+    with pytest.raises(Refusal) as refusal:
+        asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
+
+    assert refusal.value.reason is reason
+    assert refusal.value.data["link"] == path.model_dump(mode="json")
+    if gone:
+        assert "not running" in refusal.value.message
+        assert "punch" not in refusal.value.message
+        need = asyncio.run(adapter.sign_in_needed())
+        assert need is not None and "not running any more" in need.text
+
+
 def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:
     # The ssh adapter set JARVIS, Spack and the packages up there; a worker on the
     # same account finds them, whatever link reaches it.

@@ -66,6 +66,10 @@ DIRECT_FAILED: Final = (
 )
 FELL_BACK: Final = ("open tunnel error", "fell back to")
 RESTARTED: Final = ("start frpc service", "start relay frp visitor", "relay: forward ended")
+SITE_GONE: Final = "doesn't exist"
+"""What frps answers a visitor whose site holds no proxy of that name (``custom listener
+for [name] doesn't exist``, ``xtcp server for [name] doesn't exist``): nothing is
+registered on the site's end, so no protocol carries the link until it is placed again."""
 
 LinkState = Literal["starting", "up", "down"]
 
@@ -311,11 +315,16 @@ def launch(spec: LinkSpec, directory: Path) -> tuple[list[str], dict[str, str]]:
 
 
 class LinkFailed(RelayError):
-    """A link did not come up, or neither its protocol nor its fallback carries it."""
+    """A link did not come up, or neither its protocol nor its fallback carries it.
 
-    def __init__(self, message: str, path: LinkPath) -> None:
+    ``site_gone``: the rendezvous host said the site's end is not registered
+    (:data:`SITE_GONE`), so what serves the link there is not running.
+    """
+
+    def __init__(self, message: str, path: LinkPath, *, site_gone: bool = False) -> None:
         super().__init__(message)
         self.path = path
+        self.site_gone = site_gone
 
 
 class Stream:
@@ -475,7 +484,7 @@ class Link:
         message = f"the {self.spec.protocol} {self.spec.label} {what}; {path.note}"
         if said:
             message += f". It said: {said}"
-        return LinkFailed(message, path)
+        return LinkFailed(message, path, site_gone=SITE_GONE in (said or ""))
 
     def _pump(self, stream: IO[bytes], held: _Held) -> None:
         with contextlib.suppress(OSError, ValueError):
