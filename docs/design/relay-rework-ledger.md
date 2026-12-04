@@ -3093,3 +3093,10 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
   - Proof: replaying those 24 exchanges through `reachable` dials 0 of the 72 assisted addresses and leaves every working path. Live proof waits for Ares (VPN down).
 
   No tests run locally; ruff and pyright only.
+
+- **The worker pins opentelemetry-api below 1.46 (2.0.0a115).** On the clean stcp rerun, the a114 worker on Ares failed every request, so its sign-in sat at "Waiting for the site". Its site.log showed fastapi's telemetry (`fastapi/telemetry/_asgi.py:332`) calling `_logs.get_logger("fastapi", __version__, provider, schema_url=...)`, and the call failing with `TypeError: get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given`.
+  - Trace: the worker installs relay with `uv tool install`, which resolves fresh rather than from uv.lock. It got fastapi 0.165.1 and opentelemetry-api 1.46.0, which made `get_logger`'s version, provider and schema arguments keyword-only. fastapi 0.165.1 is the latest release and still calls it positionally. The same drift broke CI's adapter-template job from a107 on.
+  - Fix: `opentelemetry-api>=1.44,<1.46` in relay's dependencies, so every fresh install (the worker, the desktop MCP env, CI) gets a pair that works. otel-api reaches relay through mcp, fastmcp and pydocket.
+  - Proof, from native Windows: a bare FastAPI app with fastapi 0.165.1 answers 200 with opentelemetry-api 1.45.2, and with 1.46.0 it raises the same TypeError.
+
+  No tests run locally; ruff and pyright only.

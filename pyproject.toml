@@ -1,6 +1,6 @@
 [project]
 name = "clio-relay"
-version = "2.0.0a114"
+version = "2.0.0a115"
 description = "An MCP server and command line that runs jobs, commands, files and services on your compute sites."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -20,6 +20,9 @@ dependencies = [
     "jsonschema>=4.23",
     "keyring>=25",
     "mcp==2.3.0",
+    # fastapi's telemetry calls get_logger positionally; 1.46 made those keyword-only,
+    # so every request fails. The worker resolves fresh, so the bound must be here.
+    "opentelemetry-api>=1.44,<1.46",
     "packaging>=24.2",
     "psij-python==0.9.11",
     "pydantic>=2.8",
