@@ -18,9 +18,9 @@ SCHEMA_ID = "clio.view-descriptor.v1"
 SOURCE = {
     "repository": "iowarp/clio-jarvis",
     "path": "schemas/view-descriptor.v1.json",
-    "commit": "a6aba08",
-    "release": "v0.1.0 (2d12dbb)",
-    "sha256": "8773b9ed5905a05b9a4719a39a973fe5b07df168a367e3d78e83236772c1b076",
+    "commit": "da4a68a5",
+    "release": "develop (adds the optional geometry list)",
+    "sha256": "d48f3b4bf05ddf086cf2f74a519213237462623799a698a1ddafb0e7a89f0829",
 }
 
 
