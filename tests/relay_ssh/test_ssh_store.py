@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from clio_relay import jarvis_remote
-from clio_relay.adapters.ssh import scripts, store
 from clio_relay.jobs.spec import InputRef
+from clio_relay.site import scripts, store
 
 pytestmark = pytest.mark.release_platform("posix")
 

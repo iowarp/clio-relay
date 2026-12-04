@@ -324,6 +324,7 @@ class TabActions(DialogActions):
         self.state.editing.discard(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self.state.sign_ins.pop(site_id, None)
         self.state.links.pop(site_id, None)
         self.close_site_dialog(site_id)
         return Outcome(ok=True)
@@ -517,17 +518,19 @@ class TabActions(DialogActions):
             # The person asked to sign in: offer it without reaching the site first.
             need = await adapter.sign_in_offer()
             if need is None:
+                self.state.sign_ins.pop(site_id, None)
                 self.state.links.pop(site_id, None)
                 self.state.notice = f"{site.title} needs no sign-in."
                 return Outcome(ok=True)
-            url = need.url
-            if url is None:
-                ask = await self.service.ask_provider.url(site=site, operation_id=None, need=need)
-                url = ask.url
+            ask = await self.service.ask_provider.url(site=site, operation_id=None, need=need)
+            url = self.service.ask_provider.page_address(ask)
         except Refusal as refusal:
             return self._fail(site_id, {FORM_ERROR: sentence(refusal.message)})
         if not url:
             return self._fail(site_id, {FORM_ERROR: "Relay has no sign-in page to offer here"})
+        # The tab keeps the ask, not its address: the page moves when relay restarts, and
+        # an answered ask has no page to offer (:meth:ComputeTab.sign_in_links).
+        self.state.sign_ins[site_id] = ask.ask_id
         self.state.links[site_id] = url
         self.state.dialog = SIGN_IN_DIALOG + site_id
         self.state.notice = f"Open the sign-in page for {site.title}."

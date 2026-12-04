@@ -9,11 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from clio_relay import jarvis_submit, site_outputs
 from clio_relay.adapters.base import ASK_WHEN_ADDED
-from clio_relay.adapters.local import SchedulerChoice
 from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
 from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
 from clio_relay.login_load import LoginLimits
 from clio_relay.serve.config import DEFAULT_STUN_SERVER
+from clio_relay.site.settings import SchedulerChoice
 
 _REMOTE_DIR_PATTERN = re.compile(r"^(~/)?[A-Za-z0-9_./-]+$")
 

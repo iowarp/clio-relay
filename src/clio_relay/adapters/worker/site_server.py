@@ -5,7 +5,9 @@ placement starts on the site, detached, after its one ssh pass. It reads what
 placement wrote under ``D/run``, binds the worker's API on loopback,
 holds the frpc proxies the link's protocol needs (:func:`clio_relay.links.site_proxies`:
 ``stcp``, plus ``xtcp`` beside it for a direct link, none for an ``ssh`` link),
-and writes ``D/run/ready.json`` once both are up. It needs no systemd user
+and writes ``D/run/ready.json`` once both are up: the API serving and every
+proxy taken by the rendezvous host, so a placed worker is reachable as soon as
+relay hears it is ready. It needs no systemd user
 manager, so it runs on hosts that have none.
 
 Files placement writes (all 0600):
@@ -33,6 +35,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -54,6 +57,8 @@ FRPC_TOML = "frpc.toml"
 FRPC_LOG = "frpc.log"
 IDLE_EXIT_S = 1800
 """How long site-serve waits with no request from relay before it exits."""
+REGISTER_WAIT_S = 60.0
+"""How long site-serve waits for the rendezvous host to take its proxies before it gives up."""
 _PR_SET_PDEATHSIG = 1
 
 
@@ -135,16 +140,42 @@ def _hold_lock(run: Path) -> int:
 class _FrpcKeeper:
     """Keep one frpc proxy running for the life of the site process."""
 
-    def __init__(self, argv: list[str], env: dict[str, str], log_path: Path) -> None:
+    def __init__(
+        self, argv: list[str], env: dict[str, str], log_path: Path, names: tuple[str, ...]
+    ) -> None:
         self._argv = argv
         self._env = env
         self._log_path = log_path
+        self._names = names
+        self._offset = 0
         self._stop = threading.Event()
         self._process: subprocess.Popen[bytes] | None = None
         self._thread = threading.Thread(target=self._loop, name="frpc-keeper", daemon=True)
 
     def start(self) -> None:
+        with contextlib.suppress(OSError):
+            self._offset = self._log_path.stat().st_size
         self._thread.start()
+
+    def said(self) -> str:
+        """What frpc logged since :meth:`start`."""
+        try:
+            with self._log_path.open("rb") as log:
+                log.seek(self._offset)
+                return log.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def registered(self, timeout_s: float) -> bool:
+        """Wait until frpc's log says the rendezvous host took every proxy it holds."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            said = self.said()
+            if all(f"[{name}] start proxy success" in said for name in self._names):
+                return True
+            if self._stop.is_set() or time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
 
     def _loop(self) -> None:
         delay = 1.0
@@ -184,7 +215,8 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
     from clio_relay.adapters.worker.frpc_unit import render_frpc_proxy_toml
     from clio_relay.adapters.worker.site_app import SiteSettings, site_app
     from clio_relay.cluster_config import ClusterRegistry
-    from clio_relay.links import protocol_of
+    from clio_relay.frp_proxy_naming import canonical_proxy_name
+    from clio_relay.links import protocol_of, site_proxies
 
     run = state_dir / "run"
     lock = _hold_lock(run)
@@ -221,17 +253,18 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
     keeper: _FrpcKeeper | None = None
     if protocol != "ssh":
         registry = ClusterRegistry.model_validate_json((run / REGISTRY_FILE).read_bytes())
+        definition = registry.require(cluster)
         frpc_toml = run / FRPC_TOML
         _write_private(
             frpc_toml,
-            render_frpc_proxy_toml(
-                registry.require(cluster), cluster=cluster, local_port=port, protocol=protocol
-            ),
+            render_frpc_proxy_toml(definition, cluster=cluster, local_port=port, protocol=protocol),
         )
+        base = canonical_proxy_name(definition, cluster=cluster)
         keeper = _FrpcKeeper(
             [str(settings.get("frpc") or "frpc"), "-c", str(frpc_toml)],
             {**os.environ, **_read_env_file(run / FRP_ENV_FILE)},
             run / FRPC_LOG,
+            tuple(name for _, name in site_proxies(protocol, base)),
         )
     # Relay keeps idle streams for 60 s, so the site must keep them longer.
     server = uvicorn.Server(
@@ -248,6 +281,21 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
             await asyncio.sleep(0.1)
         if keeper is not None:
             keeper.start()
+            # Ready means reachable: until the rendezvous host takes the proxies, a
+            # call from relay hears that no worker is registered for this site.
+            if not await asyncio.to_thread(keeper.registered, REGISTER_WAIT_S):
+                said = keeper.said().strip().splitlines()[-20:]
+                print(
+                    f"the rendezvous host did not take the worker's proxies in "
+                    f"{REGISTER_WAIT_S:g} s; frpc said:",
+                    *(said or ["nothing"]),
+                    sep="\n",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                stopped["reason"] = "not registered"
+                serving.should_exit = True
+                return
         _write_private(
             run / READY_FILE,
             json.dumps({"port": port, "pid": os.getpid(), "session_id": settings["session_id"]}),

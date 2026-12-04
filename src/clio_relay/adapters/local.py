@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -55,9 +55,7 @@ from clio_relay.jobs.psij_executors import batch_executor as _executor
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import batch_hints, direct_refused
-
-SchedulerName = Literal["slurm", "pbs", "lsf", "cobalt"]
-SchedulerChoice = Literal["auto", "none", "slurm", "pbs", "lsf", "cobalt"]
+from clio_relay.site.settings import SchedulerChoice, SchedulerName
 
 # Within the worker's own 120 s describe call; the script bounds JARVIS's reads itself.
 DESCRIBE_TIMEOUT_S = 110.0
@@ -255,7 +253,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         and the MPI, so a site relay's worker reaches has the same facts as one
         reached over ``ssh``. ``None`` when the script cannot run here.
         """
-        from clio_relay.adapters.ssh import describing, scripts  # noqa: PLC0415
+        from clio_relay.site import describing, scripts  # noqa: PLC0415
 
         script = scripts.describe_script(
             self.config.scheduler, self._home(), self.config.jarvis, self.config.jarvis_graph
@@ -483,9 +481,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             shared=Path(said).as_posix() if said and Path(said).is_absolute() else None,
         )
         data["job_name"] = self.job_name(operation_id)
-        if (
-            planned := jarvis_plan.read(job_dir / jarvis_plan.PLAN_FILE, jarvis_plan.parse)
-        ) is not None:
+        if (planned := jarvis_plan.read_job(job_dir)) is not None:
             data[jarvis_plan.KEY] = planned
         return JobHandle(adapter=self.name, native_id=native, data=data)
 

@@ -10,8 +10,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from clio_relay.adapters.ssh.signals import forward_signals
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site.signals import forward_signals
 from tests.relay_ssh.test_ssh_units import _adapter  # pyright: ignore[reportPrivateUsage]
 
 pytestmark = pytest.mark.release_platform("posix")
@@ -80,7 +80,7 @@ def test_slurm_scripts_pass_signals_on(tmp_path: Path, scheduler: str, wrapped: 
     adapter = _adapter(tmp_path)
     root = PurePosixPath("/home/someone/.clio-relay")
     spec = JobSpec(executable="true")
-    rendered = adapter._render(spec, scheduler, root, root / "jobs" / "op_abc", "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(spec, scheduler, root, root / "jobs" / "op_abc", "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     script = rendered.files["submit.sh"]
     assert ("trap '_relay_pass TERM' TERM" in script) is wrapped
     launch = next(line for line in script.splitlines() if "single_launch.sh" in line)
@@ -101,7 +101,7 @@ def test_a_launch_over_several_lines_is_wrapped_whole(tmp_path: Path, script: st
     adapter = _adapter(tmp_path)
     root = PurePosixPath("/home/someone/.clio-relay")
     spec = JobSpec(executable="bash", arguments=["-c", script])
-    rendered = adapter._render(spec, "slurm", root, root / "jobs" / "op_abc", "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(spec, "slurm", root, root / "jobs" / "op_abc", "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     submit = rendered.files["submit.sh"]
     launch = submit.split("\nset -m\n", 1)[1].split(" &\n_relay_job=$!\n", 1)[0]
     assert "single_launch.sh" in launch

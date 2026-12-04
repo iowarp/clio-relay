@@ -6,49 +6,14 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 from __future__ import annotations
 
 from clio_relay.jarvis_site import DIGEST_FUNCTIONS, REQUIREMENTS_FUNCTIONS
-
-GRAPH_LOOKUP = (
-    'if [ -n "$G" ]; then GS=setting; else\n'
-    "  G=${JARVIS_RESOURCE_GRAPH:-}\n"
-    '  if [ -z "$G" ] && command -v bash >/dev/null 2>&1; then\n'
-    '    GT=; command -v timeout >/dev/null 2>&1 && GT="timeout 20"\n'
-    '    G=$($GT bash -lc \'printf "@@graph=%s\\n" "${JARVIS_RESOURCE_GRAPH:-}"\' '
-    "</dev/null 2>/dev/null | sed -n 's/^@@graph=//p' | tail -n 1) || G=\n"
-    "  fi\n"
-    '  case $G in "~") G=$HOME ;; "~/"*) G=$HOME/${G#??} ;; esac\n'
-    '  if [ -n "$G" ] && [ -f "$G" ] && [ -r "$G" ]; then GS=site; else G=$GO; GS=relay; fi\n'
-    "fi\n"
-    'gdir() { d=${1%/*}; (cd "$d" 2>/dev/null && pwd -P) || printf \'%s\\n\' "$d"; }\n'
-    "SH=; JG=$G\n"
-    'if [ -n "$GO" ]; then\n'
-    "  SH=${GO%/*}\n"
-    '  if [ "$GS" != relay ] && [ "$(gdir "$G")" = "$(gdir "$GO")" ]; then G=$GO; GS=relay; fi\n'
-    '  if [ "$GS" = relay ]; then JG=; fi\n'
-    "fi\n"
-)
-"""Shell lines that set ``G`` to the site's JARVIS resource graph and ``GS`` to its source.
-
-``G`` comes in as the site's ``jarvis_graph`` setting (empty when unset) and
-``GO`` as the graph relay keeps under the CLIO site home. The setting wins
-(``GS=setting``). Without it, the graph the site publishes as
-``$JARVIS_RESOURCE_GRAPH`` in the person's login environment is the site's
-(``GS=site``) when it names a readable file: the call's own environment first,
-then a login shell's, for a site that sets it only there. Relay never overrides
-it. Only with neither is it relay's own (``GS=relay``), which relay's network
-collection fills.
-
-JARVIS reads a named graph and never writes it; what it records goes to its
-site home, which relay sets to ``SH``, the directory of relay's own graph, so
-every write stays under the CLIO site home. ``JG`` is what relay exports as
-``JARVIS_RESOURCE_GRAPH``: the site's graph, or empty with none, so JARVIS's own
-graph in ``SH`` is relay's (``GO``; jarvis-cd 1.9.18 keeps its state in
-``JARVIS_SITE_HOME`` without a site graph too). A site graph in ``SH`` itself is
-relay's own: JARVIS refuses a site home that holds the site graph.
-"""
+from clio_relay.site.graph import CORES_PY, CORES_STEP
+from clio_relay.site.graph import GRAPH_LOOKUP as GRAPH_LOOKUP
 
 SITE_SCRIPT = (
-    r"""set -eu
-mode=$1 jarvis=$2 execution=$3 steps=$4
+    "set -eu\nCORES_PY='"
+    + CORES_PY
+    + "'\n"
+    + r"""mode=$1 jarvis=$2 execution=$3 steps=$4
 shift 4
 job=$PWD
 fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
@@ -96,9 +61,11 @@ install_env=$(home "${CLIO_RELAY_JARVIS_INSTALL_ENV:-}")
 spack_root=$(home "${CLIO_RELAY_SPACK_ROOT:-}")
 outputs=$(home "${CLIO_RELAY_OUTPUTS:-}")
 bind=${CLIO_RELAY_PLAN:-}
+cores=${CLIO_RELAY_CORES_PER_RANK:-}
 unset CLIO_RELAY_JARVIS_HOME CLIO_RELAY_JARVIS_PIN CLIO_RELAY_JARVIS_DECISIONS
 unset CLIO_RELAY_JARVIS_GRAPH CLIO_RELAY_JARVIS_GRAPH_OWN CLIO_RELAY_OUTPUTS CLIO_RELAY_PLAN
 unset CLIO_RELAY_JARVIS_SPACK_ENV CLIO_RELAY_JARVIS_INSTALL_ENV CLIO_RELAY_SPACK_ROOT
+unset CLIO_RELAY_CORES_PER_RANK
 unset JARVIS_ALLOW_LOCAL_BUILD
 # Where checks and builds run is the site's choice: JARVIS asks it (install_placement),
 # relay relays it and sets no placement and no limits of its own.
@@ -164,7 +131,9 @@ printf '%s\n' "$found" > "$job/relay.jarvis"
 py=$(head -n 1 "$found" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
 case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 [ -n "$py" ] || py=$(command -v python3 2>/dev/null) || py=
-# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
+"""
+    + CORES_STEP
+    + r"""# jarvis-cd's builtin is never registered or resolved: setup removed it from the root.
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 # Each step runs only as reviewed: its digest in the root now is the one the person saw.
 for step in $(printf '%s' "$steps" | tr , ' '); do
@@ -434,7 +403,9 @@ directory, and which it refuses when the site's outputs directory is now another
 ``relay.shared`` and prints it as a ``clio-relay.shared.v1`` line, so relay names outputs there
 (:func:`~clio_relay.jarvis_submit.shared_dir`).
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
-resource graph selects. Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
+resource graph selects. When the spec asks cores per rank, every mode first sizes the
+pipeline's Slurm CPUs from that graph (:data:`clio_relay.site.graph.CORES_STEP`).
+Before each JARVIS step it prints a ``clio-relay.step.v1`` line with the
 ``step`` (``requirements``, ``check``, ``login_build``, ``install_submit``, ``pipeline_check``
 or ``submit``) and this ``host``, so a failure names the step it stopped at
 (:func:`~clio_relay.jarvis_exits.step_failed`). Then it hands the pipeline to JARVIS:

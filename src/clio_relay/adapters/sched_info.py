@@ -430,12 +430,3 @@ def compute_cores(
                 "source": None,
             }
     return cores
-
-
-def threads_per_core(
-    cores: dict[str, dict[str, Any]], found: list[PartitionInfo], queue: str | None
-) -> int | None:
-    """Return the hardware threads per core of ``queue``'s nodes (the default partition's
-    when it names none), or None when JARVIS does not know them."""
-    name = queue or next((partition.name for partition in found if partition.default), None)
-    return _int((cores.get(name) or {}).get("threads_per_core")) if name else None

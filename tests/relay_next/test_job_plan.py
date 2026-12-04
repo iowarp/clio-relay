@@ -141,6 +141,30 @@ def test_a_plan_keeps_jarvis_cores_unaltered_and_says_what_they_mean() -> None:
     )
 
 
+def test_a_plan_keeps_how_the_site_script_sized_slurm_cpus_from_the_graph() -> None:
+    record = {
+        "schema_version": "clio-relay.cores.v1",
+        "cores_per_rank": 20,
+        "scheduler": "slurm",
+        "unit": "hardware threads",
+        "threads_per_core": 2,
+        "cpus_per_task": 40,
+        "graph": "/g.yaml",
+        "unknown": None,
+    }
+    sized = json.dumps(record) + "\n"
+    plan = jarvis_plan.parse(sized + _line(_document()))
+    assert plan is not None and plan[jarvis_plan.SIZED_KEY] == record
+    assert "20 cores x 2 threads per core = 40" in jarvis_plan.summary(plan)
+    why = "the resource graph /g.yaml has no cpu section (jarvis rg build)"
+    unknown = {**record, "threads_per_core": None, "cpus_per_task": 20, "unknown": why}
+    told = jarvis_plan.summary({**plan, jarvis_plan.SIZED_KEY: unknown})
+    assert f"one per core: the threads per core are unknown ({why})" in told
+    assert jarvis_plan.changes(plan, {**plan, jarvis_plan.SIZED_KEY: unknown})
+    cores_unit = {**record, "scheduler": "pbs", "unit": "cores", "cpus_per_task": 20}
+    assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: cores_unit}) is None
+
+
 def test_only_the_plan_mode_exit_is_a_plan() -> None:
     text = _line(_document())
     assert jarvis_plan.planned(jarvis_plan.EXIT_PLANNED, text) is not None

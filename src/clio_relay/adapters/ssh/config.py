@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clio_relay import jarvis_submit, site_outputs
+from clio_relay.site.settings import SchedulerChoice, SchedulerName
 
-SchedulerName = Literal["slurm", "pbs", "lsf", "cobalt"]
-SchedulerChoice = Literal["auto", "none", "slurm", "pbs", "lsf", "cobalt"]
+__all__ = ["SchedulerChoice", "SchedulerName", "SshConfig"]
 
 
 class SshConfig(BaseModel):

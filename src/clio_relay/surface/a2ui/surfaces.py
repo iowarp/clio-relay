@@ -264,7 +264,11 @@ class TabState:
     editing: set[str] = field(default_factory=set[str])
     confirming: set[str] = field(default_factory=set[str])
     errors: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    sign_ins: dict[str, str] = field(default_factory=dict[str, str])
+    """The sign-in ask Connect offered, by endpoint: its ask id, never its address."""
     links: dict[str, str] = field(default_factory=dict[str, str])
+    """Each offered sign-in's page while its ask is still open, from the page's current
+    address (:meth:~clio_relay.surface.a2ui.tab.ComputeTab.sign_in_links); never saved."""
     adding: bool = False
     defaults: dict[str, str] = field(default_factory=dict[str, str])
     """The site store's defaults for new endpoints, read on each load and never saved here."""
@@ -290,7 +294,7 @@ class TabState:
             "editing": sorted(self.editing),
             "confirming": sorted(self.confirming),
             "errors": self.errors,
-            "links": self.links,
+            "sign_ins": self.sign_ins,
             "adding": self.adding,
             "pending": self.pending,
             "dialog": self.dialog,
@@ -322,7 +326,7 @@ class TabState:
                 str(key): {str(k): str(v) for k, v in mapping(value).items()}
                 for key, value in mapping(raw.get("errors")).items()
             },
-            links={str(k): str(v) for k, v in mapping(raw.get("links")).items()},
+            sign_ins={str(k): str(v) for k, v in mapping(raw.get("sign_ins")).items()},
             adding=raw.get("adding") is True,
             pending={str(k): str(v) for k, v in mapping(raw.get("pending")).items()},
             dialog=str(raw.get("dialog") or ""),
@@ -342,6 +346,7 @@ class TabState:
         self.editing.discard(site_id)
         self.confirming.discard(site_id)
         self.errors.pop(site_id, None)
+        self.sign_ins.pop(site_id, None)
         self.links.pop(site_id, None)
         self.pending.pop(site_id, None)
         if self.dialog in (EDIT_DIALOG + site_id, SIGN_IN_DIALOG + site_id):

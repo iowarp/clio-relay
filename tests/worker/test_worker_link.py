@@ -173,6 +173,69 @@ def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
         assert need.text.endswith(". The worker there runs other relay code, so relay replaces it.")
 
 
+@pytest.mark.parametrize(
+    ("requested", "gone", "reason"),
+    [
+        ("xtcp", True, RefusalReason.NEEDS_SIGN_IN),
+        ("stcp", True, RefusalReason.NEEDS_SIGN_IN),
+        ("xtcp", False, RefusalReason.PUNCH_FAILED),
+    ],
+)
+def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: Any,
+    gone: bool,
+    reason: RefusalReason,
+) -> None:
+    # An xtcp worker that exited idle: the punch and its stcp fallback both get frps's
+    # "doesn't exist". That is a gone worker to place again, not a punch to retry.
+    from clio_relay.links import Fallback, LinkFailed, LinkPath
+
+    adapter = _adapter(tmp_path)
+    adapter._store_link(  # pyright: ignore[reportPrivateUsage]
+        WorkerLink(
+            cluster="worker-site",
+            session_id="session_1",
+            generation_id="generation_1",
+            api_token="api-token",
+            stcp_secret="stcp-secret",
+            proxy_name="clio-worker-0",
+            port=8765,
+            remote_dir="~/.clio-relay",
+            session_owner_token="owner-token",
+            placed_by=relay_code(),
+        )
+    )
+    fallback = Fallback(to="stcp", reason="nathole prepare error") if requested == "xtcp" else None
+    path = LinkPath(requested=requested, carrying="stcp", state="down", fallback=fallback)
+
+    class Unanswered:
+        connected = False
+
+        def connect(self) -> None:
+            raise LinkFailed("the link did not come up", path, site_gone=gone)
+
+        def close(self) -> None:
+            return None
+
+    def unanswered(link: WorkerLink) -> Unanswered:
+        return Unanswered()
+
+    monkeypatch.setattr(adapter, "_new_connection", unanswered)
+
+    with pytest.raises(Refusal) as refusal:
+        asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
+
+    assert refusal.value.reason is reason
+    assert refusal.value.data["link"] == path.model_dump(mode="json")
+    if gone:
+        assert "not running" in refusal.value.message
+        assert "punch" not in refusal.value.message
+        need = asyncio.run(adapter.sign_in_needed())
+        assert need is not None and "not running any more" in need.text
+
+
 def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:
     # The ssh adapter set JARVIS, Spack and the packages up there; a worker on the
     # same account finds them, whatever link reaches it.
@@ -265,17 +328,17 @@ def test_the_worker_reads_the_port_a_package_service_bound_from_the_site(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Without this a package service on a worker site never learns the port it bound.
-    from clio_relay.adapters.local import LocalAdapter
+    from clio_relay.adapters.worker.site_adapter import SiteAdapter
     from clio_relay.jobs.handles import JobHandle
 
     document = {"service_endpoints": [{"name": "pvserver", "port": 53173}]}
     seen: list[JobHandle] = []
 
-    async def site_reads(self: LocalAdapter, handle: JobHandle) -> dict[str, Any]:
+    async def site_reads(self: SiteAdapter, handle: JobHandle) -> dict[str, Any]:
         seen.append(handle)
         return document
 
-    monkeypatch.setattr(LocalAdapter, "service_runtimes", site_reads)
+    monkeypatch.setattr(SiteAdapter, "service_runtimes", site_reads)
     client = TestClient(site_app(_settings(tmp_path / "site")))
     adapter = _adapter(tmp_path)
 
@@ -283,7 +346,7 @@ def test_the_worker_reads_the_port_a_package_service_bound_from_the_site(
         return client.post(f"/adapter{path}", headers=_headers(), json=body).json()["ok"]
 
     monkeypatch.setattr(adapter, "call", call)
-    remote = {"adapter": "local", "native_id": "29177", "data": {"mode": "jarvis"}}
+    remote = {"adapter": "site", "native_id": "29177", "data": {"mode": "jarvis"}}
     handle = JobHandle(adapter="worker", native_id="29177", data={"remote": remote})
 
     assert adapter.reads_service_runtimes
@@ -511,14 +574,14 @@ class _HeldWorker:
 
 def test_a_shutdown_the_worker_took_forgets_its_link(tmp_path: Path) -> None:
     """A second shutdown, as site clean runs after one, has no gone worker to wait on."""
-    from clio_relay.adapters.worker import adapter as worker_adapter
+    from clio_relay.adapters.worker import shared
 
     adapter, link = _placing(tmp_path)
     adapter._store_link(link)  # pyright: ignore[reportPrivateUsage]
     held = _HeldWorker()
     key = adapter._connection_key(link)  # pyright: ignore[reportPrivateUsage]
-    with worker_adapter._connections_lock:  # pyright: ignore[reportPrivateUsage]
-        worker_adapter._connections[key] = held  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    with shared.lock:
+        shared.connections[key] = held
 
     stopped = asyncio.run(adapter.shutdown())
 

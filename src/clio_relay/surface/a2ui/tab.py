@@ -35,6 +35,7 @@ from pydantic import Field as PydanticField
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
+from clio_relay.asks.pages import outcome
 from clio_relay.identity.probe import load as load_probes
 from clio_relay.identity.probe import probes_file
 from clio_relay.identity.store import keyring_usable
@@ -141,6 +142,27 @@ class ComputeTab(TabActions):
 
     def _save_state(self) -> None:
         write_json_atomic(self._state_file, self.state.to_dict())
+
+    def sign_in_links(self) -> dict[str, str]:
+        """Return the page of each sign-in Connect offered whose ask is still open, by site.
+
+        The tab keeps the ask's id. Its address comes from the ask provider each
+        time, so a relay restarted on another port offers the page where it is now,
+        and an ask that was answered, declined, stopped or is gone offers nothing.
+        """
+        links: dict[str, str] = {}
+        for site_id, ask_id in self.state.sign_ins.items():
+            ask = self.service.asks.get(ask_id)
+            if ask is None or ask.site != site_id or outcome(ask) is not None:
+                continue
+            try:
+                address = self.service.ask_provider.page_address(ask)
+            except Refusal as refusal:
+                logger.info("no sign-in page for %s: %s", site_id, refusal.message)
+                continue
+            if address:
+                links[site_id] = address
+        return links
 
     # What the tab shows
 
@@ -406,6 +428,7 @@ class ComputeTab(TabActions):
     ) -> dict[str, tuple[list[dict[str, Any]], dict[str, Any]]]:
         """Return the surfaces: the page and its dialogs for relay's catalog, cards for Basic."""
         forms = self.forms()
+        self.state.links = await asyncio.to_thread(self.sign_in_links)
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
             page = table.endpoints_surface(views, self.state, forms, self.tokens, inputs)

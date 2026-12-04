@@ -332,9 +332,16 @@ class RelayAskProvider:
         if ask.kind == "url" and mode_of(ask) == "external":
             return ask.url
         if ask.kind == "url":
-            if self.tokens.check(ask.ask_id, _token_of(ask.url)) == "ok":
+            base = self.base_url()
+            # A stored address is good while its token is and relay's page is still there:
+            # a relay started again serves the page at another address.
+            if (
+                ask.url
+                and ask.url.startswith(f"{base}/")
+                and (self.tokens.check(ask.ask_id, _token_of(ask.url)) == "ok")
+            ):
                 return ask.url
-            fresh = page_url(self.base_url(), ask.ask_id, self.tokens.mint(ask.ask_id))
+            fresh = page_url(base, ask.ask_id, self.tokens.mint(ask.ask_id))
             with self.context.asks.locked(ask.ask_id):
                 stored = self.context.asks.get(ask.ask_id)
                 if stored is not None:

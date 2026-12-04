@@ -22,10 +22,11 @@ from pydantic import ValidationError
 from clio_relay import jarvis_submit
 from clio_relay.adapters.base import AdapterContext
 from clio_relay.adapters.local import LocalConfig
-from clio_relay.adapters.ssh import SshAdapter, SshConfig, scripts
+from clio_relay.adapters.ssh import SshAdapter, SshConfig
 from clio_relay.adapters.worker.adapter import WorkerConfig
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site import scripts
 from clio_relay.site_prune import kept, site_keeps
 
 HOME = "/home/me/.clio-relay"
@@ -156,7 +157,7 @@ def test_describe_returns_the_published_graph_as_the_sites(tmp_path: Path) -> No
         sent.append(script)
         return "@@scheduler slurm\n@@graph_path /home/me/site-record/resource_graph.yaml\n"
 
-    adapter._ssh = ssh  # type: ignore[method-assign]
+    adapter.site.sh = ssh  # type: ignore[method-assign]
     info = asyncio.run(adapter.describe())
     graph = info.facts["resource_graph"]
     assert graph["path"] == "/home/me/site-record/resource_graph.yaml"
@@ -174,7 +175,7 @@ def test_describe_reports_the_sites_variable_and_offers_no_collection(tmp_path: 
             "@@graph_source site\n@@site_home /home/me/.clio-relay/jarvis-cd/site\n"
         )
 
-    adapter._ssh = ssh  # type: ignore[method-assign]
+    adapter.site.sh = ssh  # type: ignore[method-assign]
     graph = asyncio.run(adapter.describe()).facts["resource_graph"]
     assert graph["source"] == "site" and graph["published"] is True
     assert graph["site_home"] == "/home/me/.clio-relay/jarvis-cd/site"
@@ -190,7 +191,7 @@ def test_describe_offers_collection_only_without_a_site_graph(tmp_path: Path) ->
     async def ssh(script: str, what: str) -> str:
         return f"@@scheduler slurm\n@@graph_path {OWN}\n@@graph_source relay\n"
 
-    adapter._ssh = ssh  # type: ignore[method-assign]
+    adapter.site.sh = ssh  # type: ignore[method-assign]
     graph = asyncio.run(adapter.describe()).facts["resource_graph"]
     assert graph["source"] == "relay" and graph["published"] is False
     assert "collect" in graph

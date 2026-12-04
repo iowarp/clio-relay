@@ -94,6 +94,20 @@ SHARED_FILE = "relay.shared"
 """The job's pipeline directory in JARVIS's shared one (the outputs directory, or the root's)."""
 SHARED_SCHEMA = "clio-relay.shared.v1"
 """The line the site script prints with ``path``, the same as :data:`SHARED_FILE`."""
+SIZED_FILE = "relay.cores.json"
+"""The site script's :data:`SIZED_SCHEMA` record of the job's Slurm CPUs per rank."""
+SIZED_SCHEMA = "clio-relay.cores.v1"
+"""How the site script turned the cores per rank into the scheduler's ``cpus_per_task``.
+
+``cores_per_rank`` (asked), ``scheduler``, ``unit`` (``hardware threads`` on
+Slurm, else ``cores``), ``threads_per_core`` (the resource graph's, or null),
+``cpus_per_task`` (what the pipeline asks), ``graph`` and ``graph_source`` (the
+graph it read: ``setting``, ``site`` or ``relay``), ``heterogeneous`` (the
+graph's) and ``unknown``: why the threads per core are unknown, when they are,
+in which case a Slurm rank asks one CPU per core."""
+CORES_ENV = "CLIO_RELAY_CORES_PER_RANK"
+"""The cores per rank the person asked for, which the site script turns into the
+scheduler's ``cpus_per_task`` with the resource graph's threads per core."""
 
 SITE_FILES = (
     PIPELINE_FILE,
@@ -104,6 +118,7 @@ SITE_FILES = (
     ANSWERS_FILE,
     INSTALL_FILE,
     SHARED_FILE,
+    SIZED_FILE,
 )
 """Files the site script keeps in the job directory. They are not outputs."""
 
@@ -396,11 +411,16 @@ def site_environment(
     it the site script uses the graph the site publishes as
     ``$JARVIS_RESOURCE_GRAPH``, and only without one the home's own
     (:data:`GRAPH_OWN_ENV`, :data:`GRAPH_LOOKUP`).
+
+    A spec that asks cores per rank passes them as :data:`CORES_ENV`: the site
+    script sizes the scheduler's ``cpus_per_task`` from them and that graph.
     """
     if not home:
         return {}
     kept = posixpath.join(home, BOOTSTRAP_DIR, PIPELINES_DIR, steps_digest(spec))
+    cores = spec.resources.cpu_cores_per_process
     return {
+        **({CORES_ENV: str(cores)} if cores is not None else {}),
         HOME_ENV: home,
         PIN_ENV: site_pin(jarvis),
         GRAPH_ENV: site_graph(home, graph) if graph else "",
@@ -515,7 +535,6 @@ def scheduler_block(
     stdout: str | None = None,
     stderr: str | None = None,
     job_dir: str | None = None,
-    threads_per_core: int | None = None,
 ) -> dict[str, object]:
     """Return the pipeline's ``scheduler:`` block for ``spec`` on ``scheduler``.
 
@@ -523,11 +542,12 @@ def scheduler_block(
     ``pbs``, ``lsf``, ``flux`` or ``cobalt``), or ``local`` on a site with none,
     where PSI/J's local executor runs the job on the host. The resources and walltime
     are those the spend ask priced: ``nodes()``, ``ranks_per_node()`` and ``duration``.
-    ``cpu_cores_per_process`` counts whole cores and Slurm's ``cpus_per_task``
-    hardware threads, so a rank's cores become ``cores x threads_per_core``,
-    the target partition's, as JARVIS reports it (1 when unknown). It is sent
-    whenever it is set, 1 included: without it JARVIS threads each rank with
-    the allocation's CPUs per node over its ranks per node.
+    ``cpu_cores_per_process`` (whole cores) becomes ``cpus_per_task`` as asked.
+    Slurm counts that field in hardware threads, and the threads per core are a
+    fact of the site's resource graph, so the site script, which every adapter
+    runs, sizes it there (:data:`CORES_ENV`, :data:`SIZED_SCHEMA`); no adapter
+    looks them up. It is sent whenever it is set, 1 included: without it JARVIS
+    threads each rank with the allocation's CPUs per node over its ranks per node.
     ``exclusive_node_use`` becomes ``exclusive: true``.
     A ``slurm.<key>`` custom attribute adds ``--<key>``. With no duration, JARVIS
     writes no ``--time`` and the scheduler's default applies. With no ``stdout``
@@ -546,7 +566,7 @@ def scheduler_block(
         block["ntasks_per_node"] = ranks
     cores = resources.cpu_cores_per_process
     if cores is not None:
-        block["cpus_per_task"] = cores * max(1, threads_per_core or 1)
+        block["cpus_per_task"] = cores
     if resources.memory is not None:
         block["mem"] = f"{math.ceil(resources.memory / 2**20)}M"
     if resources.gpu_cores_per_process is not None:

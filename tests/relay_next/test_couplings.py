@@ -18,7 +18,7 @@ from clio_relay.packages import (
     with_contract_couplings,
 )
 from clio_relay.surface import job_card
-from clio_relay.surface.service import _steps_label  # pyright: ignore[reportPrivateUsage]
+from clio_relay.surface.steps_view import label as _steps_label
 
 SHA = "a" * 64
 PVSERVER = PackageRef(name="clio_jarvis.pvserver", version="1", sha256=SHA, service=True)

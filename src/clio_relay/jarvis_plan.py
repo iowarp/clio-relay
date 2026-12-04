@@ -37,6 +37,7 @@ from typing import Any, cast
 from clio_relay import jarvis_submit
 from clio_relay.jobs.refusals import Refusal
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site.graph import SIZED_KEY, sized
 
 PLAN_SCHEMA = "jarvis.submit-plan.v1"
 STATE_SCHEMA = "jarvis.job.v1"
@@ -66,7 +67,6 @@ CORES_SCHEMA = "jarvis.submit-cores.v1"
 Relay keeps it as JARVIS wrote it, the partition's topology (``sinfo``, else
 the resource graph's ``cpu`` section), the cores per rank, the cores claimed
 per node, ``fits`` and ``meaning``, and quotes ``meaning`` in the plan's line."""
-
 _KEPT = (
     "plan_sha256",
     "action",
@@ -123,12 +123,25 @@ def read[T](path: Path, reader: Callable[[str], T]) -> T | None:
         return None
 
 
+def read_job(job_dir: Path) -> dict[str, Any] | None:
+    """The plan a job directory on this machine keeps, with its cores record."""
+    texts = [read(job_dir / name, str) or "" for name in (PLAN_FILE, jarvis_submit.SIZED_FILE)]
+    return parse("\n".join(texts))
+
+
 def parse(text: str) -> dict[str, Any] | None:
-    """Return the part of the plan JARVIS printed in ``text`` that relay keeps, or ``None``."""
+    """Return the part of the plan JARVIS printed in ``text`` that relay keeps, or ``None``.
+
+    The site script's :data:`~clio_relay.jarvis_submit.SIZED_SCHEMA` line in the same
+    output, how it sized the scheduler's CPUs per rank, is kept as ``slurm_cpus``.
+    """
     found = jarvis_submit.parse_document(text, PLAN_SCHEMA)
     if found is None or not isinstance(found.get("plan_sha256"), str):
         return None
     kept = {key: found[key] for key in _KEPT if key in found}
+    record = jarvis_submit.parse_document(text, jarvis_submit.SIZED_SCHEMA)
+    if record is not None:
+        kept[SIZED_KEY] = record
     cores = found.get("cores")
     if (
         isinstance(cores, dict)
@@ -213,6 +226,8 @@ def changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[str]:
     before_cores, after_cores = _cores_meaning(old), _cores_meaning(new)
     if before_cores != after_cores:
         lines.append(f"Cores: {before_cores or 'unknown'}, now {after_cores or 'unknown'}")
+    if sized(old) != sized(new):
+        lines.append(f"{sized(new) or 'Slurm CPUs per rank: not sized'} (was: {sized(old)})")
     if (old.get("couplings") or []) != (new.get("couplings") or []):
         lines.append("The couplings between the components changed")
     before = {a["message"] for a in advisories(old) if a.get("message")}
@@ -496,4 +511,5 @@ def summary(plan: Mapping[str, Any]) -> str:
     notes = [f"JARVIS notes: {a['message']}" for a in advisories(plan) if a.get("message")]
     # JARVIS repeats the cores sentence as a warning when the cores do not fit.
     notes = [note for note in notes if cores is None or note != f"JARVIS notes: {cores}"]
-    return "\n".join([line, *([f"Cores: {cores}"] if cores else []), *notes])
+    shown_sized = [found] if (found := sized(plan)) else []
+    return "\n".join([line, *([f"Cores: {cores}"] if cores else []), *shown_sized, *notes])

@@ -8,8 +8,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from clio_relay.adapters.ssh.slurm_paths import expand, mark, shell_word
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.site.slurm_paths import expand, mark, shell_word
 from tests.relay_ssh.test_ssh_units import _adapter  # pyright: ignore[reportPrivateUsage]
 
 pytestmark = pytest.mark.release_platform("posix")
@@ -81,7 +81,7 @@ def test_a_slurm_job_writes_to_a_file_named_for_its_id(
     root = PurePosixPath("/home/someone/.clio-relay")
     job_dir = root / "jobs" / "op_abc"
     spec = JobSpec(executable="hostname", stdout_path="hostname-%j.out", stderr_path="err")
-    rendered = adapter._render(spec, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    rendered = adapter.site._render(spec, scheduler, root, job_dir, "relay-op_abc")  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     script = rendered.files["submit.sh"]
     assert "__relay_path_" not in script
     words = _launch_words(script)

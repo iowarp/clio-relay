@@ -4,7 +4,7 @@ iowarp/clio-relay#285: an frp link's held visitor (:class:`clio_relay.links.Link
 runs relay's own ``python -m clio_relay.frp_visitor``) has no self-tearing-down
 tether the way the ssh forwarder's ``--tether`` stdin pipe does -- nothing
 closes it when the owning CLI process exits. The worker adapter's atexit hook
-(``_close_all_connections`` in :mod:`clio_relay.adapters.worker.adapter`) covers
+(``close_all_connections`` in :mod:`clio_relay.adapters.worker.shared`) covers
 the ordinary-exit case;
 this module covers what an atexit hook structurally cannot -- a ``kill -9``'d
 or crashed CLI leaves its visitor process (and its rendered-config temp dir,

@@ -129,6 +129,27 @@ async def test_cross_site_posts_are_refused(
     await service.close()
 
 
+@pytest.mark.parametrize(
+    ("host", "origin", "status"),
+    [
+        ("127.0.0.1:60076", "http://127.0.0.1:60076", 200),
+        ("localhost:60076", "http://localhost:60076", 200),
+        ("[::1]:60076", "http://[::1]:60076", 200),
+        ("127.0.0.1:60076", "http://127.0.0.1:60077", 403),
+        ("evil.example:60076", "http://evil.example:60076", 403),
+    ],
+)
+async def test_a_page_served_on_another_loopback_port_accepts_its_own_origin(
+    relay_paths: RelayPaths, host: str, origin: str, status: int
+) -> None:
+    # A fence or a port forward serves the page on a host port relay did not bind.
+    service, ask, url = await _approval(relay_paths)
+    posted = submit(url, "accept", headers={"Host": host, "Origin": origin})
+    assert posted.status_code == status, posted.text
+    assert _state(service, ask.ask_id).state == ("accepted" if status == 200 else "pending")
+    await service.close()
+
+
 async def test_origin_rule() -> None:
     allowed = {"http://127.0.0.1:5000"}
     assert origin_ok({"origin": "http://127.0.0.1:5000"}, allowed)

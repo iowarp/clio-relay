@@ -12,7 +12,6 @@ import hashlib
 from datetime import UTC, datetime
 from typing import Literal
 
-from clio_relay.adapters.ssh.scripts import FRESH, q, root_expression
 from clio_relay.adapters.ssh.transport import SshTransport
 from clio_relay.jarvis_remote import parse_sections
 from clio_relay.jobs.file_rules import (
@@ -25,6 +24,7 @@ from clio_relay.jobs.file_rules import (
 from clio_relay.jobs.handles import FileEntry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import SHA256_PATTERN
+from clio_relay.site.scripts import FRESH, q, root_expression
 
 _STAT = """\
 if stat -c %s / >/dev/null 2>&1; then st() { stat -L -c '%F|%s|%Y|%n' "$@"; }

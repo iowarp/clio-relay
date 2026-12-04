@@ -66,6 +66,7 @@ adapter carries it to the site.
 | `src/clio_relay/adapters/registry.py` | Finds adapters through the `clio_relay.adapters` entry points |
 | `src/clio_relay/jobs/` | Job specs, handles, operation records, the content store and the files rules |
 | `src/clio_relay/sites/` | `sites.yaml` and which adapter serves each verb |
+| `src/clio_relay/site/` | The cluster itself, once for every adapter that runs on a site account (`ssh` over ssh, the worker on the login node): schedulers, describe, batch and JARVIS rendering, job states, signals, the site work area, and cores sizing from the resource graph |
 | `src/clio_relay/catalog/` | The sites and skills relay ships |
 | `src/clio_relay/asks/`, `identity/` | Questions for the person, and sign-ins |
 | `src/clio_relay/serve/` | The `serve` verb: services and port forwarding |

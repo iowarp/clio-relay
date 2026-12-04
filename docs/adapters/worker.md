@@ -101,7 +101,11 @@ the link's path under `link`, for example
 ```
 
 and a served port's endpoint carries the same record. A link that cannot start
-on either path is refused with `punch_failed` and frp's reason.
+on either path is refused with `punch_failed` and frp's reason. When frps says
+the worker's proxy "doesn't exist", the worker is not running (it exited idle,
+or the site restarted it), so on every `link_mode` the answer is
+`needs_sign_in` with the same `link` record in its data, and signing in places
+the worker again.
 
 An `ssh` link reaches the login node relay placed the worker on. If
 `ssh_profile` names a round-robin address that can land on another login node,
@@ -152,9 +156,11 @@ With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the rel
 
 ## How a job runs
 
-The worker runs the `local` adapter on the cluster, so a job there behaves as
-it would on a `local` site with the same scheduler. Relay sends each call over
-the link, and the worker answers with the same results or refusals.
+The worker runs the same site layer (`clio_relay.site`) the `ssh` adapter runs
+over ssh, on the cluster's own shell, so a job there behaves exactly as it
+would on an `ssh` site to the same cluster: the same scheduler detection, batch
+scripts, JARVIS submission, job states and site work area. Relay sends each
+call over the link, and the worker answers with the same results or refusals.
 
 - `run` stages the job's inputs on the cluster by digest first, from relay's
   content store, so only missing inputs travel.
