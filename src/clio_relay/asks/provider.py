@@ -32,7 +32,7 @@ from clio_relay.adapters.hooks import (
     AskState,
     ChoiceOption,
     HookContext,
-    approve_schema,
+    approval_ask,
     choice_ask,
     short_ask,
 )
@@ -64,13 +64,13 @@ def base_file(state_dir: Path) -> Path:
 
 
 def read_base(state_dir: Path) -> str | None:
-    """Return the page address a serving relay wrote, if any."""
+    """Return the address a serving relay's page listens on, if any."""
     try:
         value: object = json.loads(base_file(state_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if isinstance(value, dict):
-        base = value.get("base")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        base = value.get("listen_url")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         if isinstance(base, str):
             return base
     return None
@@ -184,7 +184,10 @@ class RelayAskProvider:
 
     def _announce(self, base: str) -> None:
         if read_base(self.context.state_dir) != base:
-            write_json_atomic(base_file(self.context.state_dir), {"base": base, "pid": os.getpid()})
+            # ``listen_url``: relay's own listener, not the address a host publishes it at.
+            write_json_atomic(
+                base_file(self.context.state_dir), {"listen_url": base, "pid": os.getpid()}
+            )
         self.start_background()
 
     def callback_url(self) -> str:
@@ -253,18 +256,24 @@ class RelayAskProvider:
         operation_id: str | None,
         message: str,
         binding: dict[str, Any],
+        title: str,
+        yes: str,
+        no: str,
         plain: bool = True,
     ) -> Ask:
-        ask = Ask(
-            ask_id=new_id("ask"),
-            kind="approve",
-            site=site.id,
-            operation_id=operation_id,
-            message=message,
-            requested_schema=approve_schema(plain=plain),
+        return self._put(
+            approval_ask(
+                ask_id=new_id("ask"),
+                site=site.id,
+                operation_id=operation_id,
+                message=message,
+                binding=binding,
+                title=title,
+                yes=yes,
+                no=no,
+                plain=plain,
+            )
         )
-        ask.bind(binding)
-        return self._put(short_ask(ask))
 
     def _mode(self, site: SiteEntry, need: SignInNeed) -> Mode:
         if need.url:
@@ -298,7 +307,7 @@ class RelayAskProvider:
         binding: dict[str, Any],
         url: str | None = None,
     ) -> Ask:
-        """Record a URL ask. Without ``url`` it points at relay's page."""
+        """Record a URL ask: ``url`` is a page elsewhere; without it, relay's own page listens."""
         ask = Ask(
             ask_id=ask_id,
             kind="url",
@@ -307,7 +316,10 @@ class RelayAskProvider:
             message=message,
             binding=binding,
         )
-        ask.url = url or page_url(self.base_url(), ask_id, self.tokens.mint(ask_id))
+        if url:
+            ask.url = url
+        else:
+            ask.listen_url = page_url(self.base_url(), ask_id, self.tokens.mint(ask_id))
         return self._put(ask)
 
     async def satisfied(self, ask: Ask) -> bool:
@@ -336,16 +348,16 @@ class RelayAskProvider:
             # A stored address is good while its token is and relay's page is still there:
             # a relay started again serves the page at another address.
             if (
-                ask.url
-                and ask.url.startswith(f"{base}/")
-                and (self.tokens.check(ask.ask_id, _token_of(ask.url)) == "ok")
+                ask.listen_url
+                and ask.listen_url.startswith(f"{base}/")
+                and (self.tokens.check(ask.ask_id, _token_of(ask.listen_url)) == "ok")
             ):
-                return ask.url
+                return ask.listen_url
             fresh = page_url(base, ask.ask_id, self.tokens.mint(ask.ask_id))
             with self.context.asks.locked(ask.ask_id):
                 stored = self.context.asks.get(ask.ask_id)
                 if stored is not None:
-                    stored.url = fresh
+                    stored.listen_url = fresh
                     self.context.asks.put(ask.ask_id, stored)
             return fresh
         return page_url(self.base_url(), ask.ask_id, self.tokens.mint(ask.ask_id))

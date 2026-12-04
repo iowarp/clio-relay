@@ -160,11 +160,20 @@ async def approve(
     A command that submits a job carries its planned card (:func:`snapshot`).
     """
     card = snapshot(service, site, command, plan)
+    shown = shown_command(command)
+    yes = (
+        f"Relay runs this once on {site.title}'s login node, which submits "
+        f"{with_article(plan.kind)} job: {shown}"
+        if plan.submits
+        else f"Relay runs this once on {site.title}'s login node: {shown}"
+    )
     return await confirm.one_shot(
         service,
         site,
         binding=_binding(site, command, plan),
         message=_message(site, command, plan),
+        title=f"Run {with_article(plan.kind)} plan on {site.title}",
+        yes=yes,
         plain=not typed,
         not_done="Relay did not run the command.",
         meta={job_card.JOB_META: card} if card else None,

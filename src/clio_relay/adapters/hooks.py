@@ -17,13 +17,14 @@ from logging import getLogger
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from clio_relay.adapters.base import BaseAdapter, SignInNeed
+from clio_relay.adapters.charge import Charge
 from clio_relay.jobs.handles import Endpoint, JobStatus, utc_now
 from clio_relay.jobs.records import OperationRecord, RecordStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import JobSpec, Layout, PackageRef, ServiceSpec, canonical_digest
+from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
 from clio_relay.sites.models import SiteEntry
 
 if TYPE_CHECKING:
@@ -358,17 +359,26 @@ def choice_ask(
 
 
 def explain_approval(ask: Ask, *, title: str, yes: str, no: str) -> None:
-    """Title an approval's choice and say what each answer does, as a choose ask does.
+    """Title an approval and say what each answer does, in the fields a form draws.
 
-    The values stay ``approve`` and ``decline``; only the labels' meanings and the
-    typed copy under :data:`CHOICE_META` are added. A plain approval is left as is.
+    A choice keeps its values ``approve`` and ``decline``; its labels gain their
+    meanings, with the typed copy under :data:`CHOICE_META`, as a choose ask's do.
+    A plain approval's one boolean gains the title and, as its description, what
+    a yes changes. :meth:`AskProvider.approve` calls this for every approval.
     """
     schema: dict[str, Any] = ask.requested_schema or {}
     properties = schema.get("properties")
     if not isinstance(properties, dict):
         return
     field_: Any = cast(dict[str, Any], properties).get("approve")
-    if not isinstance(field_, dict) or "oneOf" not in field_:
+    if not isinstance(field_, dict):
+        return
+    if "oneOf" not in field_:
+        plain = {**cast(dict[str, Any], field_), "title": title, "description": yes}
+        ask.requested_schema = {
+            **schema,
+            "properties": {**cast(dict[str, Any], properties), "approve": plain},
+        }
         return
     options = [
         ChoiceOption(value=APPROVE_YES, label="Approve", description=yes),
@@ -378,6 +388,33 @@ def explain_approval(ask: Ask, *, title: str, yes: str, no: str) -> None:
     ask.requested_schema = {**schema, "properties": fields}
     ask.meta = with_choice_meta(ask.meta, choice_meta(ask.ask_id, "approve", options, title=title))
     _fill_choices(ask)
+
+
+def approval_ask(
+    *,
+    ask_id: str,
+    site: str,
+    operation_id: str | None,
+    message: str,
+    binding: dict[str, Any],
+    title: str,
+    yes: str,
+    no: str,
+    plain: bool = True,
+) -> Ask:
+    """Return an approve ask bound to ``binding``, its question short and its answers explained."""
+    ask = Ask(
+        ask_id=ask_id,
+        kind="approve",
+        site=site,
+        operation_id=operation_id,
+        message=message,
+        requested_schema=approve_schema(plain=plain),
+    )
+    ask.bind(binding)
+    ask = short_ask(ask)
+    explain_approval(ask, title=title, yes=yes, no=no)
+    return ask
 
 
 def schema_options(schema: dict[str, Any] | None) -> list[ChoiceOption]:
@@ -426,7 +463,16 @@ class Ask(BaseModel):
     operation_id: str | None = None
     message: str
     requested_schema: dict[str, Any] | None = None
-    url: str | None = None
+    url: str | None = Field(
+        default=None, description="A sign-in page elsewhere that the person opens as it is"
+    )
+    listen_url: str | None = Field(
+        default=None,
+        description=(
+            "Relay's own page for this ask, on relay's in-fence listener. Not a link to open:"
+            " the host publishes the page at its own address."
+        ),
+    )
     binding: dict[str, Any] = Field(default_factory=dict[str, Any])
     binding_digest: str = ""
     meta: dict[str, Any] | None = Field(
@@ -443,6 +489,18 @@ class Ask(BaseModel):
             "When a URL ask's page reported the sign-in finished, or when a files approval was used"
         ),
     )
+
+    @model_validator(mode="after")
+    def _relay_page_listens(self) -> Ask:
+        # An ask stored before 2.0.0a109 kept relay's own page under ``url``.
+        if self.binding.get("relay_page") and self.url and not self.listen_url:
+            self.listen_url, self.url = self.url, None
+        return self
+
+    @property
+    def address(self) -> str | None:
+        """Where the ask's page is: the sign-in page elsewhere, or relay's own."""
+        return self.url or self.listen_url
 
     def bind(self, binding: dict[str, Any]) -> None:
         """Set the binding and its digest."""
@@ -499,12 +557,18 @@ class AskProvider(Protocol):
         operation_id: str | None,
         message: str,
         binding: dict[str, Any],
+        title: str,
+        yes: str,
+        no: str,
         plain: bool = True,
     ) -> Ask:
         """Build a form ask for a yes or no bound to ``binding``.
 
         ``plain=False`` when the message names facts the call's arguments do
-        not: the form is then a choice (:func:`approve_schema`).
+        not: the form is then a choice (:func:`approve_schema`). ``title`` names
+        the decision, ``yes`` what approving changes and ``no`` what declining
+        leaves; every approval carries them in its form (:func:`explain_approval`),
+        so a card names the change without reading the message's detail.
         """
         ...
 
@@ -536,73 +600,6 @@ class MountsPages(Protocol):
     def mount(self, server: FastMCP[Any]) -> None:
         """Add the provider's routes to ``server``."""
         ...
-
-
-class ChargeStep(BaseModel):
-    """The allocation's nodes one step of a pipeline gets."""
-
-    package: str
-    host_slice: str | None = Field(default=None, description="None: all the nodes")
-    nodes: int | None = Field(default=None, description="None when the slice depends on the size")
-
-
-def charge_steps(steps: Sequence[PackageRef], allocation: int) -> list[ChargeStep]:
-    """Return the nodes each step of a pipeline gets, of an ``allocation``-node job."""
-    from clio_relay.packages import node_range
-
-    shares: list[ChargeStep] = []
-    for step in steps:
-        host_slice = step.nodes()
-        found = node_range(step)
-        if host_slice is None:
-            nodes: int | None = allocation
-        else:
-            nodes = None if found is None else found[1] - found[0]
-        shares.append(ChargeStep(package=step.name, host_slice=host_slice, nodes=nodes))
-    return shares
-
-
-class Charge(BaseModel):
-    """What a job may cost and how it is laid out, as the spend gate shows it (RL25).
-
-    The layout (nodes, ranks per node, threads, memory, walltime, each step's
-    nodes) is what the job asks the scheduler for. ``rationale`` and
-    ``alternatives`` are the job's ``sizing``: why that layout, and what else
-    would work. The approval binds the whole charge, so the person approves this
-    layout and no other.
-    """
-
-    site: str
-    queue: str | None = None
-    account: str | None = None
-    nodes: int
-    ranks_per_node: int | None = Field(default=None, description="None when the job leaves it out")
-    ranks: int | None = Field(default=None, description="All processes, None when left out")
-    threads_per_rank: int | None = Field(default=None, description="None when left out")
-    memory_mb: int | None = Field(default=None, description="Per node, None when left out")
-    walltime_s: float | None = Field(default=None, description="None when no walltime is set")
-    node_hours: float | None = Field(default=None, description="None when unknown")
-    amount: float | None = None
-    unit: str = "node-hours"
-    steps: list[ChargeStep] = Field(default_factory=list[ChargeStep])
-    rationale: str | None = None
-    alternatives: list[Layout] = Field(default_factory=list[Layout])
-
-    def with_layout(self, spec: JobSpec) -> Charge:
-        """Return a copy with ``spec``'s threads, memory, steps and sizing filled in."""
-        resources = spec.resources
-        steps = spec.steps()
-        sizing = spec.sizing
-        return self.model_copy(
-            update={
-                "threads_per_rank": self.threads_per_rank or resources.cpu_cores_per_process,
-                "memory_mb": self.memory_mb
-                or (None if resources.memory is None else -(-resources.memory // 2**20)),
-                "steps": self.steps or (charge_steps(steps, self.nodes) if len(steps) > 1 else []),
-                "rationale": self.rationale or (sizing.rationale if sizing else None),
-                "alternatives": self.alternatives or (sizing.alternatives if sizing else []),
-            }
-        )
 
 
 class GuardDecision(BaseModel):

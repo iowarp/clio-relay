@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -280,8 +281,27 @@ async def test_an_external_sign_in_points_at_the_site(relay_paths: RelayPaths) -
     need = SignInNeed(provider="site-sso", message="Sign in", url="https://sso.example/login")
     ask = await provider.url(site=site, operation_id=None, need=need)
     assert ask.url == "https://sso.example/login"
+    assert ask.listen_url is None
     assert ask.binding["mode"] == "external"
     assert provider.page_address(ask) == "https://sso.example/login"
+    await service.close()
+
+
+async def test_relays_own_page_is_stored_as_its_listen_address(relay_paths: RelayPaths) -> None:
+    site = add_site(relay_paths)
+    service = RelayService(relay_paths)
+    provider = provider_of(service)
+    need = SignInNeed(provider="keyring:cloud-key", message="Relay needs the cloud key")
+    ask = await provider.url(site=site, operation_id=None, need=need)
+    stored = json.loads(
+        (relay_paths.state_dir / "asks" / f"{ask.ask_id}.json").read_text(encoding="utf-8")
+    )
+    assert stored["url"] is None and stored["listen_url"] == ask.listen_url
+    assert ask.listen_url is not None and ask.address == ask.listen_url
+    pages = json.loads(base_file(relay_paths.state_dir).read_text(encoding="utf-8"))
+    assert "base" not in pages and ask.listen_url.startswith(f"{pages['listen_url']}/")
+    old = Ask.model_validate({**stored, "url": stored["listen_url"], "listen_url": None})
+    assert old.url is None and old.listen_url == stored["listen_url"]
     await service.close()
 
 
@@ -295,11 +315,11 @@ async def test_a_typed_secret_goes_to_the_keyring_only(
     need = SignInNeed(provider="keyring:cloud-key", message="Relay needs the cloud key")
     ask = await provider.url(site=site, operation_id=None, need=need)
     assert ask.binding["mode"] == "keyring"
-    assert ask.url is not None
-    page = httpx.get(ask.url, timeout=30)
+    assert ask.listen_url is not None
+    page = httpx.get(ask.listen_url, timeout=30)
     assert "type='password'" in page.text
     secret = "s3cret-value-for-the-test"
-    posted = submit(ask.url, "secret", secret)
+    posted = submit(ask.listen_url, "secret", secret)
     assert posted.status_code == 200
     assert provider.token_store().secret("cloud-key") == secret
     assert _state(service, ask.ask_id).completed_at is not None

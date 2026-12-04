@@ -227,7 +227,8 @@ def changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[str]:
     if before_cores != after_cores:
         lines.append(f"Cores: {before_cores or 'unknown'}, now {after_cores or 'unknown'}")
     if sized(old) != sized(new):
-        lines.append(f"{sized(new) or 'Slurm CPUs per rank: not sized'} (was: {sized(old)})")
+        unsized = "Slurm CPUs per rank: not sized"
+        lines.append(f"{sized(new) or unsized} (was: {sized(old) or 'not sized'})")
     if (old.get("couplings") or []) != (new.get("couplings") or []):
         lines.append("The couplings between the components changed")
     before = {a["message"] for a in advisories(old) if a.get("message")}

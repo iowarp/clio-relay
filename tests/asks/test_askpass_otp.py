@@ -82,16 +82,18 @@ async def test_otp_code_typed_on_the_page(relay_paths: RelayPaths, answer: str) 
         return None
 
     ask = await asyncio.to_thread(eventually, pending, "the one-time code prompt", 120.0)
-    assert ask.url is not None
-    page = await asyncio.to_thread(httpx.get, ask.url, timeout=30)
+    assert ask.listen_url is not None
+    page = await asyncio.to_thread(httpx.get, ask.listen_url, timeout=30)
     assert "Verification code" in page.text
     prompt_id = hidden_fields(page.text)["prompt_id"]
     if answer == "code":
         await asyncio.to_thread(
-            submit, ask.url, "prompt", totp(secret), extra={"prompt_id": prompt_id}
+            submit, ask.listen_url, "prompt", totp(secret), extra={"prompt_id": prompt_id}
         )
     else:
-        await asyncio.to_thread(submit, ask.url, "prompt_decline", extra={"prompt_id": prompt_id})
+        await asyncio.to_thread(
+            submit, ask.listen_url, "prompt_decline", extra={"prompt_id": prompt_id}
+        )
     done = await running
     if answer == "code":
         assert done.returncode == 0, done.stderr

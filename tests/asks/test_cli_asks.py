@@ -140,7 +140,7 @@ def test_page_prints_a_fresh_address(
     ask = _choice(relay_paths)
     base_file(relay_paths.state_dir).parent.mkdir(parents=True, exist_ok=True)
     base_file(relay_paths.state_dir).write_text(
-        json.dumps({"base": "http://127.0.0.1:9", "pid": 1}), encoding="utf-8"
+        json.dumps({"listen_url": "http://127.0.0.1:9", "pid": 1}), encoding="utf-8"
     )
 
     def answers(base: str) -> bool:
@@ -163,12 +163,14 @@ def test_page_serves_itself_when_the_recorded_page_is_gone(
     ask = _choice(relay_paths)
     base_file(relay_paths.state_dir).parent.mkdir(parents=True, exist_ok=True)
     base_file(relay_paths.state_dir).write_text(
-        json.dumps({"base": "http://127.0.0.1:9", "pid": 1}), encoding="utf-8"
+        json.dumps({"listen_url": "http://127.0.0.1:9", "pid": 1}), encoding="utf-8"
     )
     served: list[int] = []
 
     def answer_from_the_page(_seconds: float) -> None:
-        base = json.loads(base_file(relay_paths.state_dir).read_text(encoding="utf-8"))["base"]
+        base = json.loads(base_file(relay_paths.state_dir).read_text(encoding="utf-8"))[
+            "listen_url"
+        ]
         served.append(httpx.get(f"{base}/relay/asks/", timeout=5.0).status_code)
         RelayService(relay_paths).answer(ask.ask_id, "accept", {"queue": "batch"}, by="page")
 

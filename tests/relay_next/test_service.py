@@ -287,13 +287,13 @@ async def test_sign_in_page_completes_the_url_ask(relay_paths: RelayPaths) -> No
     record = await service.start_run("fx", ECHO)
     (ask,) = service.outstanding(record)
     assert ask.kind == "url"
-    assert ask.url is not None and ask.url.startswith("http://127.0.0.1:")
-    assert await asyncio.to_thread(answer_page, ask.url) == 200
+    assert ask.listen_url is not None and ask.listen_url.startswith("http://127.0.0.1:")
+    assert await asyncio.to_thread(answer_page, ask.listen_url) == 200
     stored: Ask | None = service.asks.get(ask.ask_id)
     assert stored is not None and stored.completed_at is not None
     done = await service.wait(record.operation_id, 20, poll_s=0.1)
     assert done.state == OperationState.COMPLETED
-    reopened = await asyncio.to_thread(answer_page_text, ask.url)
+    reopened = await asyncio.to_thread(answer_page_text, ask.listen_url)
     assert reopened[0] == 200
     assert "Signed in" in reopened[1] and "<form" not in reopened[1]
     await service.close()

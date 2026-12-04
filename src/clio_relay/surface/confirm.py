@@ -43,7 +43,6 @@ from clio_relay.adapters.hooks import (
     Charge,
     GuardDecision,
     ask_detail,
-    explain_approval,
     split_question,
 )
 from clio_relay.guard.reviews import REVIEW_KIND
@@ -252,31 +251,35 @@ async def _approval(
         message += "\n\n" + held[0]
     if confirm:
         message += "\n\n" + _LEFT_TO_RELAY
+    title, yes, no = _meanings(action, site, charge, spends=spends)
     ask = await service.ask_provider.approve(
-        site=site, operation_id=record.operation_id, message=message, binding=binding, plain=False
+        site=site,
+        operation_id=record.operation_id,
+        message=message,
+        binding=binding,
+        title=title,
+        yes=yes,
+        no=no,
+        plain=False,
     )
     if held is not None:
         held_services.fold(service, ask, record, held)
     if (other := await same_run.twin(service, record)) is not None:
         same_run.fold(service, ask, record, other)
-    _explain(ask, action, site, charge, spends=spends)
     plan_card.keep_sizing(ask, record, sizing)
     ask.meta = {**(ask.meta or {}), job_card.JOB_META: job_card.snapshot(service, record)}
     service.asks.put(ask.ask_id, ask)
     return ask
 
 
-def _explain(ask: Ask, action: str, site: SiteEntry, charge: Charge, *, spends: bool) -> None:
-    """Say what approving and declining a submit do, beside the Approve and Decline labels."""
+def _meanings(
+    action: str, site: SiteEntry, charge: Charge, *, spends: bool
+) -> tuple[str, str, str]:
+    """A submit approval's title, and what approving and declining it do."""
     cost = cost_text(charge) if spends else None
     queue = f"the {charge.queue} queue" if charge.queue else "the scheduler's default queue"
     yes = f"Relay submits it to {queue}" + (f"; it may use {cost}." if cost else ".")
-    explain_approval(
-        ask,
-        title=f"{action} on {site.title}",
-        yes=yes,
-        no="Nothing is submitted and nothing is spent.",
-    )
+    return f"{action} on {site.title}", yes, "Nothing is submitted and nothing is spent."
 
 
 async def one_shot(
@@ -285,6 +288,8 @@ async def one_shot(
     *,
     binding: dict[str, Any],
     message: str,
+    title: str,
+    yes: str,
     plain: bool,
     not_done: str,
     operation_id: str | None = None,
@@ -294,7 +299,8 @@ async def one_shot(
 
     Raises :class:`NeedsPerson` while the ask is pending, and raises the typed
     ``declined`` outcome, saying ``not_done``, when the person said no.
-    :func:`used` spends the yes.
+    :func:`used` spends the yes. ``title`` and ``yes`` name the decision and
+    what approving changes; ``not_done`` is also what declining leaves.
     """
     digest = canonical_digest(binding)
     found = [a for a in service.asks.all() if a.binding_digest == digest and a.completed_at is None]
@@ -302,7 +308,14 @@ async def one_shot(
         ask = found[0]
     else:
         ask = await service.ask_provider.approve(
-            site=site, operation_id=None, message=message, binding=binding, plain=plain
+            site=site,
+            operation_id=None,
+            message=message,
+            binding=binding,
+            title=title,
+            yes=yes,
+            no=not_done,
+            plain=plain,
         )
         if meta:
             ask.meta = {**(ask.meta or {}), **meta}
@@ -355,6 +368,8 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
         site,
         binding=binding,
         message=message,
+        title=f"Run a command on {site.title}",
+        yes=f"Relay runs this command once on {site.title}'s login side: {shown_command(command)}",
         plain=False,
         not_done="Relay did not run the command.",
     )
@@ -387,15 +402,23 @@ async def cancel_confirm(service: RelayService, record: OperationRecord, verb: s
             f"It is {record.state.value}.\n\n{_LEFT_TO_RELAY}"
         )
     snapshot = job_card.snapshot(service, record)
+    ending = record.kind == "serve" and record.state == OperationState.RUNNING
+    what = f"the service {held_services.described(record)}" if ending else record.operation_id
     return await one_shot(
         service,
         site,
         binding=binding,
         message=message,
+        title=f"{verb.capitalize()} {what} on {site.title}",
+        yes=(
+            f"Relay {verb}s {what}{native}: its programs end and its nodes are released."
+            if ending
+            else f"Relay {verb}s {what}{native}."
+        ),
         plain=False,
         not_done=(
             "Relay did not stop it, so the service keeps running."
-            if record.kind == "serve" and record.state == OperationState.RUNNING
+            if ending
             else f"Relay did not {verb} it, so it goes on."
         ),
         operation_id=record.operation_id,

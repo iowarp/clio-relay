@@ -87,7 +87,18 @@ async def approve(
             "deletes or replaces a file."
         )
         ask = await service.ask_provider.approve(
-            site=site, operation_id=None, message=message, binding=binding
+            site=site,
+            operation_id=None,
+            message=message,
+            binding=binding,
+            title=f"{action} on {site.title}",
+            yes=(
+                f"Relay deletes {path}{' and everything under it' if recursive else ''} "
+                f"on {site.title}."
+                if op == "delete"
+                else f"Relay replaces {path} on {site.title}."
+            ),
+            no=f"Relay leaves {path} as it was.",
         )
     if ask.state == "pending":
         raise NeedsPerson(ask)

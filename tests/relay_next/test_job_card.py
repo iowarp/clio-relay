@@ -14,7 +14,7 @@ from fastmcp_tasks.client import (
     call_tool_task,  # pyright: ignore[reportUnknownVariableType]
 )
 
-from clio_relay.adapters.hooks import ask_text
+from clio_relay.adapters.hooks import ASK_META, CHOICE_META, ask_text
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface import confirm, held_services, job_card
@@ -348,6 +348,30 @@ def test_task_status_and_site_report_carry_the_card(relay_paths: RelayPaths) -> 
         assert card["operation_id"] == task.task_id
         assert card["phase"] == "ended"
         assert card["revision"] > 0
+
+    asyncio.run(scenario())
+
+
+def test_a_waiting_task_carries_its_asks_detail_and_choices(relay_paths: RelayPaths) -> None:
+    """``tasks/get`` is the carrier of a task's input requests: their typed ``_meta`` rides it."""
+    add_site(relay_paths)
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        record = await service.start_run("fx", JobSpec.model_validate(ECHO), confirm=True)
+        (ask,) = service.outstanding(record)
+        status = await RelayServer(service).tasks.task_result(record)
+        assert status.status == "input_required"
+        assert ask.ask_id in (status.input_requests or {})
+        meta = status.model_dump(by_alias=True, mode="json", exclude_none=True)["_meta"]
+        assert meta[job_card.JOB_META]["operation_id"] == record.operation_id
+        own = ask.meta or {}
+        assert meta[ASK_META][ask.ask_id] == own[ASK_META][ask.ask_id]
+        approve = meta[CHOICE_META][ask.ask_id]["approve"]
+        assert approve == own[CHOICE_META][ask.ask_id]["approve"]
+        assert approve["title"] and all(item["description"] for item in approve["options"])
+        await service.cancel(record.operation_id)
+        await service.close()
 
     asyncio.run(scenario())
 

@@ -96,7 +96,10 @@ def final_message(plan: ServePlan, status: JobStatus, stopped: dict[str, Any]) -
         named = f"port {port} ({stopped.get('port_name')})" if port else "a port it needs"
         parts.append(f"refused: {named} was already in use on {node}")
     elif reason == "exited":
-        parts.append(f"the service exited with {stopped.get('exit_code')}")
+        code = stopped.get("exit_code")
+        parts.append(
+            f"the service exited with {code}" if code is not None else "the service exited"
+        )
     elif reason == "signal":
         parts.append("the job was signalled")
     elif reason == "ended" and plan.stop_requested_at is not None:

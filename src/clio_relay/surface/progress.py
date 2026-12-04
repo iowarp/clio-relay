@@ -18,10 +18,9 @@ def pace_note(step: dict[str, Any]) -> str | None:
         return None
     data = cast(dict[str, Any], step.get("data") or {})
     unit = pace.get("unit") or data.get("unit") or "step"
-    said = (
-        f"measured {_spoken_rate(per_step)} per {unit} "
-        f"over {unit}s {pace.get('from_step')} to {pace.get('to_step')}"
-    )
+    said = f"measured {_spoken_rate(per_step)} per {unit}"
+    if pace.get("from_step") is not None and pace.get("to_step") is not None:
+        said += f" over {unit}s {pace['from_step']} to {pace['to_step']}"
     if pace.get("total") is not None:
         said += f" of {pace['total']}"
     if pace.get("projected_end_at"):
