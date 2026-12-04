@@ -31,8 +31,9 @@ JARVIS_PIN = "43ee7bd098861bc2121f460b95502c672c26ea88"
 """The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: one graph per site)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "902f125da1dfac1965f0de36fc5593e527b878a8"
-"""The clio-jarvis ref relay registers in a site's root."""
+CLIO_JARVIS_REF = "6f00b0c96e3cad3aebd5ba9e97d00b051098f35e"
+"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: the
+pvserver supervisor's front socket)."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
 """The site's JARVIS root, under the CLIO site home."""
@@ -354,9 +355,13 @@ fi
 : > "$log"
 fail() { tail -n 40 "$log" >&2; printf '%s\n' "clio-relay setup: $1" >&2; exit 1; }
 step() { printf '%s\n' "+ $*" >>"$log"; "$@" >>"$log" 2>&1 </dev/null || fail "$* failed"; }
+had=$(cat "$root/relay.pin" 2>/dev/null) || had=
 rm -f "$root/relay.pin"
-# 1. jarvis-cd at the pin, as a uv tool with uv's own Python.
-if [ -z "$jarvis" ]; then
+# 1. jarvis-cd at the pin, as a uv tool with uv's own Python. A root whose last finished
+# setup installed this pin keeps it: only clio-jarvis moves.
+if [ -z "$jarvis" ] && [ "${had%% *}" = "$pin" ] && [ -x "$program" ]; then
+  printf '%s\n' "+ jarvis-cd stays at $pin" >>"$log"
+elif [ -z "$jarvis" ]; then
   uv=$(command -v uv 2>/dev/null) || uv="$home/bin/uv"
   if [ ! -x "$uv" ]; then
     printf '%s\n' "+ install uv into $home/bin" >>"$log"
@@ -404,7 +409,9 @@ said installed
    puts it there; then ``uv tool install`` of jarvis-cd at the pin, with uv's
    tools, Python and the ``jarvis`` program under the home
    (``<home>/bin/jarvis``). The site's ``jarvis`` setting names another
-   program instead, and this step is skipped.
+   program instead, and this step is skipped. It is skipped too when the root's
+   last finished setup (its :data:`PIN_FILE`) installed the same jarvis-cd pin,
+   so a new clio-jarvis ref moves only the clone.
 2. The root ``<home>/jarvis``: ``jarvis init`` with the site's outputs
    directory (``<outputs>``, else ``<home>/jarvis/shared``) as JARVIS's shared
    directory, when it has none or another one, then ``jarvis repo rm builtin``.

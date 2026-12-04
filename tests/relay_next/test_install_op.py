@@ -229,6 +229,35 @@ def test_a_site_without_jarvis_gets_it_first(relay_paths: RelayPaths, site: _Sit
     asyncio.run(scenario())
 
 
+def test_an_update_that_changes_a_pinned_package_ends_the_operation(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        site.jarvis = False
+        site.installed = True
+        add_site(relay_paths)
+        service = RelayService(relay_paths)
+        record = await install_op.start(service, "fx", SPEC)
+        refresh = service.packages.refresh
+
+        async def updated(*args: Any, **kwargs: Any) -> Any:
+            await refresh(*args, **kwargs)
+            return service.packages.store("fx", [{"name": "demo.hello", "digest": "b" * 64}])
+
+        monkeypatch.setattr(service.packages, "refresh", updated)
+        await _approve(service, record.operation_id)
+        done = service.operation(record.operation_id)
+        assert done.state == OperationState.COMPLETED, done
+        assert site.calls == ["check", "install_jarvis"]
+        assert (
+            "changed what this job pinned: demo.hello (digest aaaaaaaaaaaa, now digest "
+            "bbbbbbbbbbbb). Install or run the job again"
+        ) in (done.result or {})["message"]
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_a_site_refusing_the_install_fails_typed(relay_paths: RelayPaths, site: _Site) -> None:
     async def scenario() -> None:
         site.refuse = Refusal(RefusalReason.ADAPTER_UNAVAILABLE, "fx cannot install")

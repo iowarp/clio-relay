@@ -35,7 +35,10 @@ Either refusal turns the operation back into asks instead of a failure:
   relay follows it the same way with no time limit, and only a cancel stops it;
 - JARVIS: one approval, then relay sets up the site's JARVIS root in its CLIO
   home (:data:`~clio_relay.jarvis_site.SETUP_SCRIPT`) and submits the run
-  again. An ``install`` on a site not set up yet is that setup alone
+  again. When the update changed a package the operation pinned, its digest
+  gone from the root, the operation ends instead, naming the change: its
+  reviews and approvals bound the old package, so it is installed or run again.
+  An ``install`` on a site not set up yet is that setup alone
   (:func:`~clio_relay.surface.install_op.set_up`): it ends once the root is
   set up. The approval is site-scoped: operations that find the site not set
   up at the same time share it, and the setup script's site lock makes the
@@ -83,7 +86,7 @@ from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import Ask, explain_approval
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
-from clio_relay.jarvis_site import Unset, root_sentence
+from clio_relay.jarvis_site import Unset, pin_parts, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -287,7 +290,13 @@ async def ask_install(
             want=str(refusal.data.get("want") or jarvis_submit.site_pin()),
             at=str(refusal.data.get("pin") or ""),
         )
-        if unset.at:
+        if unset.at and pin_parts(unset.at)["jarvis_cd"] == pin_parts(unset.want)["jarvis_cd"]:
+            how = (
+                f"Relay keeps jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} as it is and moves "
+                "the root's clio-jarvis clone to "
+                f"{jarvis_submit.CLIO_JARVIS_REF[:12]}"
+            )
+        elif unset.at:
             how = (
                 f"Relay reinstalls jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own "
                 "Python under the CLIO home on the site and moves the root's clio-jarvis "
@@ -408,6 +417,9 @@ async def start_install(
             await service.packages.refresh(site.id, adapter)
             if (record.result or {}).get(SETUP_KEY):
                 return _set_up(service, operation_id, site, jarvis)
+            moved = _moved(service, site, job_of(record))
+            if moved:
+                return _pins_moved(service, operation_id, site, moved)
             return await _resubmit(
                 service, operation_id, f"the site's JARVIS is set up at {jarvis}"
             )
@@ -475,6 +487,44 @@ def _set_up(
         }
         service.operations.put(operation_id, record)
     return service.finish(operation_id, OperationState.COMPLETED, None)
+
+
+def _moved(service: RelayService, site: SiteEntry, job: JobSpec) -> list[str]:
+    """Name each step the updated root holds at another digest than it pinned, old to new.
+
+    A pinned step the catalog does not list passes, as in :meth:`Packages.resolve`:
+    the site script checks its digest.
+    """
+    moved: list[str] = []
+    for step in job.steps():
+        now = service.packages.entry(site.id, step.model_copy(update={"sha256": None}))
+        if step.sha256 is None or now is None or now.digest == step.sha256:
+            continue
+        moved.append(f"{step.name} (digest {step.sha256[:12]}, now digest {now.digest[:12]})")
+    return moved
+
+
+def _pins_moved(
+    service: RelayService, operation_id: str, site: SiteEntry, moved: list[str]
+) -> OperationRecord:
+    """End an operation whose packages the root update changed: it is asked for again.
+
+    Its reviews, plan and approvals are bound to the packages it pinned, so it
+    does not go on with packages nobody approved.
+    """
+    message = (
+        f"JARVIS is updated on {site.title}, and that changed what this job pinned: "
+        f"{'; '.join(moved)}. Install or run the job again, so it is checked and asked "
+        "for with the packages the site holds now"
+    )
+    if service.operation(operation_id).kind == "install":
+        with service.operations.locked(operation_id):
+            record = service.operation(operation_id)
+            record.result = {**(record.result or {}), "message": message}
+            service.operations.put(operation_id, record)
+        return service.finish(operation_id, OperationState.COMPLETED, None)
+    refusal = Refusal(RefusalReason.INVALID_SPEC, message, site=site.id, next_step="run_again")
+    return service.finish(operation_id, OperationState.FAILED, refusal)
 
 
 async def _resubmit(service: RelayService, operation_id: str, note: str) -> OperationRecord:

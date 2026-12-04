@@ -452,6 +452,11 @@ one on `PATH`, else `<home>/bin/uv`, else uv's installer puts it there), then
 jarvis-cd at its pinned commit with `uv tool install`, which brings its own
 Python, then makes the root without jarvis-cd's builtin repository and clones
 clio-jarvis into it at its pinned ref. It needs the site to reach github.com.
+An update where only clio-jarvis's ref moved keeps the installed jarvis-cd and
+moves only the clio-jarvis clone. An operation the update met that pinned a
+package the update changed ends once the root is updated and names the change,
+old digest to new: what you approved was the old package, so run or install it
+again.
 `describe(site=...)` shows whether the site is set up, with the root and the
 jarvis-cd pin, in its `jarvis` part. A site that really needs another jarvis
 names its path in the `jarvis` setting, absolute or from `~/`; a bare name is
