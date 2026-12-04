@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import platform
 import socket
 import ssl
@@ -49,6 +50,7 @@ from clio_relay.frp_visitor.wire import (
     read_message,
 )
 from clio_relay.frp_visitor.yamux import Session
+from clio_relay.net import proxy
 
 ANSWER_S = 10.0
 """How long frpc waits for frps to answer a login or a visitor connection."""
@@ -288,6 +290,8 @@ class VisitorProcess:
 
     async def _bind(self) -> None:
         server = self.config.server
+        stun_host = server.stun_server.rpartition(":")[0].strip("[]")
+        udp_proxy = proxy.udp_from_environment(stun_host, os.environ)
         for visitor in self.config.bound():
             direct: DirectPath | None = None
             if visitor.kind == "xtcp":
@@ -298,6 +302,7 @@ class VisitorProcess:
                     rendezvous=f"{server.address}:{server.port}",
                     transact=self.transact,
                     log=log,
+                    udp_proxy=udp_proxy,
                 )
             handler = functools.partial(self._accept, visitor, direct)
             try:

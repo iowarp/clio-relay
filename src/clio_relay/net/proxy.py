@@ -14,6 +14,11 @@ An ``http://`` proxy is asked to ``CONNECT``. A ``socks5h://`` proxy is given
 the host name, and a ``socks5://`` proxy is given an address resolved here.
 The answer is read to its last byte and no further, so whatever the far end
 sends next stays on the socket for its own protocol.
+
+UDP goes through a SOCKS5 proxy only, as a UDP association
+(:class:`Association`, RFC 1928 section 7). ``UDP_PROXY`` names it, or
+``ALL_PROXY`` when that is a SOCKS5 proxy (:func:`udp_from_environment`).
+Without one, UDP goes direct.
 """
 
 from __future__ import annotations
@@ -23,11 +28,13 @@ import base64
 import ipaddress
 import socket
 import struct
-from collections.abc import Mapping
+from collections.abc import Buffer, Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 SCHEMES = ("http", "socks5", "socks5h")
+UDP_SCHEMES = ("socks5", "socks5h")
+"""The proxies that carry UDP, through a SOCKS5 UDP association."""
 ORDERS: dict[str, tuple[str, ...]] = {
     "wss": ("https_proxy", "all_proxy"),
     "ssh": ("https_proxy", "all_proxy", "http_proxy"),
@@ -35,6 +42,8 @@ ORDERS: dict[str, tuple[str, ...]] = {
 """The proxy variables each protocol reads, first one set wins; others read ``http_proxy``."""
 _DEFAULT_ORDER = ("http_proxy", "all_proxy")
 _HEADER_LIMIT = 16 * 1024
+_UDP_HEADER_LIMIT = 4 + 1 + 255 + 2
+"""The most a SOCKS5 UDP header adds: RSV RSV FRAG ATYP, a 255-byte name with its length, a port."""
 _SOCKS_REPLIES = {
     1: "general failure",
     2: "the proxy's rules do not allow it",
@@ -96,13 +105,7 @@ def from_environment(protocol: str, host: str, env: Mapping[str, str]) -> str | 
 
     Lower-case names win over upper-case ones, as curl and Python read them.
     """
-    found: dict[str, str] = {}
-    for key, value in env.items():
-        lowered = key.lower()
-        if not lowered.endswith("_proxy") or not value.strip():
-            continue
-        if key == lowered or lowered not in found:
-            found[lowered] = value.strip()
+    found = _variables(env)
     no_proxy = found.get("no_proxy", "")
     if no_proxy and _bypassed(host, no_proxy):
         return None
@@ -230,6 +233,13 @@ async def _connect(wire: _Wire, host: str, port: int) -> None:
 
 async def _socks5(wire: _Wire, host: str, port: int) -> None:
     proxy = wire.proxy
+    await _login(wire)
+    await wire.send(b"\x05\x01\x00" + await _address(proxy, host, port) + struct.pack(">H", port))
+    await _bound(wire, f"connect to {host}:{port}")
+
+
+async def _login(wire: _Wire) -> None:
+    proxy = wire.proxy
     methods = b"\x00\x02" if proxy.username or proxy.password else b"\x00"
     await wire.send(b"\x05" + bytes([len(methods)]) + methods)
     version, method = await wire.exactly(2)
@@ -245,20 +255,28 @@ async def _socks5(wire: _Wire, host: str, port: int) -> None:
             raise ProxyError(f"the proxy at {proxy.shown} refused the user name and password")
     elif method != 0:
         raise ProxyError(f"the proxy at {proxy.shown} accepts no way to log in that relay offers")
-    await wire.send(b"\x05\x01\x00" + await _address(proxy, host, port) + struct.pack(">H", port))
+
+
+async def _bound(wire: _Wire, doing: str) -> tuple[str, int]:
+    """Read a SOCKS5 reply to its last byte and return the address it names."""
+    proxy = wire.proxy
     _, reply, _, kind = await wire.exactly(4)
     if reply != 0:
         reason = _SOCKS_REPLIES.get(reply, f"reply {reply}")
-        raise ProxyError(f"the proxy at {proxy.shown} did not connect to {host}:{port}: {reason}")
+        raise ProxyError(f"the proxy at {proxy.shown} did not {doing}: {reason}")
     if kind == 1:
-        await wire.exactly(4 + 2)
+        raw = await wire.exactly(4 + 2)
+        host = str(ipaddress.IPv4Address(raw[:4]))
     elif kind == 4:
-        await wire.exactly(16 + 2)
+        raw = await wire.exactly(16 + 2)
+        host = str(ipaddress.IPv6Address(raw[:16]))
     elif kind == 3:
         (length,) = await wire.exactly(1)
-        await wire.exactly(length + 2)
+        raw = await wire.exactly(length + 2)
+        host = raw[:length].decode("idna")
     else:
         raise ProxyError(f"the proxy at {proxy.shown} sent an address relay cannot read")
+    return host, struct.unpack(">H", raw[-2:])[0]
 
 
 async def _address(proxy: Proxy, host: str, port: int) -> bytes:
@@ -281,3 +299,158 @@ async def _address(proxy: Proxy, host: str, port: int) -> bytes:
     if literal.version == 4:
         return b"\x01" + literal.packed
     return b"\x04" + literal.packed
+
+
+def udp_from_environment(host: str, env: Mapping[str, str]) -> str | None:
+    """Return the proxy the host's variables give for UDP toward ``host``, or None to go direct.
+
+    ``UDP_PROXY`` names it. Without it ``ALL_PROXY`` does, when it is a SOCKS5
+    proxy: no other kind carries UDP. ``NO_PROXY`` naming ``host`` sends it direct.
+    """
+    found = _variables(env)
+    no_proxy = found.get("no_proxy", "")
+    if no_proxy and _bypassed(host, no_proxy):
+        return None
+    if found.get("udp_proxy"):
+        return found["udp_proxy"]
+    every = found.get("all_proxy")
+    if every and urlsplit(every).scheme.lower() in UDP_SCHEMES:
+        return every
+    return None
+
+
+class Association:
+    """One SOCKS5 UDP association (RFC 1928 section 7), used as a UDP socket is.
+
+    The proxy sends every datagram of the association from one socket of its
+    own, whatever the destination, for as long as the association lives. That
+    is what a STUN query and the punch after it need: the peer is told the
+    address STUN saw, and the punch leaves from it. ``sendto``, ``getsockname``,
+    ``fileno`` and ``close`` are a socket's; ``recvfrom`` is awaited.
+    """
+
+    def __init__(
+        self, proxy: Proxy, control: socket.socket, sock: socket.socket, relay: tuple[str, int]
+    ) -> None:
+        self.proxy = proxy
+        self._control = control
+        self._sock = sock
+        self._relay = relay
+
+    @classmethod
+    async def open(cls, proxy: Proxy) -> Association:
+        """Ask ``proxy`` for an association; it lasts until :meth:`close`."""
+        if proxy.scheme not in UDP_SCHEMES:
+            raise ProxyError(f"the proxy at {proxy.shown} cannot carry UDP; a SOCKS5 proxy can")
+        control = await _reach(proxy)
+        sock: socket.socket | None = None
+        try:
+            wire = _Wire(control, proxy)
+            await _login(wire)
+            local = str(control.getsockname()[0])
+            sock = socket.socket(control.family, socket.SOCK_DGRAM)
+            sock.setblocking(False)
+            sock.bind((local, 0))
+            port = int(sock.getsockname()[1])
+            await wire.send(b"\x05\x03\x00" + _packed(local, port))
+            host, bound = await _bound(wire, "open a UDP association")
+            relay = await _relay_address(host, bound, control)
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            control.close()
+            raise
+        return cls(proxy, control, sock, relay)
+
+    def sendto(self, data: Buffer, address: tuple[str, int], /) -> int:
+        """Send ``data`` to ``address`` through the proxy."""
+        payload = bytes(data)
+        self._sock.sendto(b"\x00\x00\x00" + _packed(*address) + payload, self._relay)
+        return len(payload)
+
+    async def recvfrom(self, size: int = 65536) -> tuple[bytes, tuple[str, int]]:
+        """Return the next datagram the proxy relays, with the address that sent it."""
+        loop = asyncio.get_running_loop()
+        while True:
+            data, sender = await loop.sock_recvfrom(self._sock, size + _UDP_HEADER_LIMIT)
+            if (str(sender[0]), int(sender[1])) != self._relay:
+                continue
+            parsed = _unpacked(data)
+            if parsed is not None:
+                return parsed
+
+    def getsockname(self) -> tuple[str, int]:
+        """Return the local socket's address: the proxy's side, not what peers see."""
+        name = self._sock.getsockname()
+        return str(name[0]), int(name[1])
+
+    def fileno(self) -> int:
+        """Return the local socket's descriptor, -1 once closed."""
+        return self._sock.fileno()
+
+    def close(self) -> None:
+        """Close the association: the proxy drops it when its control connection closes."""
+        self._sock.close()
+        self._control.close()
+
+
+def _variables(env: Mapping[str, str]) -> dict[str, str]:
+    """Return the host's ``*_proxy`` variables by lower-case name; lower-case names win."""
+    found: dict[str, str] = {}
+    for key, value in env.items():
+        lowered = key.lower()
+        if not lowered.endswith("_proxy") or not value.strip():
+            continue
+        if key == lowered or lowered not in found:
+            found[lowered] = value.strip()
+    return found
+
+
+def _packed(host: str, port: int) -> bytes:
+    """Return SOCKS5's ``ATYP ADDR PORT`` for an address, or for a name as it is."""
+    try:
+        literal = ipaddress.ip_address(host.strip("[]").split("%", 1)[0])
+    except ValueError:
+        name = host.encode("idna")
+        if len(name) > 255:
+            raise ProxyError(f"the host name {host!r} is too long for SOCKS5") from None
+        return b"\x03" + bytes([len(name)]) + name + struct.pack(">H", port)
+    kind = b"\x01" if literal.version == 4 else b"\x04"
+    return kind + literal.packed + struct.pack(">H", port)
+
+
+def _unpacked(data: bytes) -> tuple[bytes, tuple[str, int]] | None:
+    """Return a relayed datagram's payload and sender, or None for one relay cannot use."""
+    if len(data) < 4 or data[2] != 0:
+        return None  # a fragment: relay never sends any, so none belong to it
+    kind, at = data[3], 4
+    if kind == 1:
+        end = at + 4
+        host = str(ipaddress.IPv4Address(data[at:end])) if len(data) >= end else ""
+    elif kind == 4:
+        end = at + 16
+        host = str(ipaddress.IPv6Address(data[at:end])) if len(data) >= end else ""
+    elif kind == 3 and len(data) > at:
+        end = at + 1 + data[at]
+        host = data[at + 1 : end].decode("idna", errors="replace")
+    else:
+        return None
+    if not host or len(data) < end + 2:
+        return None
+    return data[end + 2 :], (host, struct.unpack(">H", data[end : end + 2])[0])
+
+
+async def _relay_address(host: str, port: int, control: socket.socket) -> tuple[str, int]:
+    """Return where the association's datagrams go: the proxy's answer, made reachable."""
+    try:
+        if ipaddress.ip_address(host).is_unspecified:
+            host = str(control.getpeername()[0])
+        return host, port
+    except ValueError:
+        pass
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, port, family=control.family, type=socket.SOCK_DGRAM)
+    except OSError as exc:
+        raise ProxyError(f"cannot resolve the UDP relay {host}: {exc}") from exc
+    return str(infos[0][4][0]), port

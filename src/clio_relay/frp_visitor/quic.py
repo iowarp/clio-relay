@@ -34,7 +34,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import socket
 import ssl
 import time
 from collections.abc import Buffer, Callable
@@ -51,7 +50,7 @@ from aioquic.quic.stream import QuicStream
 
 from clio_relay.frp_visitor import nathole
 from clio_relay.frp_visitor.config import Visitor
-from clio_relay.frp_visitor.nathole import Address, HoleError, Transact, receive
+from clio_relay.frp_visitor.nathole import Address, Endpoint, HoleError, Transact, receive
 from clio_relay.frp_visitor.pipe import CHUNK, NETWORK_ERRORS, Pipe, ProtocolError
 
 ALPN = "frp"
@@ -86,7 +85,7 @@ Log = Callable[[str, str], None]
 class _Datagrams(asyncio.DatagramTransport):
     """What aioquic sends through: the punched socket, written directly."""
 
-    def __init__(self, sock: socket.socket) -> None:
+    def __init__(self, sock: Endpoint) -> None:
         super().__init__()
         self._sock = sock
 
@@ -277,7 +276,7 @@ class QuicPipe(Pipe):
 class QuicTunnel:
     """The QUIC connection to the peer's frpc, on the socket the punch opened."""
 
-    def __init__(self, sock: socket.socket, peer: Address) -> None:
+    def __init__(self, sock: Endpoint, peer: Address) -> None:
         self.peer = peer
         self._sock = sock
         configuration = QuicConfiguration(
@@ -295,7 +294,7 @@ class QuicTunnel:
         self._broken = False
 
     @classmethod
-    async def open(cls, sock: socket.socket, peer: Address) -> QuicTunnel:
+    async def open(cls, sock: Endpoint, peer: Address) -> QuicTunnel:
         """Dial the peer over ``sock``; the tunnel owns the socket from here on."""
         tunnel = cls(sock, peer)
         try:
@@ -423,6 +422,7 @@ class DirectPath:
         rendezvous: str,
         transact: Transact,
         log: Log,
+        udp_proxy: str | None = None,
     ) -> None:
         self.visitor = visitor
         self.tunnel: QuicTunnel | None = None
@@ -431,6 +431,7 @@ class DirectPath:
         self._rendezvous = rendezvous
         self._transact = transact
         self._log = log
+        self._udp_proxy = udp_proxy
         self._wanted = asyncio.Event()
         self._idle = True
         self._tasks: list[asyncio.Task[None]] = []
@@ -523,11 +524,16 @@ class DirectPath:
             return
         try:
             prepared = await nathole.prepare(
-                self._stun, self._rendezvous, disable_assisted=visitor.disable_assisted_addrs
+                self._stun,
+                self._rendezvous,
+                disable_assisted=visitor.disable_assisted_addrs,
+                udp_proxy=self._udp_proxy,
             )
         except failures as exc:
             self._say("W", f"nathole prepare error: {exc}")
             return
+        if prepared.route is not None:
+            self._say("I", f"nathole UDP goes through the proxy at {prepared.route}")
         self._say(
             "I",
             f"nathole prepare success, nat type: {prepared.nat_type}, behavior: "

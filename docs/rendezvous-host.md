@@ -99,8 +99,16 @@ When the desktop's network leaves only through a proxy, as it does for a
 server CLIO runs inside its fence, the visitor reaches the rendezvous host
 through it, as frpc does: `transport.proxyURL` if set, else `HTTPS_PROXY`
 for `wss` (`HTTP_PROXY` otherwise), then `ALL_PROXY`, skipping hosts named in
-`NO_PROXY`. It speaks HTTP `CONNECT` and SOCKS5. The direct path is UDP and
-can't go through a proxy, so behind one it fails and says why.
+`NO_PROXY`. It speaks HTTP `CONNECT` and SOCKS5.
+
+The direct path is UDP, so only a SOCKS5 proxy can carry it, as a UDP
+association. `UDP_PROXY` names that proxy, or `ALL_PROXY` when it is a
+`socks5://` one; `NO_PROXY` naming the STUN server sends it direct. STUN, the
+punch and the QUIC path then all leave from the proxy's socket, and the
+visitor's log says "nathole UDP goes through the proxy at …". With no such
+variable the visitor uses its own UDP socket. A proxy that refuses the
+association fails the punch with "udp proxy error", and the link falls back
+through the rendezvous host as above, saying so.
 
 Two settings shape the direct path:
 

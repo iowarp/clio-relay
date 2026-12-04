@@ -42,6 +42,7 @@ import re
 import secrets
 import shlex
 import threading
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -120,6 +121,16 @@ def register_ssh_sign_in(
 
 _connections: dict[str, Any] = {}
 _connections_lock = threading.Lock()
+_connect_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _connect_lock(key: str) -> asyncio.Lock:
+    """Return the lock that lets one call at a time bring up the link for ``key``."""
+    loop = asyncio.get_running_loop()
+    with _connections_lock:
+        return _connect_locks.setdefault(loop, {}).setdefault(key, asyncio.Lock())
 
 
 def _close_all_connections() -> None:
@@ -567,8 +578,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             held.close()
 
     async def _connection(self, *, attempts: int = 1) -> WorkerConnection:
-        from clio_relay.adapters.worker.link import WorkerOutdated, relay_code
-        from clio_relay.links import LinkFailed
+        from clio_relay.adapters.worker.link import relay_code
 
         link = self.load_link()
         if link is None:
@@ -601,6 +611,19 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             held = _connections.get(key)
         if held is not None and held.connected:
             return held
+        # Calls that arrive together share one bring-up; each would otherwise start
+        # its own link, and only the last stored would ever be closed.
+        async with _connect_lock(key):
+            return await self._connect(link, key, attempts)
+
+    async def _connect(self, link: WorkerLink, key: str, attempts: int) -> WorkerConnection:
+        from clio_relay.adapters.worker.link import WorkerOutdated
+        from clio_relay.links import LinkFailed
+
+        with _connections_lock:
+            held = _connections.get(key)
+        if held is not None and held.connected:
+            return held
         if held is not None:
             self._drop_connection()
         last: Exception | None = None
@@ -621,8 +644,16 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                     await asyncio.sleep(1.0)
                 continue
             with _connections_lock:
-                _connections[key] = connection
-            return connection
+                displaced = _connections.get(key)
+                if displaced is not None and displaced.connected:
+                    # Another event loop brought the link up meanwhile; keep that one.
+                    keep, extra = displaced, connection
+                else:
+                    _connections[key] = connection
+                    keep, extra = connection, displaced
+            if extra is not None:
+                extra.close()
+            return keep
         if (
             isinstance(last, LinkFailed)
             and last.path.requested == "xtcp"
