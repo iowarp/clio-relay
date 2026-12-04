@@ -215,6 +215,13 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
         state = await tokens.status_of(self.identity)
         if state == "signed_in":
             return None
+        return self._sign_in(state)
+
+    async def sign_in_offer(self) -> SignInNeed | None:
+        # A grant revoked at Globus still reads as signed in here.
+        return self._sign_in(await tokens.status_of(self.identity))
+
+    def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider="globus",
             message="Sign in to Globus so relay can use the site's Compute endpoint and collection",

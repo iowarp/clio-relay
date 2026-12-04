@@ -356,6 +356,13 @@ class Adapter(Protocol):
         """Return what sign-in the adapter needs before acting, or ``None``."""
         ...
 
+    async def sign_in_offer(self) -> SignInNeed | None:
+        """Return the sign-in to offer when the person asks for one, without reaching the site.
+
+        ``None`` only when the adapter has no sign-in at all.
+        """
+        ...
+
     async def sign_in_done(self, answer: dict[str, Any]) -> None:
         """Take the result of a completed sign-in ask."""
         ...
@@ -660,6 +667,18 @@ class BaseAdapter[ConfigT: BaseModel]:
 
     async def sign_in_needed(self) -> SignInNeed | None:
         return None
+
+    async def sign_in_offer(self) -> SignInNeed | None:
+        """Return the sign-in to offer when the person asks for one (Compute → Connect).
+
+        It must not reach the site: a site that is down, or whose sign-in lapsed,
+        would hold the answer up for as long as reaching it takes. The default
+        returns :meth:`sign_in_needed`, which suits an adapter whose check reads
+        only local state and sees every way its sign-in lapses. Any other adapter
+        overrides it and returns its sign-in whenever it has one; signing in again
+        where it was not needed loses nothing.
+        """
+        return await self.sign_in_needed()
 
     async def sign_in_done(self, answer: dict[str, Any]) -> None:
         return None

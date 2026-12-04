@@ -122,6 +122,7 @@ class ComputeTab(TabActions):
         self._reading: dict[str, tuple[str, asyncio.Task[SiteView]]] = {}
         self._shown: dict[str, SiteView] = {}
         self._announcing: asyncio.Task[None] | None = None
+        self._late: set[asyncio.Task[SiteView]] = set()
         self._identity_locks: dict[str, asyncio.Lock] = {}
 
     # What the tab remembers, shared by every relay process serving it
@@ -325,19 +326,24 @@ class ComputeTab(TabActions):
         except (OSError, TypeError, ValueError):  # the next process reads the sites again
             logger.debug("could not store the tab's site views", exc_info=True)
 
-    async def views(self, budget_s: float | None = None) -> list[SiteView]:
+    async def views(
+        self, budget_s: float | None = None, *, again: bool | None = None
+    ) -> list[SiteView]:
         """Gather every site's view, reading the sites at once.
 
         With a ``budget_s`` a site still being read after it shows what relay last
         knew about it, and the page is announced again when the read changes that.
-        Without one, every site is read anew and waited for.
+        Without one, every site is read anew and waited for. ``again`` reads anew
+        even within a budget (an action may change what a read finds); it defaults
+        to reading anew only without one.
         """
         identities = self._identities()
         probes = load_probes(self.service.paths)
         sites = self.service.sites.list()
         if self._known is None:
             await asyncio.to_thread(self._known_views)
-        tasks = {site.id: self._start(site, identities, again=budget_s is None) for site in sites}
+        fresh = budget_s is None if again is None else again
+        tasks = {site.id: self._start(site, identities, again=fresh) for site in sites}
         if not tasks:  # asyncio.wait refuses an empty set: no sites, nothing to read
             pass
         elif budget_s is None:
@@ -360,26 +366,33 @@ class ComputeTab(TabActions):
             found.append(replace(view, probe=cast(dict[str, Any] | None, probes.get(site.id))))
         self._shown = {view.site.id: view for view in found}
         if late:
+            self._late.update(late)
             if self._announcing is None or self._announcing.done():
-                self._announcing = asyncio.get_running_loop().create_task(self._announce(late))
+                self._announcing = asyncio.get_running_loop().create_task(self._announce())
         else:
             await asyncio.to_thread(self._store_known)
         return found
 
-    async def _announce(self, late: list[asyncio.Task[SiteView]]) -> None:
-        """Announce the page once the sites still being read differ from what it showed."""
-        await asyncio.wait(late)
-        await asyncio.to_thread(self._store_known)
-        changed = False
-        for task in late:
-            if task.cancelled() or task.exception() is not None:
-                continue
-            fresh = task.result()
-            shown = self._shown.get(fresh.site.id)
-            if shown is None or replace(shown, probe=None) != fresh:
-                changed = True
-        if changed:
-            await self.changes.resource_updated(TAB_URI)
+    async def _announce(self) -> None:
+        """Announce the page once the sites still being read differ from what it showed.
+
+        Reads left late by a later call join the same wait, so none goes unannounced.
+        """
+        while self._late:
+            while pending := [task for task in self._late if not task.done()]:
+                await asyncio.wait(pending)
+            late, self._late = self._late, set()
+            changed = False
+            for task in late:
+                if task.cancelled() or task.exception() is not None:
+                    continue
+                fresh = task.result()
+                shown = self._shown.get(fresh.site.id)
+                if shown is None or replace(shown, probe=None) != fresh:
+                    changed = True
+            await asyncio.to_thread(self._store_known)
+            if changed:
+                await self.changes.resource_updated(TAB_URI)
 
     def _catalog(self) -> list[SiteEntry]:
         try:
@@ -511,10 +524,21 @@ class ComputeTab(TabActions):
                 is_error=True,
             )
         handler = self._handlers()[action]
+        failed: Exception | None = None
+        first = self._reaching().get(action)
+        if first is not None:
+            # Its step that reaches a site runs before the lock, so other presses
+            # on the page don't wait on that site.
+            try:
+                handler = await first(grant.subject)
+            except Exception as exc:  # said under the lock, as a handler's failure is
+                failed = exc
         async with self._lock:
             await asyncio.to_thread(self._load_state)
             self.state.notice = ""
             try:
+                if failed is not None:
+                    raise failed
                 outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
@@ -522,7 +546,9 @@ class ComputeTab(TabActions):
                 outcome = Outcome(ok=False)
             await asyncio.to_thread(self._save_state)
             self._seen = await asyncio.to_thread(self._snapshot)
-            views = await self.views()
+            # Within the page's read budget: a site that is slow to answer shows what
+            # relay last knew, and the page is announced again when its read ends.
+            views = await self.views(READ_BUDGET_S, again=True)
             client = a2ui_client(ctx)
             text = surfaces.summary(views, self.state.notice)
             toast = outcome.toast
