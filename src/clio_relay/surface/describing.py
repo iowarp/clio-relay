@@ -116,8 +116,11 @@ async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     ``source`` (``setting``, ``site`` for the graph the site publishes as
     ``$JARVIS_RESOURCE_GRAPH``, or ``relay`` for the home's own), the
     install decisions JARVIS records, and the net report of ``jarvis rg net
-    show`` (``None`` until the graph has a ``net`` section). Only a site that
-    publishes no graph is offered ``collect``. ``jobs`` are the
+    show`` (``None`` until the graph has a ``net`` section), the one graph's
+    ``origin`` and any unused leftover beside it, and ``proposals`` for its
+    gaps, each choice with the ``exec`` that confirms it. ``collect`` is offered
+    for relay's own graph, and for a site graph whose ``net`` is not in JARVIS's
+    v1 form, where it makes a proposal. ``jobs`` are the
     site's open jobs and its latest ended ones, each as its job card, observed
     in the last 30 s (:func:`job_watch.current`).
     """

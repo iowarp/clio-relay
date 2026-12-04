@@ -18,7 +18,7 @@ from clio_relay.adapters import sched_info
 from clio_relay.adapters.base import PartitionInfo, SiteInfo, Verb
 from clio_relay.jobs.handles import utc_now
 from clio_relay.quoting import quoted
-from clio_relay.site import scripts
+from clio_relay.site import graph_offers, scripts
 
 
 @dataclass(frozen=True)
@@ -68,42 +68,75 @@ def site_info(
     pipeline = jarvis_submit.graph_pipeline(scheduler)
     job: dict[str, Any] | None = pipeline["scheduler"] if scheduler != "none" else None
     where = f"on {job['nodes']} compute nodes for up to {job['time']}" if job else "here"
+    source = first("graph_source") or ("setting" if graph_setting else "relay")
     summary = (
         f"Relay's network collection job runs {where} with JARVIS and collects the "
-        "networks it sees into the site's resource graph."
+        "networks it sees "
+        + (
+            "into the site's resource graph."
+            if source == "relay"
+            else "as a proposal for the site's resource graph; nothing is written to it."
+        )
     )
-    source = first("graph_source") or ("setting" if graph_setting else "relay")
+    net = jarvis_submit.graph_report(graph_text)
+    status = net.get("graph_status") if net else None
+    one = graph_offers.one_graph(status, first("graph_path"))
     graph: dict[str, Any] = {
-        "path": first("graph_path"),
+        # The one file JARVIS reads, describe, sizing and the job alike.
+        "path": one["path"],
         # setting: the site's jarvis_graph; site: the graph the site publishes as
-        # $JARVIS_RESOURCE_GRAPH; relay: the home's own, which only collection fills.
+        # $JARVIS_RESOURCE_GRAPH; relay: the home's own, which collection fills.
         "source": source,
         "published": source != "relay",
-        # JARVIS only reads a named graph; what it records goes to its own graph
-        # here, under the CLIO site home, over the named one.
+        "origin": one.get("origin"),
         "site_home": first("site_home"),
         "decisions": first("decisions_path"),
-        "net": jarvis_submit.graph_report(graph_text),
+        "net": net,
     }
+    for key in ("copy", "unused"):
+        if key in one:
+            graph[key] = one[key]
+    if "unused" in one:
+        graph["unused_note"] = (
+            "Files a former relay or JARVIS kept beside this graph; nothing reads them, "
+            "and relay deletes none"
+        )
+    proposals = graph_offers.offers(
+        jarvis_submit.graph_report("\n".join(sections.get("proposals", []))),
+        lambda section, chosen: scripts.graph_confirm_command(
+            remote_dir, section, chosen, jarvis, graph_setting
+        ),
+        one["path"],
+    )
+    if proposals is not None:
+        graph["proposals"] = proposals
     if source == "site":
         graph["note"] = (
             "The site publishes this resource graph ($JARVIS_RESOURCE_GRAPH) and every "
-            "relay JARVIS call uses it. JARVIS only reads it, keeping what it records "
-            "under site_home; nothing to collect"
+            "relay JARVIS call reads it alone. A gap in it is filled by a proposal the "
+            "person confirms into it"
         )
         if "graph" not in sections:
             graph["note"] += (
                 ". Its net section is read with relay's JARVIS, so net shows once "
                 "relay has set up JARVIS on the site; null until then is not empty"
             )
-    else:
+    form = net.get("form") if net else None
+    if source != "site" or (net is not None and form != "v1"):
         unset = (
             "The site's jarvis_graph setting is relay: relay's own graph, whatever the "
             "site publishes. "
             if graph_setting == jarvis_submit.OWN_GRAPH
             else "The site's jarvis_graph setting names this graph. "
             if source == "setting"
+            else "The site's graph has no net section in JARVIS's v1 form. "
+            if source == "site"
             else "The site publishes no resource graph ($JARVIS_RESOURCE_GRAPH is unset). "
+        )
+        lands = (
+            "into relay's own graph"
+            if source == "relay"
+            else "as a proposal the person then confirms into the graph"
         )
         graph["collect"] = {
             "exec": scripts.graph_collect_command(remote_dir, scheduler, jarvis, graph_setting),
@@ -111,8 +144,8 @@ def site_info(
             "plan": {"kind": "resource_graph", "summary": summary, "submits": job is not None},
             "note": (
                 unset + "Relay's network collection job collects the networks on compute "
-                "nodes; run this with exec (and this plan on a guarded site) once the "
-                "person approves, then describe again"
+                f"nodes, {lands}; run this with exec (and this plan on a guarded site) once "
+                "the person approves, then describe again"
             ),
         }
     if graph["net"] is None and graph_text.strip():

@@ -41,7 +41,7 @@ anything, see [sites that ask for a code](#sites-that-ask-for-a-code).
 | `outputs_dir` | `clio-relay-runs` | Where runs write: JARVIS's shared directory for each job, and where a case's `run_dir` belongs. Under your home unless absolute; it must be outside `remote_dir`. `site clean` keeps it unless you ask. `describe` shows it as `info.facts.outputs_dir` |
 | `scheduler` | `auto` | `auto`, `none`, `slurm`, `pbs`, `lsf` or `cobalt` |
 | `jarvis` | empty | Empty runs relay's pinned jarvis-cd. Set only to name another jarvis by path, for [package jobs](#package-jobs) |
-| `jarvis_graph` | empty | The site's published JARVIS resource graph, absolute or `~/...`. Empty takes the graph the site's `$JARVIS_RESOURCE_GRAPH` names, else keeps one under `remote_dir`. Set it when the person names another: JARVIS reads it (with the install answers it holds) and never writes it, keeping what it records in its own graph under `remote_dir` (`info.facts.resource_graph.site_home`, jarvis-cd 1.9.16). `describe` reports it as `info.facts.resource_graph.path` with `published: true`, and `site clean` keeps it. `relay` keeps relay's own graph under `remote_dir` even where the site publishes one, so relay offers to collect it; the person's dotfiles stay as they are |
+| `jarvis_graph` | empty | The site's published JARVIS resource graph, absolute or `~/...`. Empty takes the graph the site's `$JARVIS_RESOURCE_GRAPH` names, else keeps one under `remote_dir`. Set it when the person names another: JARVIS reads it alone (with the install answers it holds), and a gap in it becomes a proposal the person confirms into it (`info.facts.resource_graph.proposals`, jarvis-cd J3). `describe` reports it as `info.facts.resource_graph.path` with `published: true`, and `site clean` keeps it. `relay` keeps relay's own graph under `remote_dir` even where the site publishes one, so relay offers to collect it; the person's dotfiles stay as they are |
 | `install_walltime_s` | unset | The walltime of the job that builds a package's software. Unset, JARVIS sizes it from its estimate of the build, within the partition's limit. Set it only to override JARVIS |
 | `interactive_sign_in` | `false` | The site asks for a code on every connection |
 | `askpass` | relay's own | The program that answers ssh's prompts |
@@ -166,11 +166,12 @@ directories made before the submit, and the bound interpreter and
    approval ask shows it as a line and carries it as `slurm_cpus` on the ask
    and the operation's result; before JARVIS has planned the job (a sign-in
    first, say), the ask says the sizing is not known yet and why. A graph
-   without a `cpu` section (`jarvis rg build` collects it) leaves the threads
+   without a `cpu` section leaves the threads
    per core unknown: the rank asks one CPU per core, and the ask says why. What
    the scheduler's configuration reports then comes along as unconfirmed
-   evidence (`scheduler_reports`), for the person to confirm into the graph; it
-   never sizes anything. Left out, JARVIS threads each rank with the
+   evidence (`scheduler_reports`); it never sizes anything. JARVIS records it,
+   and what it reads from the nodes, as proposals, which describe offers
+   (`resource_graph.proposals`) for the person to confirm into the graph. Left out, JARVIS threads each rank with the
    allocation's CPUs per node over its ranks per node, so on an exclusive node
    the ranks share the whole node. `exclusive_node_use` becomes `exclusive: true`.
    JARVIS's `+plan` shows what the ranks claim in its `cores` section
@@ -386,10 +387,12 @@ sites](../guarded-sites.md)). A run's card keeps that partition's current facts
 in `result.partition_facts`, read when the card is made, so the job is sized
 from them rather than from an earlier `describe`.
 The site's cluster facts, such as which network MPI uses, are JARVIS's
-resource graph. By default the cluster publishes it: the site's
+resource graph: one file per site, which every reader (describe, the cores
+step, the card's sizing and JARVIS in the job) reads alone, with nothing merged
+over it. By default the cluster publishes it: the site's
 `$JARVIS_RESOURCE_GRAPH`, read from the call's environment and else from the
-person's login shell, names it. Relay reads that graph and never writes it, and
-`describe` reports it with `source: site`. The `jarvis_graph` setting, when set,
+person's login shell, names it, and `describe` reports it with `source: site`.
+The `jarvis_graph` setting, when set,
 comes first (`source: setting`). Only when neither names a readable graph does
 relay keep one for the site at `jarvis-cd/site/resource_graph.yaml` in the CLIO
 site home (`source: relay`). A `jarvis_graph` of `relay` picks that graph even
@@ -398,15 +401,36 @@ editing their dotfiles: relay's JARVIS calls then run with
 `JARVIS_RESOURCE_GRAPH` unset and `JARVIS_SITE_HOME` naming the CLIO site home.
 Whichever it is, relay exports it as
 `JARVIS_RESOURCE_GRAPH` on every JARVIS call, so it never overrides the site's
-own. Only relay's own graph is collected: JARVIS collects its `net` section on
-compute nodes (with relay's own
+own.
+
+A gap in a named graph (a section it lacks, has in a legacy form, or misses
+hosts in) is filled by a proposal, never by a second graph. JARVIS records what
+it reads (the network collector, the nodes' sysfs, the scheduler's
+configuration) as proposals in the CLIO site home, and nothing reads them.
+`describe` lists them in `resource_graph.proposals`: each section, why, whether
+its sources agree, and each choice with its value, source and time, plus the
+`exec` (and, for a guarded site, the `plan`) that confirms it. When sources
+disagree, such as Slurm's threads per core against sysfs, the person's
+confirmation picks one. Run that `exec` only once the person agrees: `jarvis rg
+confirm` writes that section alone into the graph, keeping every other byte and
+the file's mode and owner, and records its source and times. When the person
+cannot write the cluster's file, JARVIS writes a full copy of it, with the
+section, in the CLIO site home and reads that copy from then on; `describe`
+names it (`origin: site_copy`, with `copy.copy_of`). A graph a former relay kept
+beside a named one is unused; `describe` names it in `unused` and relay deletes
+nothing.
+
+JARVIS collects the `net` section on compute nodes (with relay's own
 `clio_relay_site.net_graph` package; relay runs JARVIS with `JARVIS_NO_BUILTIN=1`,
-so jarvis-cd's builtin packages are never registered), picks the fastest network that reaches every node, and applies it
-when it launches MPI, for each MPI flavour. Relay sets no MPI variables itself.
-`describe(site=...)` shows `info.facts.resource_graph`: the graph's path and
-`source`, the decisions file, JARVIS's net report (`jarvis rg net show`), and,
-for relay's own graph only, `collect`, the `exec` that submits the collection
-job. A run that fails on the network carries
+so jarvis-cd's builtin packages are never registered): into relay's own graph,
+or as a proposal beside a named one. Until the person confirms a named graph's
+`net`, each multi-node launch collects it again as a proposal. It picks the fastest network that reaches
+every node, and applies it when it launches MPI, for each MPI flavour. Relay
+sets no MPI variables itself.
+`describe(site=...)` shows `info.facts.resource_graph`: the graph's path,
+`source` and `origin`, the decisions file, JARVIS's net report (`jarvis rg net
+show`), the proposals, and `collect`, the `exec` that submits the collection
+job, for relay's own graph or a named graph without a v1 `net`. A run that fails on the network carries
 JARVIS's `mpi_network` issue in `result.issues`, naming the graph field to
 change; the person's override is `jarvis rg net set`. `site clean` removes
 relay's own graph with the rest of relay's directory, never a published one,

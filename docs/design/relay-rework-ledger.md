@@ -2972,3 +2972,36 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
   Version: the tag `v2.0.0a105` was pushed on this change before it was rebased onto the bound-service commit above; the repository's rules keep tags from being moved or deleted, so it stays on that unreleased commit and this release, carrying both, is 2.0.0a106.
 
   Ratchet: `serve/runtime.py` was 925 lines against its 886 baseline after the bound-service commit above, so its hold decisions moved to `serve/binding.py` (`ended`, `hold`, `marked`) and the MCP second-mount refusal to `serve/mount.py` (`refuse_a_second_mount`); behaviour is unchanged. The sealed-text labels live in `surface/sealed_text.py` and the batch-script reader in `jarvis_batch.py`, so `plan_card.py` stays under 500 lines. `scripts/check_file_size.py`: the distribution floor rises to 89.73 as the ratchet asks. No tests run locally; ruff and pyright only.
+
+- **One resource graph per site; proposals fill its gaps (2.0.0a107, jarvis-cd 91dcbf8f, main 43ee7bd0).** From the OpenSEMBA take on a103: after CLIO wrote a cpu section into the cluster's graph (`~/.jarvis/resource_graph.yaml`, which the login shell names in `$JARVIS_RESOURCE_GRAPH`), describe still said `facts.cpu` null and took `compute_cores` from sinfo, while the card's sizing already read the cluster's graph. Two graphs were in play.
+
+  Before: with a named graph, JARVIS kept relay's site graph beside it (`jarvis-cd/site/resource_graph.yaml` in the CLIO site home) as an overlay, and merged its `net` and other collected sections over the named graph at read time. Readers disagreed about which file held a fact: describe's `net.graph` named the overlay, while the card's sizing named the cluster graph. a103's `facts.cpu` was null because `graph_cpu` kept a cpu section only with a `jarvis.resource-graph...` schema version, and `compute_cores` preferred sinfo whenever the graph's reading was missing. Relay refused collection beside a named graph (`exit 64`).
+
+  After: one graph per site, one file, and nothing merged.
+  - The graph is the file `$JARVIS_RESOURCE_GRAPH` names (the `jarvis_graph` setting first). Relay keeps its own graph only when neither names a readable one. Relay exports the graph on every JARVIS call, so describe, the cores step, the card's sizing and JARVIS in the job all read that one file.
+  - A gap (a section that is missing, in a legacy form, or missing a host) gets a proposal, not a second graph. JARVIS records what it reads (the network collector, the nodes' sysfs, the scheduler's configuration) in `graph-proposals.yaml` in the CLIO site home. Nothing reads a proposal. When sources disagree (Slurm's threads per core against sysfs, say), the proposal shows both.
+  - `jarvis rg confirm SECTION source=X` writes the chosen section alone into the graph, with `confirmed:` provenance (source, proposed_at, confirmed_at, detail). Every other byte stays, and so do the file's mode and owner. Relay offers it in describe's `resource_graph.proposals`, each choice with its `exec` and a `resource_graph` plan, so a guarded site asks the person first. The same path serves cpu, net and any section a newer JARVIS builds.
+  - If the person can't write the cluster's file, JARVIS writes a full copy of it with the confirmed section into the CLIO site home (`site-graph-copy.yaml`, recorded in `site-graph-copy.json` with `copy_of` and the source's sha256) and reads that copy from then on. It is still one file; describe names it with `origin: site_copy` and `copy.copy_of`.
+  - The former overlay is unused. describe lists it under `resource_graph.unused`, and relay deletes nothing.
+  - Collection beside a named graph now records a proposal instead of refusing.
+  - describe runs the scheduler step before the graph step, so a cpu proposal the scheduler's configuration records in that same describe is listed.
+  - Limitation: until the person confirms a named graph's `net`, each multi-node launch collects it again as a proposal.
+
+  Tapis, Globus and IRI: Globus and IRI don't run JARVIS, so they have no graph. Tapis runs JARVIS with no graph named (`graph=""`), so JARVIS on the execution system follows the same rule there: that system's `$JARVIS_RESOURCE_GRAPH`, else JARVIS's own graph. Tapis's describe goes through Tapis's API, not the site layer, so relay offers no proposals there yet. `tapis/mapping.py:137` still counts cores (`coresPerNode`), as noted for a103.
+
+  J4 (sealing a deterministic PSI/J batch script at plan time) is dropped. The sealed job description, bound by its sha, plus the real script after submit, already cover the check.
+
+  Proof, live from native Windows on an own relay instance with its own site area on Ares (`a105-proof/area`), sites `p-ssh` and `p-w` (worker, link_mode ssh). The cluster graphs were copies of the Ares graph without its cpu section (`fs` plus a legacy `net`; sha256 b320404c...): `a105-proof/cluster/resource_graph.yaml` (0644), and `cluster-ro` (0444 in a 0555 directory).
+  - JARVIS was updated through relay's own ask (39ec2f7e to 43ee7bd0).
+  - describe on p-ssh: `path` = the cluster graph, `origin: site`, `net.form: legacy_list`. The cpu proposal came from `scheduler_config` (20 physical cores, 2 threads per core, 40 CPUs, agree true). compute_cores were the typed unknown "has no cpu section (jarvis rg confirm cpu)", with the scheduler's numbers as unconfirmed evidence.
+  - Collection (Slurm 30348, two nodes) recorded net (collector) and cpu (sysfs) proposals and left the cluster file unchanged. Its log reads "The site graph is the cluster's: recorded net, cpu as proposals".
+  - A planted former overlay was listed under `unused`.
+  - Confirming net on p-ssh, after the person's yes: `written: replaced`, mode 0644. The file holds a v1 `net` with `confirmed:` (source collector, job 30348), and its first 49 lines (`fs`) are byte-equal to the Ares graph's.
+  - Confirming cpu from scheduler_config on p-w (the worker, re-placed at a107 by one sign-in): `written: replaced`, mode 0644. describe on both sites then showed compute_cores `source: resource_graph.cpu`, threads per core 2, graph = the cluster file, and no proposals left.
+  - A small approved run on p-ssh (op_a09b6b8c7f588eb11906bc75, Slurm 30349, exit 0):
+    - The card read "Slurm CPUs per rank: 2 cores x 2 threads per core = 4 (threads per core from /mnt/common/jcernudagarcia/a105-proof/cluster/resource_graph.yaml)".
+    - Relay's `clio-relay.cores.v1` named the same graph, and JARVIS's `jarvis.submit-cores.v1` gave `source: resource_graph.cpu`.
+    - The job's provenance had `JARVIS_RESOURCE_GRAPH` = the cluster graph, and PSI/J's script had `#SBATCH --cpus-per-task=4`.
+  - p-ssh with `jarvis_graph` set to the read-only file: confirming cpu gave `written: site_copy`. describe then named `site-graph-copy.yaml` (`origin: site_copy`, `copy_of` the read-only file) and sized from it. The read-only file kept its sha256 and its 0444 mode, and the copy's first 131 lines equal it.
+
+  No tests run locally; ruff and pyright only. `tests/relay_next/test_published_graph.py`: collection beside a named graph proposes and confirm writes one section; describe names the one graph and offers its proposals.

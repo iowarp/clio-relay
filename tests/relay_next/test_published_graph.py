@@ -2,14 +2,16 @@
 
 With the setting, the person confirmed a path and relay exports it on every
 JARVIS call. Without it, the site's ``$JARVIS_RESOURCE_GRAPH`` names the graph
-the cluster publishes, and relay reads it but never writes it. Only when neither
-names a readable graph does relay fall back to one under the CLIO site home,
-which collection fills. JARVIS owns the content, and clean keeps a published graph.
+the cluster publishes. Only when neither names a readable graph does relay fall
+back to one under the CLIO site home, which collection fills. Whichever it is,
+JARVIS reads that one graph alone; a gap in a named graph is a proposal the
+person confirms into it. JARVIS owns the content, and clean keeps a published graph.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shlex
 import shutil
@@ -72,10 +74,15 @@ def test_unset_takes_the_sites_variable_before_the_homes_own_graph() -> None:
     assert 'export JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH"' in command
 
 
-def test_collect_refuses_the_graph_the_site_publishes() -> None:
+def test_collect_beside_the_sites_graph_proposes_and_confirm_writes_one_section() -> None:
     collect = scripts.graph_collect_command(HOME, "slurm")[2]
-    assert '[ "$GS" != site ] ||' in collect and "exit 64" in collect
+    assert "exit 64" not in collect
     assert "@@graph_source $GS" in scripts.graph_script(HOME)
+    assert "rg proposals +json" in scripts.graph_script(HOME)
+    confirm = scripts.graph_confirm_command(HOME, "net", "collector")
+    assert confirm[-3:] == ["graph_confirm", "net", "collector"]
+    assert 'rg confirm "$1" source="$2" +json' in confirm[2]
+    assert 'JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH"' in confirm[2]
 
 
 def test_every_jarvis_call_exports_the_published_graph() -> None:
@@ -195,6 +202,50 @@ def test_describe_offers_collection_only_without_a_site_graph(tmp_path: Path) ->
     graph = asyncio.run(adapter.describe()).facts["resource_graph"]
     assert graph["source"] == "relay" and graph["published"] is False
     assert "collect" in graph
+
+
+def test_describe_names_the_one_graph_and_offers_its_proposals(tmp_path: Path) -> None:
+    adapter = _ssh(tmp_path)
+    cluster = "/home/me/.jarvis/resource_graph.yaml"
+    status = {
+        "schema_version": "jarvis.graph-status.v1",
+        "graph": cluster,
+        "origin": "site",
+        "unused": [{"path": f"{HOME}/jarvis-cd/site/resource_graph.yaml", "sections": ["net"]}],
+    }
+    net = {"form": "legacy_list", "graph": cluster, "graph_status": status}
+    proposals = {
+        "schema_version": "jarvis.graph-proposals.v1",
+        "sections": {
+            "cpu": {
+                "why": "missing",
+                "agree": False,
+                "alternatives": {
+                    "scheduler_config": {"value": {"threads_per_core": 2}},
+                    "sysfs": {"value": {"threads_per_core": 1}},
+                },
+            }
+        },
+    }
+
+    async def ssh(script: str, what: str) -> str:
+        return (
+            f"@@scheduler slurm\n@@graph_path {cluster}\n@@graph_source site\n"
+            f"@@graph\n{json.dumps(net)}\n@@proposals\n{json.dumps(proposals)}\n"
+        )
+
+    adapter.site.sh = ssh  # type: ignore[method-assign]
+    graph = asyncio.run(adapter.describe()).facts["resource_graph"]
+    assert graph["path"] == cluster and graph["origin"] == "site"
+    assert graph["unused"][0]["sections"] == ["net"]
+    # A legacy net beside a site graph is collected again, as a proposal.
+    assert "proposal" in graph["collect"]["note"]
+    (cpu,) = graph["proposals"]["sections"]
+    assert cpu["section"] == "cpu" and cpu["agree"] is False
+    picks = {choice["source"]: choice for choice in cpu["choices"]}
+    assert picks["sysfs"]["exec"][-3:] == ["graph_confirm", "cpu", "sysfs"]
+    assert picks["scheduler_config"]["plan"]["kind"] == "resource_graph"
+    assert picks["scheduler_config"]["plan"]["submits"] is False
 
 
 def test_clean_keeps_the_published_graph_whatever_else_goes(tmp_path: Path) -> None:

@@ -47,13 +47,15 @@ then a login shell's, for a site that sets it only there. Relay never overrides
 it. Only with neither is it relay's own (``GS=relay``), which relay's network
 collection fills.
 
-JARVIS reads a named graph and never writes it; what it records goes to its
-site home, which relay sets to ``SH``, the directory of relay's own graph, so
-every write stays under the CLIO site home. ``JG`` is what relay exports as
-``JARVIS_RESOURCE_GRAPH``: the site's graph, or empty with none, so JARVIS's own
-graph in ``SH`` is relay's (``GO``; jarvis-cd 1.9.18 keeps its state in
-``JARVIS_SITE_HOME`` without a site graph too). A site graph in ``SH`` itself is
-relay's own: JARVIS refuses a site home that holds the site graph.
+JARVIS reads that one graph and nothing over it (jarvis-cd's ``graph_file``):
+with a named graph, ``JG``, exported as ``JARVIS_RESOURCE_GRAPH``, is it (or the
+person's full copy of it in ``SH``, when they could not write the cluster's
+file); with none, ``JG`` is empty and JARVIS's graph is relay's own (``GO``,
+in ``SH``). ``SH``, the directory of relay's own graph, is exported as
+``JARVIS_SITE_HOME``: beside a named graph it holds JARVIS's proposals for the
+graph's gaps and the install decisions, never a second graph. A graph a former
+JARVIS kept there is unused, and describe names it so. A site graph in ``SH``
+itself is relay's own.
 """
 
 CORES_PY = r"""import contextlib, json, os, sys
@@ -203,5 +205,6 @@ def scheduler_says(record: Mapping[str, Any]) -> str | None:
     said = ", ".join(f"{tpc} threads per core on {name}" for name, tpc in seen)
     return (
         f"the scheduler's configuration reports {said} "
-        "(unconfirmed, not used; confirm it into the resource graph with jarvis rg build)"
+        "(unconfirmed, not used; describe's resource_graph.proposals offers it to confirm "
+        "into the resource graph)"
     )
