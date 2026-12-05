@@ -160,6 +160,24 @@ class JobStatus(BaseModel):
             "starting, running, done, failed or cancelled), hosts, at and reason"
         ),
     )
+    scheduler_end: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "How the scheduler itself says the job ended, in JARVIS's "
+            "jarvis.scheduler.end.v1 shape: provider, native_id, native_state and "
+            "native_reason (the scheduler's own codes, such as Slurm's TO and TimeLimit), "
+            "cause (time_limit, cancelled, out_of_memory, node_failure, preempted, "
+            "deadline, boot_failure, or None), said (the scheduler's or PSI/J's text) "
+            "and basis (queue, accounting, absent). None while it runs or when unknown"
+        ),
+    )
+    end_request: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Relay's own request to end the job, when the adapter or service hook sent "
+            "one: at (when) and why"
+        ),
+    )
 
 
 class ExecResult(BaseModel):

@@ -128,13 +128,21 @@ def _summary(view: dict[str, Any]) -> str:
             + _held(view)
             + _comments(view)
         )
-    line = f"Operation {view['operation_id']} on {view['site']} is {view['state']}"
-    if view.get("exit_code") is not None:
-        line += f" with exit code {view['exit_code']}"
-    line += "."
+    result: dict[str, Any] = view.get("result") or {}
+    end: dict[str, Any] = result.get("end") or {}
+    line = f"Operation {view['operation_id']} on {view['site']} "
+    if end and OperationState(view["state"]).final:
+        line += f"{end['headline']} ({view['state']}"
+        if view.get("exit_code") is not None:
+            line += f", exit code {view['exit_code']}"
+        line += f"). {end['sentence']}"
+    else:
+        line += f"is {view['state']}"
+        if view.get("exit_code") is not None:
+            line += f" with exit code {view['exit_code']}"
+        line += "."
     line += _held(view)
     line += _sealed(view)
-    result: dict[str, Any] = view.get("result") or {}
     if not OperationState(view["state"]).final:
         seen = observation_line(view)
         if seen:

@@ -365,7 +365,8 @@ class SiteJobs(SiteLogin):
         recorded: str | None = None,
     ) -> JobStatus:
         assert handle.native_id is not None
-        return scheduler_status(executor, handle.native_id, sections, recorded)
+        provider = str(handle.data.get("scheduler") or "slurm")
+        return scheduler_status(executor, handle.native_id, sections, recorded, provider)
 
     def _outputs(self, handle: JobHandle, lines: list[str]) -> list[OutputRef]:
         return listed_outputs(str(handle.data["job_dir"]), handle.native_id or "", lines)

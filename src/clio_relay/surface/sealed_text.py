@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Any, cast
 
+from clio_relay.site.graph import SIZED_KEY
+
 _DIRECTIVES = ("#SBATCH", "#PBS", "#BSUB", "#FLUX:", "#COBALT", "#$ ")
 _JOBSPEC = "jarvis.submit.jobspec.v1"
 _ASKED = (
@@ -85,13 +87,39 @@ def script_request(plan: dict[str, Any]) -> str:
         section: object = document.get(group)
         value = cast(dict[str, Any], section).get(field) if isinstance(section, dict) else None
         if value is not None:
-            asked.append(f"{field} {json.dumps(value)}")
+            asked.append(f"{field} {json.dumps(value)}{_unit(field, value, plan)}")
     custom: object = document.get("custom_attributes")
     if isinstance(custom, dict):
         for key, value in sorted(cast(dict[str, Any], custom).items()):
             if value is not None:
-                asked.append(f"{key} {json.dumps(value)}")
+                asked.append(f"{key} {json.dumps(value)}{_unit(key, value, plan)}")
     return "Job description asks the scheduler for: " + ", ".join(asked) if asked else ""
+
+
+def _unit(field: str, value: object, plan: dict[str, Any]) -> str:
+    """The unit a quoted number is in, when its name alone would mislead.
+
+    PSI/J's ``cpu_cores_per_process`` is what the scheduler counts as CPUs: on
+    Slurm, hardware threads, sized from the cores per rank and the resource
+    graph's threads per core (the plan's ``clio-relay.cores.v1`` record), so a
+    person reading "cores" sees the same count the card's cores per rank give.
+    """
+    if field == "memory" and isinstance(value, int):
+        return " bytes"
+    if field.endswith("ntasks-per-core"):
+        return " (ranks per core)"
+    if field != "cpu_cores_per_process":
+        return ""
+    record: object = plan.get(SIZED_KEY)
+    if not isinstance(record, dict):
+        return ""
+    sized = cast(dict[str, Any], record)
+    if sized.get("unit") == "cores" or sized.get("cpus_per_task") != value:
+        return ""
+    cores, tpc = sized.get("cores_per_rank"), sized.get("threads_per_core")
+    if isinstance(tpc, int) and cores is not None:
+        return f" (Slurm CPUs per rank, hardware threads: {cores} cores x {tpc} threads per core)"
+    return " (Slurm CPUs per rank, one per core: the threads per core are unknown)"
 
 
 def script_kind(plan: dict[str, Any] | None) -> str | None:

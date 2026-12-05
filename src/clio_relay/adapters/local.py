@@ -43,6 +43,7 @@ from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
 from clio_relay.jarvis_batch import job_records as jarvis_records
 from clio_relay.jarvis_installs import ROOT_FILE, recorded
+from clio_relay.jobs.endings import queue_end
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
@@ -782,6 +783,11 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             exit_code=exit_code if state.final else None,
             native_state=observed.state.name,
             message=observed.message,
+            scheduler_end=queue_end(
+                scheduler, native_id, result.stdout, observed.state.name, observed.message
+            )
+            if state.final
+            else None,
         )
 
     @staticmethod

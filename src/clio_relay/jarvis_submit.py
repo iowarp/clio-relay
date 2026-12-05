@@ -1070,8 +1070,7 @@ def _control_message(control: Mapping[str, Any] | None, state: JobState) -> str 
     if stop.get("status") == "fallback_cancel":
         return f"jarvis execution stop cancelled the job: {stop.get('reason') or 'no reason given'}"
     if state.final:
-        accepted = stop.get("status") == "accepted" and not cancel
-        return "stopped: JARVIS ran ppl stop and the job ended" if accepted else None
+        return None
     if cancel:
         return "cancelling: jarvis execution cancel asked the scheduler to end the job"
     if stop:
@@ -1091,6 +1090,8 @@ def record_status(
     ``metadata.queue`` while the job waits in the queue, and ``issues`` are the
     record's typed ``metadata.issues``, and ``site_facts`` its ``metadata.site_facts``,
     both untouched. ``started_at`` is :func:`scheduler_start` for ``job_id``.
+    ``scheduler_end`` is JARVIS's ``metadata.scheduler_end``
+    (``jarvis.scheduler.end.v1``): how the scheduler itself says a final job ended.
     Relay reads the scheduler only through JARVIS.
     """
     native = str(record.get("state") or "unknown")
@@ -1146,6 +1147,7 @@ def record_status(
         site_facts=_dict(metadata.get("site_facts")) or None,
         outcomes=_dict(metadata.get("outcomes")) or None,
         started_at=scheduler_start(record, job_id),
+        scheduler_end=(_dict(metadata.get("scheduler_end")) or None) if state.final else None,
     )
 
 

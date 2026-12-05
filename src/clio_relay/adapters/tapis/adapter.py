@@ -52,6 +52,7 @@ from clio_relay.adapters.tapis.client import TapisCallError, acall, make_client
 from clio_relay.adapters.tapis.config import TapisConfig
 from clio_relay.adapters.tapis.files import TapisFiles, account_area
 from clio_relay.identity.tacc import PROVIDER, TaccIdentity, TaccSettings
+from clio_relay.jobs.endings import scheduler_end
 from clio_relay.jobs.handles import (
     STALL_S,
     ExecResult,
@@ -700,6 +701,15 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         state = mapping.task_state(native)
         message = str(job.get("lastMessage") or "") or None
         status = JobStatus(state=state, native_state=native, message=message)
+        if state.final:
+            status.scheduler_end = scheduler_end(
+                "tapis",
+                self._uuid(handle),
+                native,
+                cause="cancelled" if state == JobState.CANCELLED else None,
+                said=message,
+                basis="tapis",
+            )
         if not state.final:
             status.message = f"Tapis job {native}"
         if state in (JobState.COMPLETED, JobState.FAILED):
