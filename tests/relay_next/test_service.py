@@ -286,7 +286,16 @@ async def test_a_job_that_exits_0_on_relays_stop_ends_cancelled(
     relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def end(self: FixtureAdapter, handle: JobHandle) -> JobStatus:
-        return JobStatus(state=JobState.COMPLETED, exit_code=0)
+        termination = {
+            "reason": "stop_request",
+            "signal": "TERM",
+            "stop_return_code": 0,
+            "child_ended": "after_term",
+            "child_return_code": -15,
+        }
+        return JobStatus(
+            state=JobState.COMPLETED, exit_code=0, control={"termination": termination}
+        )
 
     monkeypatch.setattr(FixtureAdapter, "end", end)
     add_site(relay_paths)
