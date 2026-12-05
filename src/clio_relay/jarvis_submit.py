@@ -1367,13 +1367,14 @@ def not_at_pin(site: str, unset: Unset, *, tried: str | None = None) -> Refusal:
     )
 
 
-def setup_command(home: str, jarvis: str = "", outputs: str = "") -> list[str]:
+def setup_command(home: str, jarvis: str = "") -> list[str]:
     """Return the argv that runs :data:`SETUP_SCRIPT` for the site home.
 
     ``jarvis`` is the site's ``jarvis`` setting: that program is used, not uv's.
-    ``outputs`` is the site's outputs directory, JARVIS's shared directory.
+    The install serves every outputs directory: each run picks its own
+    (:mod:`clio_relay.site_outputs`).
     """
-    arguments = [home, JARVIS_PIN, JARVIS_SOURCE, CLIO_JARVIS_URL, CLIO_JARVIS_REF, jarvis, outputs]
+    arguments = [home, JARVIS_PIN, JARVIS_SOURCE, CLIO_JARVIS_URL, CLIO_JARVIS_REF, jarvis]
     return ["bash", "-c", SETUP_SCRIPT, "clio-relay-setup", *arguments]
 
 

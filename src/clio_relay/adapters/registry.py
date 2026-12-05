@@ -129,6 +129,17 @@ def validate_config(name: str, config: dict[str, Any]) -> BaseModel:
 
 
 def build(name: str, config: dict[str, Any], context: AdapterContext) -> BaseAdapter[Any]:
-    """Build an adapter from a site entry's adapter name and config."""
+    """Build an adapter from a site entry's adapter name and config.
+
+    An adapter with an ``outputs_dir`` setting that the config leaves unset gets
+    relay's (``context.outputs_dir``), so every site of one relay writes to that
+    relay's own folder (:mod:`clio_relay.site_outputs`).
+    """
     cls = load(name)
+    if (
+        context.outputs_dir
+        and "outputs_dir" in cls.Config.model_fields
+        and not config.get("outputs_dir")
+    ):
+        config = {**config, "outputs_dir": context.outputs_dir}
     return cls(validate_config(name, config), context)

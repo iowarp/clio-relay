@@ -39,7 +39,7 @@ class SshConfig(BaseModel):
             "Site clean deletes it, so no run's outputs belong there"
         ),
     )
-    outputs_dir: str = Field(default=site_outputs.OUTPUTS_DIR, description=site_outputs.HELP)
+    outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     scheduler: SchedulerChoice = Field(
         default="auto",
         description=(

@@ -134,6 +134,46 @@ got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
 [ -z "$pin" ] || [ "$got" = "$pin" ] || refuse "$found" \
   ",\"pin\":\"$(esc "$got")\",\"want\":\"$(esc "$pin")\"" \
   "the site's JARVIS root is at ${got:-no setup}, not $pin"
+# One install serves every outputs directory. JARVIS writes to its root's shared
+# directory, so a run whose outputs directory is another runs in a root the install keeps
+# for it, <install>/roots/<hash of the directory>: the same config, private state and
+# repositories (repos.yaml, copied again whenever the install root's changes), with the
+# outputs directory as its shared one. Two relays on one account each write their own.
+if [ -n "$outputs" ]; then
+  real=$(mkdir -p "$outputs" && cd "$outputs" && pwd -P) \
+    || fail 66 "cannot reach the site's outputs directory $outputs"
+  if [ "$(root_shared)" != "$real" ]; then
+    main=$(cat "$root/relay.main" 2>/dev/null) || main=$root
+    h=$(printf '%s\n' "$real" | relay_hash | cut -c1-12)
+    sub="${main%/*}/roots/$h"
+    if [ ! -f "$sub/relay.pin" ]; then
+      tmp="${main%/*}/roots/.$h.$$"
+      rm -rf "$tmp"
+      mkdir -p "$tmp" || fail 66 "cannot make a JARVIS root at $tmp"
+      cfg=$(root=$main; root_field config_dir) pri=$(root=$main; root_field private_dir)
+      [ -n "$cfg" ] && [ -n "$pri" ] \
+        || fail 66 "the site's JARVIS root $main names no config or private directory"
+      cp "$main/repos.yaml" "$tmp/repos.yaml" || fail 66 "cannot copy $main/repos.yaml"
+      [ ! -f "$main/resource_graph.yaml" ] || cp "$main/resource_graph.yaml" "$tmp/"
+      JARVIS_ROOT="$tmp" JARVIS_NO_BUILTIN=1 "$found" init "$cfg" "$pri" "$real" \
+        >"$tmp/relay.init.log" 2>&1 </dev/null \
+        || { cat "$tmp/relay.init.log" >&2; rm -rf "$tmp"
+             fail 66 "jarvis init did not set up a root for $real"; }
+      [ "$(root=$tmp; root_shared)" = "$real" ] \
+        || { rm -rf "$tmp"; fail 66 "jarvis init did not set up a root for $real"; }
+      printf '%s\n' "$main" > "$tmp/relay.main"
+      cp "$main/relay.pin" "$tmp/relay.pin"
+      # Whoever renames first made it; a later rename lands inside it and is removed.
+      mv "$tmp" "$sub" 2>/dev/null || true
+      rm -rf "$tmp" "$sub/.$h.$$"
+      [ -f "$sub/relay.pin" ] || fail 66 "cannot make a JARVIS root at $sub"
+    fi
+    cmp -s "$main/repos.yaml" "$sub/repos.yaml" \
+      || { cp "$main/repos.yaml" "$sub/.repos.$$" && mv -f "$sub/.repos.$$" "$sub/repos.yaml"; } \
+      || fail 66 "cannot copy $main/repos.yaml to $sub"
+    root=$sub
+  fi
+fi
 # Only relay's pinned JARVIS is known to plan. An older one ignores an unknown +plan and
 # would submit, so any other JARVIS makes no plan and submits unbound.
 plans=; [ -n "$jarvis" ] || [ -z "$pin" ] || plans=1
@@ -167,12 +207,8 @@ pname=$(sed -n "s/^name:[[:space:]]*['\"]\{0,1\}\([A-Za-z0-9_.-]*\).*/\1/p" "$pi
 [ -n "$pname" ] || fail 66 "the pipeline $pipeline has no name"
 shared=$(root_shared)
 [ -n "$shared" ] || fail 66 "the site's JARVIS root $root names no shared directory"
-if [ -n "$outputs" ]; then
-  real=$(mkdir -p "$outputs" && cd "$outputs" && pwd -P) \
-    || fail 66 "cannot reach the site's outputs directory $outputs"
-  [ "$real" = "$shared" ] || fail 66 "the site's JARVIS root keeps outputs in $shared, \
-not in this site's outputs_dir $real; call install with this site to set it up again"
-fi
+[ -z "$outputs" ] || [ "$shared" = "$real" ] \
+  || fail 66 "the JARVIS root $root keeps outputs in $shared, not in the site's outputs_dir $real"
 shared="$shared/$pname"
 mkdir -p "$shared"
 printf '%s\n' "$shared" > "$job/relay.shared"
@@ -428,10 +464,14 @@ what it records over a named graph. When the CLIO Spack is on the site,
 The script unsets ``JARVIS_ALLOW_LOCAL_BUILD`` and JARVIS's placement variables: where checks
 and builds run is the site's answer to JARVIS's ``install_placement`` question, and relay sets
 no placement and no limits.
-It writes the pipeline's directory in JARVIS's shared one (which setup put in the site's outputs
-directory, and which it refuses when the site's outputs directory is now another) to
-``relay.shared`` and prints it as a ``clio-relay.shared.v1`` line, so relay names outputs there
-(:func:`~clio_relay.jarvis_submit.shared_dir`).
+It writes the pipeline's directory in JARVIS's shared one to ``relay.shared`` and prints it as a
+``clio-relay.shared.v1`` line, so relay names outputs there
+(:func:`~clio_relay.jarvis_submit.shared_dir`). With the site's outputs directory
+(``CLIO_RELAY_OUTPUTS``) that is the outputs directory: when the install's root shares
+another, the job runs in ``<install>/roots/<hash>``, a root the install keeps for that
+directory (made once with ``jarvis init`` on the install root's config and private state,
+its ``repos.yaml`` copied again whenever the install root's changes), and
+``relay.root`` names it. So one install serves any number of outputs directories at once.
 Relay sets no MPI network: JARVIS's MPI launches apply the one the site's
 resource graph selects. When the spec asks cores per rank, every mode first sizes the
 pipeline's Slurm CPUs from that graph (:data:`clio_relay.site.graph.CORES_STEP`).

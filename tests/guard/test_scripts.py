@@ -42,6 +42,10 @@ echo "JARVIS_ROOT=${JARVIS_ROOT:-} $*" >> "$JARVIS_LOG"
 [ "${JARVIS_NO_BUILTIN:-}" = 1 ] || echo "builtin left on" >> "$JARVIS_LOG"
 [ -z "${JARVIS_INSTALL_ANSWERS:-}" ] || echo "answers $JARVIS_INSTALL_ANSWERS" >> "$JARVIS_LOG"
 case "$1 $2" in
+  "init "*)
+    mkdir -p "$4"
+    printf 'config_dir: %s\\nprivate_dir: %s\\nshared_dir: %s\\nno_builtin: true\\n' \\
+      "$2" "$3" "$4" > "$JARVIS_ROOT/jarvis_config.yaml" ;;
   "repo add") echo "- $3" >> "$JARVIS_ROOT/repos.yaml" ;;
   "repo list")
     [ "$3" = +json ] || exit 2
@@ -137,7 +141,10 @@ def _root(tmp_path: Path) -> Path:
         root.mkdir(parents=True)
         (root / "shared").mkdir()
         shared = (root / "shared").resolve()
-        (root / "jarvis_config.yaml").write_text(f"no_builtin: true\nshared_dir: {shared}\n")
+        (root / "jarvis_config.yaml").write_text(
+            f"config_dir: {root}/config\nprivate_dir: {root}/private\n"
+            f"no_builtin: true\nshared_dir: {shared}\n"
+        )
         (root / "repos.yaml").write_text(f"repos:\n- {repo}\n")
         (root / "relay.pin").write_text(site_pin() + "\n")
     return root
@@ -218,17 +225,35 @@ def test_submit_hands_the_pipeline_to_jarvis_ppl_submit(tmp_path: Path) -> None:
     assert (job / "relay.shared").read_text() == f"{pipeline_dir}\n"
 
 
-def test_submit_refuses_a_root_whose_shared_directory_is_not_the_sites_outputs(
+def test_one_install_root_serves_each_outputs_directory_in_a_root_of_its_own(
     tmp_path: Path,
 ) -> None:
-    job, digest = _job_dir(tmp_path)
+    _, digest = _job_dir(tmp_path)
     _jarvis(tmp_path)
-    (job / PIPELINE_FILE).write_text(PIPELINE)
-    env = _env(tmp_path, tmp_path / "bin", CLIO_RELAY_OUTPUTS=str(tmp_path / "runs"))
-    done = _site(job, env, digest, "demo.hello", "jarvis", "op_x", mode="submit")
-    assert done.returncode == 66
-    assert "not in this site's outputs_dir" in done.stderr
-    assert not (tmp_path / "jarvis.log").exists()
+    main = tmp_path / "site" / "jarvis"
+    repos = (main / "repos.yaml").read_text()
+    roots: dict[str, Path] = {}
+    for i, (name, inits) in enumerate((("runs-a", 1), ("runs-b", 1), ("runs-a", 0))):
+        (tmp_path / "jarvis.log").unlink(missing_ok=True)
+        job = tmp_path / f"job-{i}"
+        job.mkdir()
+        (job / PIPELINE_FILE).write_text(PIPELINE)
+        outputs = tmp_path / name
+        env = _env(tmp_path, tmp_path / "bin", CLIO_RELAY_OUTPUTS=str(outputs))
+        done = _site(job, env, digest, "demo.hello", "jarvis", "op_x", mode="submit")
+        assert done.returncode == 0, done.stderr
+        sub = Path((job / "relay.root").read_text().strip())
+        assert roots.setdefault(name, sub) == sub
+        assert sub.parent == tmp_path / "site" / "roots"
+        assert (sub / "relay.main").read_text() == f"{main}\n"
+        assert (sub / "repos.yaml").read_text() == repos
+        assert (job / "relay.shared").read_text() == f"{outputs.resolve() / 'op_x'}\n"
+        log = (tmp_path / "jarvis.log").read_text().splitlines()
+        assert len([line for line in log if " init " in line]) == inits
+        assert log[-1].startswith(f"JARVIS_ROOT={sub} ppl submit ")
+    assert roots["runs-a"] != roots["runs-b"]
+    # The install root is untouched: it still shares its own directory.
+    assert f"shared_dir: {(main / 'shared').resolve()}" in (main / "jarvis_config.yaml").read_text()
 
 
 def test_a_refused_submit_keeps_jarvis_code_and_no_handle(tmp_path: Path) -> None:

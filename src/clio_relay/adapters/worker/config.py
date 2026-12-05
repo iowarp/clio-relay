@@ -77,7 +77,7 @@ class WorkerConfig(BaseModel):
             "run's outputs belong there"
         ),
     )
-    outputs_dir: str = Field(default=site_outputs.OUTPUTS_DIR, description=site_outputs.HELP)
+    outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     rendezvous: Rendezvous | None = Field(
         default=None,
         description="Defaults to relay's CLIO_RELAY_FRPS_ADDR and CLIO_RELAY_FRP_TOKEN",

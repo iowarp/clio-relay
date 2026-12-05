@@ -9,11 +9,19 @@ process can observe, answer or cancel an operation by its id.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from datetime import timedelta
 from typing import Any, cast
 
-from clio_relay import __version__, install_failures, jarvis_submit, relay_state, site_clean
+from clio_relay import (
+    __version__,
+    install_failures,
+    jarvis_submit,
+    relay_state,
+    site_clean,
+    site_outputs,
+)
 from clio_relay.adapters import registry
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteAdded, Verb
 from clio_relay.adapters.hooks import (
@@ -147,12 +155,21 @@ class RelayService:
         """Return a site or refuse with ``site_not_found``."""
         return self.sites.get(site_id)
 
+    @functools.cached_property
+    def outputs_dir(self) -> str:
+        """This relay's outputs directory on a site that names none (:mod:`site_outputs`)."""
+        return site_outputs.instance_outputs_dir(self.paths.state_dir)
+
     def _build(self, site: SiteEntry, name: str, config: dict[str, Any]) -> BaseAdapter[Any]:
         key = (site.id, site.title, name, canonical_digest(config))
         adapter = self._adapters.get(key)
         if adapter is None:
             context = AdapterContext(
-                site.id, self.paths.adapter_dir(site.id, name), self.content, site.title
+                site.id,
+                self.paths.adapter_dir(site.id, name),
+                self.content,
+                site.title,
+                outputs_dir=self.outputs_dir,
             )
             adapter = registry.build(name, config, context)
             self._adapters[key] = adapter

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pydantic import BaseModel
 
-from clio_relay import jarvis_remote, jarvis_submit
+from clio_relay import jarvis_remote, jarvis_submit, site_outputs
 from clio_relay.adapters.base import (
     AdapterContext,
     BaseAdapter,
@@ -335,6 +335,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             "authn": self.config.authn,
             "not_offered": dict(self.not_offered),
             "needs": "bash 4.4 or later on the system's host, for exec's bounded output",
+            "outputs_dir": self.config.outputs_dir,
         }
         status = await self.identity.status()
         facts["signed_in"] = status.state == "signed_in"
@@ -484,6 +485,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         self, spec: JobSpec, operation_id: str, mode: jarvis_submit.SiteMode
     ) -> JobHandle | dict[str, Any] | None:
         """Run the site script's ``mode`` through :meth:`exec`, a check in ``checks/<op>``."""
+        spec = site_outputs.with_outputs(spec, self.config.outputs_dir)
         _system, document, data = await self._jarvis_job(spec, operation_id)
         files = await self._files()
         await self._stage_inputs(files, [item.sha256 for item in spec.inputs])
@@ -512,6 +514,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
     ) -> JobHandle:
         """Submit ``ppl install +submit`` from the job directory, the site script written first."""
+        spec = site_outputs.with_outputs(spec, self.config.outputs_dir)
         _, document, data = await self._jarvis_job(spec, operation_id)
         files = await self._files()
         await files.write(

@@ -94,7 +94,7 @@
   "How many times relay repeats a call or copy whose connection failed or dropped, waiting 2, 4, 8, 16, then 30 seconds. exec is repeated only when the connection never opened": "接続が失敗または切断した呼び出しやコピーを relay が繰り返す回数。待ち時間は 2、4、8、16、その後 30 秒です。exec は接続が一度も開かなかった場合のみ繰り返します",
   "How often a running job checks for a cancel": "実行中のジョブがキャンセルを確認する頻度",
   "How relay reaches the endpoint.": "relay がエンドポイントに接続する方法。",
-  "How relay reaches the worker. stcp carries every call through the rendezvous host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls through the rendezvous host and says so. ssh forwards the worker's port over ssh and needs no rendezvous host": "relay ?????????????stcp ????????????????????????? (frp)?xtcp ?????? UDP ?????? (frp)??????????????????????????????????????ssh ?????????? ssh ?????????????????????",
+  "How relay reaches the worker. stcp carries every call through the rendezvous host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls through the rendezvous host and says so. ssh forwards the worker's port over ssh and needs no rendezvous host": "relay がワーカーに届く方法です。stcp はすべての呼び出しをランデブーホスト経由で運びます (frp)。xtcp はサイトへの UDP ホールを開け (frp)、ホールがない間は呼び出しをランデブーホスト経由で運び、そのことを伝えます。ssh はワーカーのポートを ssh で転送し、ランデブーホストを必要としません",
   "Identity": "ID",
   "Idle exit (seconds)": "アイドル終了 (秒)",
   "Illinois Tech, Slurm": "Illinois Tech、Slurm",
@@ -253,7 +253,7 @@
   "Where job directories go. Defaults to relay's state directory": "ジョブディレクトリの場所。既定では relay の状態ディレクトリです",
   "Where relay runs jobs and services for your conversations.": "relay が会話のためにジョブやサービスを実行する場所です。",
   "Where relay runs, no scheduler needed": "relay が動く場所。スケジューラーは不要です",
-  "Where runs write their outputs (JARVIS's shared directory, and a case's run_dir), relative to the home directory or absolute. It must be outside relay's own directory, which site clean deletes; site clean keeps it unless the person asks otherwise": "実行結果の書き込み先 (JARVIS の共有ディレクトリとケースの run_dir)。ホームディレクトリからの相対パスか絶対パスです。site clean で削除される relay 専用ディレクトリの外に置く必要があります。本人が求めない限り site clean はこれを残します",
+  "Where runs write their outputs (JARVIS's shared directory, and a case's run_dir), relative to the home directory or absolute. Unset, it is this relay's own folder: CLIO_RELAY_OUTPUTS_DIR when relay is launched with it, else clio-relay-runs/<instance id>, so two relays never share one. It must be outside relay's own directory, which site clean deletes; site clean keeps it unless the person asks otherwise": "実行結果の書き込み先 (JARVIS の共有ディレクトリとケースの run_dir)。ホームディレクトリからの相対パスか絶対パスです。未設定のときはこの relay 専用のフォルダです。relay を CLIO_RELAY_OUTPUTS_DIR 付きで起動した場合はその値、それ以外は clio-relay-runs/<instance id> なので、2 つの relay が同じフォルダを共有することはありません。site clean で削除される relay 専用ディレクトリの外に置く必要があります。本人が求めない限り site clean はこれを残します",
   "Where to run, such as aws or k8s": "実行先 (例: aws、k8s)",
   "Which key in the endpoint's user configuration takes each job setting.\n\nLeave a key empty when the endpoint's template has no such setting.": "各ジョブ設定を受け取る、エンドポイントのユーザー設定のキー。\n\nエンドポイントのテンプレートにその設定がない場合は空にしてください。",
   "With Ask above a limit, relay asks when a job may use more than this, or when it sets no walltime.": "「上限を超えたら確認」では、ジョブがこれを超えて使う可能性があるとき、または walltime を指定しないときに relay が確認します。",
@@ -280,8 +280,8 @@
   "{protocol}, host {host}": "{protocol}、ホスト {host}",
   "{protocol}, {tenant} tenant": "{protocol}、{tenant} テナント",
   "{seconds} s": "{seconds} 秒",
-  "A local frpc built for the site, copied in instead of fetching one": "???????????????? frpc???????????????????",
-  "frpc on the site. When unset the sign-in fetches a checked frpc on the site": "????? frpc?????????????????????? frpc ??????????",
-  "Where the site fetches frpc instead of relay's pinned frp release (a .tar.gz, .tgz or the binary); needs frpc_sha256": "relay ????? frp ????????????? frpc ????????.tar.gz?.tgz??????????frpc_sha256 ?????",
-  "The sha256 the file at frpc_url must have": "frpc_url ?????????? sha256"
+  "A local frpc built for the site, copied in instead of fetching one": "サイト向けにビルドされたローカルの frpc。取得する代わりにコピーします",
+  "frpc on the site. When unset the sign-in fetches a checked frpc on the site": "サイト上の frpc。未設定のときはサインイン時にサイト上で検証済みの frpc を取得します",
+  "Where the site fetches frpc instead of relay's pinned frp release (a .tar.gz, .tgz or the binary); needs frpc_sha256": "relay が固定した frp リリースの代わりにサイトが frpc を取得する場所 (.tar.gz、.tgz、またはバイナリ)。frpc_sha256 が必要です",
+  "The sha256 the file at frpc_url must have": "frpc_url のファイルが持つべき sha256"
 }
