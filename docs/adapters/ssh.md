@@ -441,30 +441,32 @@ change; the person's override is `jarvis rg net set`. `site clean` removes
 relay's own graph with the rest of relay's directory, never a published one,
 and keeps the decisions file, unless
 `--forget-decisions` (`forget_decisions` over MCP) says otherwise.
-Relay runs its own pinned jarvis-cd, the current install's `bin/jarvis` under
-`<home>/jarvis-cd` in the CLIO site home, by absolute path for submit, install,
-check, execution and stop, always with `JARVIS_ROOT` set to that install's root.
+Relay runs its own pinned jarvis-cd, the `bin/jarvis` of the install at its
+pins under `<home>/jarvis-cd` in the CLIO site home, by absolute path for
+submit, install, check, execution and stop, always with `JARVIS_ROOT` set to
+that install's root. It finds that install by the pins its root records, never
+through a link another relay could move.
 A job keeps the install it was submitted with, recorded as `relay.jarvis` and
 `relay.root` in its job directory. It never runs a `jarvis` found on the site's
 `PATH`: an older one rejects the service reports and builds on the login node.
-When the root is not set up, or not at relay's pins, a `run`, `serve` or
+When the site has no install at relay's pins, a `run`, `serve` or
 `install` refuses and names the setup step: `install(site=..., package={name: ...})`,
 which asks you before it sets up the site and ends. The refusal says which it
-is: a root at other pins reads "JARVIS is on <site> at jarvis-cd X with
-clio-jarvis Y; relay updates it to ...", with the pins it holds in `pin` and
-relay's in `want`, and the ask is "Update JARVIS on <site>?"; a site with no
-root reads "<site> has no JARVIS root that relay set up", and the ask is "Set
-up JARVIS on <site>?". The setup installs uv (the
+is: a site with JARVIS at other pins reads "<site> has JARVIS at jarvis-cd X
+with clio-jarvis Y, not at this relay's ...; relay sets its own up beside it and
+leaves that one as it is", with the pins it holds in `pin` and relay's in
+`want`; a site with no root reads "<site> has no JARVIS root that relay set
+up". Either way the ask is "Set up JARVIS on <site>". The setup installs uv (the
 one on `PATH`, else `<home>/bin/uv`, else uv's installer puts it there), then
 jarvis-cd at its pinned commit with `uv tool install`, which brings its own
 Python, then makes the root without jarvis-cd's builtin repository and clones
 clio-jarvis into it at its pinned ref, all in a new directory keyed by the
-pins. It needs the site to reach github.com. An update never changes what a
-submitted job runs: only once the new install is ready does `current` move to
-it, and an old install is removed by a later setup once it has been retired for
-a day, no login-host process uses it and every execution recorded against it
-has ended. An operation the update met that pinned a
-package the update changed ends once the root is updated and names the change,
+pins. It needs the site to reach github.com. A setup never changes what a
+submitted job or another relay runs: every other install stays, and a later
+setup removes one only once no relay has used it for 14 days, no login-host
+process uses it and every execution recorded against it has ended. An
+operation the setup met that pinned a
+package the new install holds differently ends once it is set up and names the change,
 old digest to new: what you approved was the old package, so run or install it
 again.
 `describe(site=...)` shows whether the site is set up, with the root and the

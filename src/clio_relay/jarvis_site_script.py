@@ -5,7 +5,7 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 
 from __future__ import annotations
 
-from clio_relay.jarvis_site import DIGEST_FUNCTIONS, REQUIREMENTS_FUNCTIONS
+from clio_relay.jarvis_site import DIGEST_FUNCTIONS, INSTALL_FUNCTIONS, REQUIREMENTS_FUNCTIONS
 from clio_relay.site.graph import CORES_PY, CORES_STEP
 from clio_relay.site.graph import GRAPH_LOOKUP as GRAPH_LOOKUP
 
@@ -40,6 +40,7 @@ fi
 """
     + DIGEST_FUNCTIONS
     + REQUIREMENTS_FUNCTIONS
+    + INSTALL_FUNCTIONS
     + r"""home() {
   case $1 in
     "") ;;
@@ -108,16 +109,18 @@ refuse() {
   fail 69 "$3"
 }
 # Relay runs its pinned JARVIS, or the one the site's setting names by path, and never
-# looks one up on PATH, always in a JARVIS root that relay set up: the current install's,
-# by its real path (jarvis_installs), or the one an earlier step of this job used while
-# it is still at the pin, so a job's steps and its stop all run the install it began on.
+# looks one up on PATH, always in a JARVIS root that relay set up: the install at this
+# relay's pin, by its real path, never through a link another relay could move
+# (jarvis_site.INSTALL_FUNCTIONS), or the one an earlier step of this job used while it is
+# still at the pin, so a job's steps and its stop all run the install it began on.
 [ -n "$site" ] || refuse "" '' "relay has no CLIO site home here"
 root=$(cat "$job/relay.root" 2>/dev/null) || root=
 found=$(cat "$job/relay.jarvis" 2>/dev/null) || found=
 if [ -z "$pin" ] || [ -z "$root" ] || [ ! -x "$found" ] \
   || [ "$(head -n 1 "$root/relay.pin" 2>/dev/null)" != "$pin" ] \
   || { [ -n "$jarvis" ] && [ "$found" != "$(home "$jarvis")" ]; }; then
-  if cur=$(cd -P "$site/jarvis-cd/current" 2>/dev/null && pwd); then
+  relay_pick "$site" "$pin"
+  if [ -n "$cur" ]; then
     root="$cur/root" found="$cur/bin/jarvis"
   else
     root="$site/jarvis" found="$site/bin/jarvis"
@@ -436,9 +439,11 @@ exit 0
 ``<repo>.<package>@<digest>,...`` (:func:`steps_argument`).
 
 It picks JARVIS by absolute path, never from ``PATH``: the path the site's
-setting names when it names one, else relay's pinned jarvis-cd in the current
-install (:mod:`clio_relay.jarvis_installs`, ``<$CLIO_RELAY_JARVIS_HOME>/jarvis-cd/current``,
-or ``bin/jarvis`` and ``jarvis`` under the home before installs had directories).
+setting names when it names one, else relay's pinned jarvis-cd in the install at
+relay's pin (:mod:`clio_relay.jarvis_installs`, the ``<$CLIO_RELAY_JARVIS_HOME>/jarvis-cd``
+install whose root's ``relay.pin`` says ``$CLIO_RELAY_JARVIS_PIN``,
+:data:`clio_relay.jarvis_site.INSTALL_FUNCTIONS`, or ``bin/jarvis`` and ``jarvis`` under
+the home before installs had directories).
 It runs every JARVIS call in that install's root, by its real path, whose
 ``relay.pin`` must say ``$CLIO_RELAY_JARVIS_PIN`` (:func:`clio_relay.jarvis_site.site_pin`),
 and writes both to the job directory (``relay.jarvis``, ``relay.root``): a later

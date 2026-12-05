@@ -385,7 +385,7 @@ def site_environment(
 ) -> dict[str, str]:
     """Return the site script's settings for ``spec`` and the CLIO site home ``home``.
 
-    Relay's pinned JARVIS there (the current install's, :mod:`clio_relay.jarvis_installs`)
+    Relay's pinned JARVIS there (the install at relay's pin, :mod:`clio_relay.jarvis_installs`)
     is the one the script runs, unless the site's ``jarvis`` setting names another,
     in that install's root, whose pin file must say :func:`~clio_relay.jarvis_site.site_pin`.
     A relative ``home`` is from the home directory, as ssh's ``remote_dir`` is.

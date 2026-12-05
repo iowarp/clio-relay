@@ -90,7 +90,7 @@ async def test_describe_lists_packages_and_run_pins_one_named_alone(
     assert report["packages"] == [] and report["jarvis"]["set_up"] is False
     assert report["jarvis"]["at"] == {"jarvis_cd": "a" * 40, "clio_jarvis": "f38ecb74abcd"}
     assert report["jarvis"]["state"].startswith(
-        "JARVIS is on fx at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd; relay updates it"
+        "fx has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at this relay's"
     )
     setattr(service.packages, "refresh", refresh)  # noqa: B010
 

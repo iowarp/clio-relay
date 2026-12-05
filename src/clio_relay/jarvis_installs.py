@@ -1,4 +1,4 @@
-"""Each JARVIS relay sets up on a site, in its own directory, so an update never moves a job.
+"""Each JARVIS relay sets up on a site, in its own directory, so no relay or job moves another's.
 
 A submitted job keeps running the JARVIS that submitted it: its job description
 seals that install's Python and its JARVIS root, and the job imports jarvis-cd
@@ -10,10 +10,14 @@ what it was set up with (:func:`clio_relay.jarvis_site.site_pin`): ``tools/``
 its own ``repos.yaml`` and clio-jarvis clone, and ``roots/<hash>/``, one more
 root per outputs directory a run used (the site script makes it), each sharing
 ``root``'s state and repositories with the outputs directory as JARVIS's shared
-one. So one install serves every relay on the account, each with its own
+one. So one install serves every relay at its pin on the account, each with its own
 outputs directory (:mod:`clio_relay.site_outputs`).
-``jarvis-cd/current`` links to the one new calls use, and setup swaps it
-atomically once the new install is complete.
+
+Every relay finds the install at its own pin, by its root's ``relay.pin``
+(:data:`~clio_relay.jarvis_site.INSTALL_FUNCTIONS`), never through a link another
+relay can move: relays of several versions on one site home each run their own
+JARVIS at once. ``jarvis-cd/current`` is the link relays before 2.0.0a119 resolve;
+setup makes it only when there is none, and never moves it.
 
 Every install shares the site's JARVIS state, ``<CLIO site home>/jarvis``
 (:data:`~clio_relay.jarvis_site.SITE_ROOT_DIR`): its ``config`` (the pipelines),
@@ -21,53 +25,70 @@ Every install shares the site's JARVIS state, ``<CLIO site home>/jarvis``
 site's record (graph and decisions) is beside them under ``jarvis-cd/site``.
 A site set up before installs had their own directories keeps its root and
 program there (``<home>/jarvis``, ``<home>/bin/jarvis``), and every script
-reads it while no ``current`` exists.
+reads it while it is at the pin.
 
-Every call resolves ``current`` to its real path once; the site script writes
+Every call resolves the install to its real path once; the site script writes
 that install's program and root into the job directory (``relay.jarvis``,
 :data:`ROOT_FILE`), and relay's ``jarvis execution`` calls for the job read
-both from there. Setup removes an install it no longer points to only when no
-job recorded against it can still run (:data:`CLEAN_FUNCTIONS`).
+both from there. Setup removes an install only when nothing uses it: no relay
+resolved it for :data:`KEEP_UNUSED_S`, no process names it and no job recorded
+against it can still run (:data:`CLEAN_FUNCTIONS`). Setting up another pin
+retires nothing.
 """
 
 from __future__ import annotations
 
 import posixpath
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 
-from clio_relay.jarvis_site import DIGEST_FUNCTIONS, HOME_LINES, REQUIREMENTS_FUNCTIONS
+from clio_relay.jarvis_site import (
+    DIGEST_FUNCTIONS,
+    HOME_LINES,
+    INSTALL_FUNCTIONS,
+    REQUIREMENTS_FUNCTIONS,
+    site_pin,
+)
 
 INSTALL_HOME = "jarvis-cd"
 """Relay's JARVIS directory under the CLIO site home."""
 INSTALLS_DIR = "installs"
 CURRENT_LINK = "current"
-"""In :data:`INSTALL_HOME`: the link to the install new calls use."""
+"""In :data:`INSTALL_HOME`: the link relays before 2.0.0a119 resolve. Setup makes it only
+when there is none; no relay reads or moves it otherwise."""
 ROOT_FILE = "relay.root"
 """In a job directory: the real path of the JARVIS root the job was submitted from."""
-RETIRED_FILE = "relay.retired"
-"""In an install setup no longer points to: when it stopped being current (epoch seconds)."""
-KEEP_RETIRED_S = 86400
-"""How long a retired install is kept whatever else holds, for calls between two steps."""
+USED_FILE = "relay.used"
+"""In an install: when a relay last resolved it (epoch seconds)."""
+KEEP_UNUSED_S = 14 * 86400
+"""How long an install no relay resolved is kept whatever else holds: a relay at its pin may
+sit idle between takes."""
 
 
 def root_lines(home: str, jarvis: str, expression: Callable[[str], str]) -> str:
-    """Shell lines setting ``R`` to the current install's root and ``JB`` to its ``jarvis``.
+    """Shell lines setting ``R`` to the root of the install at relay's pin and ``JB`` to its
+    ``jarvis``.
 
-    Both are real paths, resolved once. A site set up before installs had their
-    own directories uses its root and program there. ``jarvis`` is the site's
-    ``jarvis`` setting, which names the program instead; ``expression`` turns a
-    site path into a shell expression.
+    Both are real paths, resolved once, by the install's pin
+    (:data:`~clio_relay.jarvis_site.INSTALL_FUNCTIONS`). A site set up before installs had
+    their own directories uses its root and program there while they are at the pin. With
+    no install at the pin both are empty, so the caller says the site is not set up.
+    ``jarvis`` is the site's ``jarvis`` setting, which names the program instead;
+    ``expression`` turns a site path into a shell expression.
     """
-    current = expression(posixpath.join(home, INSTALL_HOME, CURRENT_LINK))
+    base = expression(home)
     legacy_root = expression(posixpath.join(home, "jarvis"))
     legacy_program = expression(posixpath.join(home, "bin", "jarvis"))
     lines = (
-        f"C=$(cd -P {current} 2>/dev/null && pwd) || C=\n"
-        'if [ -n "$C" ]; then R="$C/root"; JB="$C/bin/jarvis"\n'
-        f"else R={legacy_root}; JB={legacy_program}; fi\n"
+        INSTALL_FUNCTIONS
+        + f"RW={shlex.quote(site_pin(jarvis))}\n"
+        + f'if C=$(relay_install {base} "$RW"); then R="$C/root"; JB="$C/bin/jarvis"\n'
+        f'elif [ "$(head -n 1 {legacy_root}/relay.pin 2>/dev/null)" = "$RW" ]; then '
+        f"R={legacy_root}; JB={legacy_program}\n"
+        "else R=; JB=; fi\n"
     )
-    return lines + (f"JB={expression(jarvis)}\n" if jarvis else "")
+    return lines + (f'[ -z "$R" ] || JB={expression(jarvis)}\n' if jarvis else "")
 
 
 def job_root_line(legacy_root: str, quote: Callable[[str], str]) -> str:
@@ -90,23 +111,20 @@ def recorded(job_dir: Path, name: str) -> str:
         return ""
 
 
-CLEAN_FUNCTIONS = r"""relay_retire() {
-  [ -n "$1" ] && [ -d "$1" ] && [ ! -f "$1/relay.retired" ] || return 0
-  date +%s > "$1/relay.retired"
-}
-# relay_unused DIR ROOT PROGRAM PATTERN...: whether nothing can still use the install in
-# DIR: retired a day ago, no process on this host names it (PATTERN), and every
-# execution recorded against it (its job description names ROOT or PATTERN) has ended.
+CLEAN_FUNCTIONS = r"""# relay_unused DIR ROOT PROGRAM PATTERN...: whether nothing can still use the
+# install in DIR: no relay resolved it for 14 days (its relay.used), no process on this host
+# names it (PATTERN), and every execution recorded against it (its job description names
+# ROOT or PATTERN) has ended. Setting up another pin never counts as not using it.
 relay_unused() {
   d=$1 r=$2 p=$3
   shift 3
-  stamp="$d/relay.retired"
+  stamp="$d/relay.used"
   [ -f "$stamp" ] || { date +%s > "$stamp"; return 1; }
   at=$(cat "$stamp" 2>/dev/null) || at=0
   case $at in ''|*[!0-9]*) at=0 ;; esac
-  [ $(( $(date +%s) - at )) -ge 86400 ] || return 1
-  # A removal cut short leaves the marker without the program: read with the current one.
-  [ -x "$p" ] || p=$keep/bin/jarvis
+  [ $(( $(date +%s) - at )) -ge 1209600 ] || return 1
+  # A removal cut short leaves the marker without the program: read with this setup's.
+  [ -x "$p" ] || p=$program
   rr=$(cd -P "$r" 2>/dev/null && pwd) || rr=$r
   procs=$(ps -eo args 2>/dev/null) || procs=
   for pat in "$@"; do
@@ -144,36 +162,41 @@ relay_unused() {
   return 0
 }
 relay_clean() {
-  keep=$(cd -P "$dir/current" 2>/dev/null && pwd) || return 0
+  # Kept whatever else holds: this setup's own install, and the one current names, which
+  # relays before 2.0.0a119 resolve.
+  own=$1
+  link=$(cd -P "$dir/current" 2>/dev/null && pwd) || link=
   for d in "$dir/installs"/*; do
     [ -d "$d" ] || continue
     d=$(cd -P "$d" && pwd)
-    [ "$d" != "$keep" ] || continue
+    [ "$d" != "$own" ] && [ "$d" != "$link" ] || continue
     relay_unused "$d" "$d/root" "${jarvis:-$d/bin/jarvis}" "$d/" || continue
     printf '%s\n' "+ remove $d" >>"$log"
     rm -rf "$d"
   done
   l="$home/jarvis"
-  [ -f "$l/relay.pin" ] || return 0
+  [ -f "$l/relay.pin" ] && [ -n "$own" ] || return 0
   relay_unused "$l" "$l" "${jarvis:-$home/bin/jarvis}" "$home/uv-tools/jarvis-cd/" \
     "$home/bin/jarvis" "$l/repos/" || return 0
   printf '%s\n' "+ remove the root and jarvis-cd set up before installs had directories" >>"$log"
   rm -rf "$home/uv-tools/jarvis-cd" "$l/repos/clio_jarvis"
-  rm -f "$home/bin/jarvis" "$home/bin/jarvis_resource_graph" "$l/relay.pin" "$l/relay.retired"
+  rm -f "$home/bin/jarvis" "$home/bin/jarvis_resource_graph" "$l/relay.pin" "$l/relay.used" \
+    "$l/relay.retired"
 }
 """
-"""Setup's removal of installs nothing can use any more, checked again on every setup.
+"""Setup's removal of installs nothing uses any more, checked again on every setup.
 
-An install other than ``current`` is removed when all hold: it was retired at
-least :data:`KEEP_RETIRED_S` ago (a call between two JARVIS steps, such as a
-plan and its submit, finishes on it); no process on this host names it (a
-JARVIS call, a build on the login host, a local job); and every non-terminal
-execution in its shared directory whose job description names its root or
-venv, or that has no description, is terminal once its own ``jarvis execution
-get`` reconciles it with the scheduler, in the install's root and in each of its
-``roots/`` (one per outputs directory). A failed ``get`` keeps it. The root
-and program set up before installs had directories go the same way, leaving
-the site's JARVIS state (config, private, shared) in place.
+An install other than setup's own and the one ``current`` names is removed when all
+hold: no relay resolved it for :data:`KEEP_UNUSED_S` (its :data:`USED_FILE`, which every
+relay call that finds it writes, :data:`~clio_relay.jarvis_site.INSTALL_FUNCTIONS`; an
+install without one gets one the first time and is kept); no process on this host names
+it (a JARVIS call, a build on the login host, a local job); and every non-terminal
+execution in its shared directory whose job description names its root or venv, or that
+has no description, is terminal once its own ``jarvis execution get`` reconciles it with
+the scheduler, in the install's root and in each of its ``roots/`` (one per outputs
+directory). A failed ``get`` keeps it. Setting up another pin is never a reason. The root
+and program set up before installs had directories go the same way, once setup has an
+install of its own, leaving the site's JARVIS state (config, private, shared) in place.
 """
 
 SETUP_SCRIPT = (
@@ -220,15 +243,15 @@ said() {
     "$program" "$root" "$want" "$log" "$1"
 }
 if [ "$(cat "$root/relay.pin" 2>/dev/null)" = "$want" ] && [ -x "$program" ]; then
-  relay_clean
+  relay_clean "$cur"
   said reused
   exit 0
 fi
 : > "$log"
 fail() { tail -n 40 "$log" >&2; printf '%s\n' "clio-relay setup: $1" >&2; exit 1; }
 step() { printf '%s\n' "+ $*" >>"$log"; "$@" >>"$log" 2>&1 </dev/null || fail "$* failed"; }
-# The install this setup replaces: its directory (the state for the layout before
-# installs had directories) and root, whose person's repositories carry over.
+# The JARVIS the site already has (another pin's install, or the layout before installs
+# had directories), whose person's repositories carry over. It stays as it is.
 was=$cur was_root=$root
 [ -n "$was" ] || { was=$state; [ -f "$state/relay.pin" ] || was=; }
 key=$(printf '%s\n' "$want" | relay_hash | cut -c1-12)
@@ -272,7 +295,7 @@ else
       [ "$(git -C "$clone" rev-parse HEAD)" = "$ref" ] || fail "clio-jarvis is not at $ref" ;;
   esac
   repo_paths | grep -q "clio_jarvis" || fail "jarvis did not register clio-jarvis"
-  # The person's repositories the replaced root registered, by their own paths.
+  # The person's repositories the site's other root registered, by their own paths.
   if [ -n "$was" ]; then
     real=$(cd -P "$was_root" 2>/dev/null && pwd) || real=$was_root
     root=$was_root repo_paths | while IFS= read -r path; do
@@ -291,22 +314,28 @@ else
 fi
 root="$new/root" program=${jarvis:-$new/bin/jarvis}
 rm -f "$new/relay.retired"
-ln -sfn "$new" "$dir/.current.$$"
-mv -Tf "$dir/.current.$$" "$dir/current" 2>/dev/null \
-  || { rm -f "$dir/.current.$$"; ln -sfn "$new" "$dir/current"; }
-printf '%s\n' "+ current is $new" >>"$log"
-[ -z "$was" ] || [ "$was" = "$new" ] || relay_retire "$was"
-relay_clean
+date +%s > "$new/relay.used"
+# current is only for relays before 2.0.0a119, which resolve nothing else: made when there
+# is none, never moved, so no relay's JARVIS changes under it.
+if [ ! -d "$dir/current" ]; then
+  ln -sfn "$new" "$dir/.current.$$"
+  mv -Tf "$dir/.current.$$" "$dir/current" 2>/dev/null \
+    || { rm -f "$dir/.current.$$"; ln -sfn "$new" "$dir/current"; }
+  printf '%s\n' "+ current is $new" >>"$log"
+else
+  printf '%s\n' "+ $new is set up beside $(cd -P "$dir/current" && pwd), which stays" >>"$log"
+fi
+relay_clean "$new"
 said installed
 """
 )
 """Set up relay's JARVIS on a site. ``bash -c SETUP_SCRIPT <$0> <home> <pin> <source> <url>
 <ref> [jarvis]`` (:func:`clio_relay.jarvis_submit.setup_command`).
 
-When ``current`` (or the layout before installs had directories) is already at
-the pin, it is reused under the lock (``"from": "reused"``), whatever outputs
-directory it was set up with. Else the install for this pin, ``installs/<key>``, is used when it
-is complete, or set up afresh in four steps:
+When the install at the pin (or the layout before installs had directories, at the pin) is
+complete, it is reused under the lock (``"from": "reused"``), whatever outputs directory
+it was set up with (:data:`~clio_relay.jarvis_site.INSTALL_FUNCTIONS`). Else the install
+for this pin, ``installs/<key>``, is set up afresh in four steps:
 
 1. jarvis-cd: ``uv`` on ``PATH``, else ``<home>/bin/uv``, else uv's installer
    puts it there; then ``uv tool install`` of jarvis-cd at the pin into the
@@ -318,14 +347,14 @@ is complete, or set up afresh in four steps:
    ``jarvis repo rm builtin``. Runs write to their own outputs directory
    through the install's ``roots/`` (the site script).
 3. clio-jarvis: ``jarvis repo add <url> --ref <ref>`` into the root, then each
-   repository of the person's the replaced root registered, by its own path.
+   repository of the person's the site's other root registered, by its own path.
 4. clio-jarvis's Python requirements (:data:`~clio_relay.jarvis_site.REQUIREMENTS_FUNCTIONS`):
    installed into the install's venv, or checked in the one the site's ``jarvis``
    setting names.
 
-The pin file is written only after all four. Then ``current`` is swapped to the
-install, the one it replaces is marked retired, and every install nothing can
-use any more is removed (:data:`CLEAN_FUNCTIONS`), on every setup. It prints
-``{"jarvis", "root", "pin", "log", "from"}`` with real paths, and exits 1 with
+The pin file is written only after all four. Every other install stays as it is: setup
+makes ``current`` only when there is none and never moves it, and retires nothing. Every
+install nothing uses any more is removed (:data:`CLEAN_FUNCTIONS`), on every setup. It
+prints ``{"jarvis", "root", "pin", "log", "from"}`` with real paths, and exits 1 with
 the log's tail when a step fails.
 """

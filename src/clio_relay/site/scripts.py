@@ -517,8 +517,8 @@ def _jarvis_env(home: str, jarvis: str, graph: str = "") -> str:
     )
 
 
-# The current install's JARVIS root (``$R``) is set up by relay's setup (jarvis_installs),
-# without jarvis-cd's builtin; every call leaves builtin out too.
+# The JARVIS root (``$R``) of the install at relay's pin is set up by relay's setup
+# (jarvis_installs), without jarvis-cd's builtin; every call leaves builtin out too.
 _SET_UP = (
     '[ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ] '
     '|| { echo "relay has not set up JARVIS on this site yet" >&2; exit 69; }\n'

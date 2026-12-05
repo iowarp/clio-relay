@@ -35,8 +35,8 @@ Either refusal turns the operation back into asks instead of a failure:
   relay follows it the same way with no time limit, and only a cancel stops it;
 - JARVIS: one approval, then relay sets up the site's JARVIS root in its CLIO
   home (:data:`~clio_relay.jarvis_installs.SETUP_SCRIPT`) and submits the run
-  again. When the update changed a package the operation pinned, its digest
-  gone from the root, the operation ends instead, naming the change: its
+  again. When the new install holds a package the operation pinned at another
+  digest, the operation ends instead, naming the change: its
   reviews and approvals bound the old package, so it is installed or run again.
   An ``install`` on a site not set up yet is that setup alone
   (:func:`~clio_relay.surface.install_op.set_up`): it ends once the root is
@@ -86,7 +86,7 @@ from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import Ask
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
-from clio_relay.jarvis_site import Unset, pin_change, root_sentence
+from clio_relay.jarvis_site import Unset, pin_words, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -295,9 +295,10 @@ async def ask_install(
         if unset.at:
             how = (
                 f"Relay sets up jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with clio-jarvis "
-                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} in a new directory under the CLIO home "
-                "on the site and points new jobs at it. Running jobs keep the JARVIS they "
-                "started with, which relay removes once none of them can still run"
+                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} in a directory of its own under the CLIO "
+                "home on the site, for this relay's jobs. The JARVIS already there stays as it "
+                "is for the relays and jobs that use it; relay removes an install only once no "
+                "relay has used it for 14 days and no process or job names it"
             )
         else:
             how = (
@@ -306,14 +307,14 @@ async def ask_install(
                 "sets up a JARVIS root beside it and clones clio-jarvis "
                 f"{jarvis_submit.CLIO_JARVIS_REF[:12]} into it"
             )
-        verb = "Update" if unset.at else "Set up"
         with service.asks.locked(site_lock_id(site.id)):
             ask = shared_jarvis_ask(service, site.id, operation_id) or await provider.approve(
                 site=site,
                 operation_id=operation_id,
                 message=(
                     f"{root_sentence(site.title, unset)}. {how}. This needs the site to "
-                    f"reach github.com. {verb} JARVIS on {site.title}?"
+                    f"reach github.com. Set up JARVIS at {pin_words(unset.want)} on "
+                    f"{site.title}?"
                 ),
                 binding={
                     "site": site.id,
@@ -321,8 +322,8 @@ async def ask_install(
                     "kind": JARVIS_KIND,
                     "jarvis": jarvis_submit.site_pin(),
                 },
-                title=f"{verb} JARVIS on {site.title}",
-                yes=f"{pin_change(unset)}. {how}.",
+                title=f"Set up JARVIS on {site.title}",
+                yes=f"{how}.",
                 no=f"JARVIS on {site.title} stays as it is.",
                 plain=False,
             )
@@ -513,9 +514,9 @@ def _pins_moved(
     does not go on with packages nobody approved.
     """
     message = (
-        f"JARVIS is updated on {site.title}, and that changed what this job pinned: "
-        f"{'; '.join(moved)}. Install or run the job again, so it is checked and asked "
-        "for with the packages the site holds now"
+        f"Relay set up its own JARVIS on {site.title}, and the packages it holds differ "
+        f"from what this job pinned: {'; '.join(moved)}. Install or run the job again, so "
+        "it is checked and asked for with the packages the site holds now"
     )
     if service.operation(operation_id).kind == "install":
         with service.operations.locked(operation_id):

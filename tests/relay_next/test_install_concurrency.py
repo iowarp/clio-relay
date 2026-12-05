@@ -282,8 +282,8 @@ def test_two_setups_at_once_set_the_site_up_once(tmp_path: Path) -> None:
         f"repo add {CLIO_JARVIS_URL} --ref {CLIO_JARVIS_REF}",
     ]
 
-    # current at another install: setup points it back at the complete one for the pin,
-    # without a build, and keeps the one it replaced, which a running job may still use.
+    # current at another pin's install: setup reuses the complete one for its own pin by
+    # its pin file, without a build, and leaves current and the other install as they are.
     older = current.parent / "older"
     (older / "root").mkdir(parents=True)
     (older / "root" / "relay.pin").write_text("older\n")
@@ -291,6 +291,8 @@ def test_two_setups_at_once_set_the_site_up_once(tmp_path: Path) -> None:
     (Path(home) / "jarvis-cd" / "current").symlink_to(older)
     again = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
     assert again.returncode == 0, again.stderr
+    assert '"from":"reused"' in again.stdout.strip().splitlines()[-1]
     assert builds.read_text(encoding="utf-8").splitlines() == ["build"]
-    assert (Path(home) / "jarvis-cd" / "current").resolve() == current
-    assert (older / "relay.retired").is_file()
+    assert jarvis_submit.setup_result(0, again.stdout, site="lab") == f"{current}/bin/jarvis"
+    assert (Path(home) / "jarvis-cd" / "current").resolve() == older.resolve()
+    assert older.is_dir() and not (older / "relay.retired").exists()
