@@ -28,6 +28,7 @@ from typing import Any, Literal, cast
 from filelock import FileLock
 
 from clio_relay.adapters.hooks import ASK_META, CHOICE_META, Ask, schema_options
+from clio_relay.jobs.records import replace_file
 
 DEFAULT_PAGE_TTL_S = 24 * 3600.0
 MAX_LIVE_TOKENS = 8
@@ -78,7 +79,7 @@ class PageTokens:
         tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
         tmp.write_text(json.dumps({"tokens": tokens}), encoding="utf-8")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
 
     def mint(self, ask_id: str) -> str:
         """Return a fresh token for ``ask_id``."""
@@ -131,7 +132,7 @@ class PageTokens:
                         tmp = path.with_name(f".key.{secrets.token_hex(4)}")
                         tmp.write_text(key.hex(), encoding="ascii")
                         os.chmod(tmp, 0o600)
-                        os.replace(tmp, path)
+                        replace_file(tmp, path)
                     self._key = bytes.fromhex(path.read_text(encoding="ascii").strip())
         return self._key
 

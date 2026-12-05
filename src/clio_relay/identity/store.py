@@ -29,6 +29,7 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from clio_relay.jobs.records import replace_file
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 logger = logging.getLogger(__name__)
@@ -207,7 +208,7 @@ class _FileBackend:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            replace_file(temporary, self.path)
         except OSError as exc:
             with contextlib.suppress(OSError):
                 os.unlink(temporary)

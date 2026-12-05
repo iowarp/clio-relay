@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from clio_relay.adapters.hooks import Ask
 from clio_relay.jobs.handles import utc_now
-from clio_relay.jobs.records import RecordStore
+from clio_relay.jobs.records import RecordStore, replace_file
 from clio_relay.jobs.spec import PackageRef, canonical_digest
 from clio_relay.sites.models import SITE_ID_PATTERN
 
@@ -91,7 +91,7 @@ class ReviewStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(review.model_dump_json(indent=2))
-            os.replace(tmp, path)
+            replace_file(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

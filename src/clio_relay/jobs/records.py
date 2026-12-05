@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import tempfile
+import time
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -260,7 +261,7 @@ class RecordStore[RecordT: BaseModel]:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
+            replace_file(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
@@ -295,6 +296,31 @@ class RecordStore[RecordT: BaseModel]:
         return found
 
 
+#: Windows refuses to replace a file while another handle holds it without delete sharing:
+#: a reader in this or another process, another writer's replace, or an antivirus scan.
+#: Those handles last moments, so the replace is tried again for a while. POSIX never
+#: refuses a replace for an open file, so there the first answer stands.
+SHARING_ERRORS = frozenset({5, 32})  # ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+REPLACE_WAIT_S = 5.0
+
+
+def replace_file(source: str | Path, target: str | Path) -> None:
+    """``os.replace``, waiting out a handle another reader or writer briefly holds."""
+    deadline = time.monotonic() + REPLACE_WAIT_S
+    delay = 0.002
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in SHARING_ERRORS:
+                raise
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+
+
 def write_json_atomic(path: Path, value: Any) -> None:
     """Write JSON atomically with owner-only permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -303,7 +329,7 @@ def write_json_atomic(path: Path, value: Any) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(value, handle, indent=2, sort_keys=True, default=str)
         os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
