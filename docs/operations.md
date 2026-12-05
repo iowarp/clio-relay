@@ -133,7 +133,11 @@ tested each time.
 
 What relay's runs wrote outside its own directories, such as a case's results
 under your home, is yours, so clean keeps it. Runs write under the site's
-`outputs_dir` (`~/clio-relay-runs` unless set), outside relay's directories:
+`outputs_dir`, outside relay's directories. Unset, it is this relay's own
+folder: `CLIO_RELAY_OUTPUTS_DIR` when relay was started with it, else
+`~/clio-relay-runs/<instance id>`, where the id is kept in relay's state
+directory (`instance`). So two relays on one account, such as two CLIO homes,
+never write into one folder, and one JARVIS install on the site serves both.
 JARVIS's shared directory for each job lives there, linked from the job
 directory, so a clean removes the link and never the outputs. Relay names a
 run's outputs where they live, under the outputs directory, never through that

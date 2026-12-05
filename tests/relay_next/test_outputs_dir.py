@@ -40,10 +40,19 @@ def test_the_outputs_directory_must_be_outside_relays_own() -> None:
 
 
 def test_site_settings_refuse_outputs_inside_relays_directory() -> None:
-    assert SshConfig(ssh_profile="ares").outputs_dir == site_outputs.OUTPUTS_DIR
+    assert SshConfig(ssh_profile="ares").outputs_dir is None
     with pytest.raises(ValidationError):
         SshConfig(ssh_profile="ares", outputs_dir=".clio-relay/runs")
-    assert WorkerConfig(ssh_profile="ares").outputs_dir == site_outputs.OUTPUTS_DIR
+    assert WorkerConfig(ssh_profile="ares").outputs_dir is None
+
+
+def test_each_relay_instance_has_its_own_outputs_directory(tmp_path: Path) -> None:
+    first = site_outputs.instance_outputs_dir(tmp_path / "a", environ={})
+    assert first.startswith(f"{site_outputs.OUTPUTS_DIR}/")
+    assert site_outputs.instance_outputs_dir(tmp_path / "a", environ={}) == first
+    assert site_outputs.instance_outputs_dir(tmp_path / "b", environ={}) != first
+    launched = {site_outputs.OUTPUTS_DIR_ENV: "runs/mine"}
+    assert site_outputs.instance_outputs_dir(tmp_path / "a", environ=launched) == "runs/mine"
 
 
 def _job(**parameters: Any) -> JobSpec:

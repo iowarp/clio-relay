@@ -5,15 +5,19 @@ seals that install's Python and its JARVIS root, and the job imports jarvis-cd
 and reads the root's clio-jarvis clone again when it stops and finishes. So
 :data:`SETUP_SCRIPT` never changes an install a job may use. Each setup is a
 directory of its own, ``<CLIO site home>/jarvis-cd/installs/<key>/``, keyed by
-what it was set up with (:func:`clio_relay.jarvis_site.site_pin` and the
-outputs directory): ``tools/`` (jarvis-cd's uv tool venv), ``bin/jarvis`` and
-``root/``, the JARVIS root with its own ``repos.yaml`` and clio-jarvis clone.
+what it was set up with (:func:`clio_relay.jarvis_site.site_pin`): ``tools/``
+(jarvis-cd's uv tool venv), ``bin/jarvis`` and ``root/``, the JARVIS root with
+its own ``repos.yaml`` and clio-jarvis clone, and ``roots/<hash>/``, one more
+root per outputs directory a run used (the site script makes it), each sharing
+``root``'s state and repositories with the outputs directory as JARVIS's shared
+one. So one install serves every relay on the account, each with its own
+outputs directory (:mod:`clio_relay.site_outputs`).
 ``jarvis-cd/current`` links to the one new calls use, and setup swaps it
 atomically once the new install is complete.
 
 Every install shares the site's JARVIS state, ``<CLIO site home>/jarvis``
 (:data:`~clio_relay.jarvis_site.SITE_ROOT_DIR`): its ``config`` (the pipelines),
-``private`` and JARVIS's shared directory, the site's outputs directory. The
+``private`` and ``shared``, the install root's own shared directory. The
 site's record (graph and decisions) is beside them under ``jarvis-cd/site``.
 A site set up before installs had their own directories keeps its root and
 program there (``<home>/jarvis``, ``<home>/bin/jarvis``), and every script
@@ -110,28 +114,32 @@ relay_unused() {
       *"$pat"*) printf '%s\n' "+ keep $d: a process runs $pat" >>"$log"; return 1 ;;
     esac
   done
-  shared=$(sed -n 's/^shared_dir:[[:space:]]*//p' "$r/jarvis_config.yaml" 2>/dev/null \
-    | sed "s/^['\"]//; s/['\"]\$//" | head -n 1)
-  [ -n "$shared" ] || return 0
   T=; command -v timeout >/dev/null 2>&1 && T="timeout 120"
+  # The install's root and each root it holds for an outputs directory (the site script).
+  for jr in "$r" "$d"/roots/*; do
+  [ -f "$jr/jarvis_config.yaml" ] || continue
+  shared=$(sed -n 's/^shared_dir:[[:space:]]*//p' "$jr/jarvis_config.yaml" 2>/dev/null \
+    | sed "s/^['\"]//; s/['\"]\$//" | head -n 1)
+  [ -n "$shared" ] || continue
   for rec in "$shared"/*/executions/*/.jarvis-execution.json; do
     [ -f "$rec" ] || continue
     grep -Eq '"terminal": *false' "$rec" || continue
     e=${rec%/*} id=${rec%/*}; id=${id##*/}
     pl=${e%/executions/*}; pl=${pl##*/}
     named=
-    for pat in "\"$r\"" "\"$rr\"" "$@"; do
+    for pat in "\"$jr\"" "\"$r\"" "\"$rr\"" "$@"; do
       grep -sqF -- "$pat" "$e"/*.json "$e"/psij/*.json "$e"/psij/*/*.json || continue
       named=1
       break
     done
     # A description naming another install is that one's; with none it may be this one's.
     if [ -z "$named" ] && grep -sqF -- '"executable"' "$e"/*.json; then continue; fi
-    out=$(JARVIS_ROOT="$r" JARVIS_NO_BUILTIN=1 $T "$p" execution get "$id" --pipeline-id "$pl" \
+    out=$(JARVIS_ROOT="$jr" JARVIS_NO_BUILTIN=1 $T "$p" execution get "$id" --pipeline-id "$pl" \
       +json </dev/null 2>/dev/null | tail -n 1) || out=
     case $out in *'"terminal": true'*|*'"terminal":true'*) continue ;; esac
     printf '%s\n' "+ keep $d: execution $id may still run" >>"$log"
     return 1
+  done
   done
   return 0
 }
@@ -162,14 +170,15 @@ plan and its submit, finishes on it); no process on this host names it (a
 JARVIS call, a build on the login host, a local job); and every non-terminal
 execution in its shared directory whose job description names its root or
 venv, or that has no description, is terminal once its own ``jarvis execution
-get`` reconciles it with the scheduler. A failed ``get`` keeps it. The root
+get`` reconciles it with the scheduler, in the install's root and in each of its
+``roots/`` (one per outputs directory). A failed ``get`` keeps it. The root
 and program set up before installs had directories go the same way, leaving
 the site's JARVIS state (config, private, shared) in place.
 """
 
 SETUP_SCRIPT = (
     r"""set -eu
-home=$1 pin=$2 source=$3 url=$4 ref=$5 jarvis=${6:-} outputs=${7:-}
+home=$1 pin=$2 source=$3 url=$4 ref=$5 jarvis=${6:-}
 want="${jarvis:-$pin} $ref"
 """
     + HOME_LINES
@@ -178,13 +187,9 @@ want="${jarvis:-$pin} $ref"
     + CLEAN_FUNCTIONS
     + r"""case $jarvis in "~/"*) jarvis="$HOME/${jarvis#??}" ;; esac
 state="$home/jarvis"
-# JARVIS's shared directory, where every pipeline writes: the site's outputs directory.
-case $outputs in
-  "") outputs="$state/shared" ;;
-  "~/"*) outputs="$HOME/${outputs#??}" ;;
-  /*) ;;
-  *) outputs="$HOME/$outputs" ;;
-esac
+# The install root's own shared directory. Runs write to their outputs directory, each
+# through a root of its own for it (the site script), so the install serves every one.
+outputs="$state/shared"
 mkdir -p "$outputs"
 outputs=$(cd "$outputs" && pwd -P)
 dir="$home/jarvis-cd"
@@ -214,8 +219,7 @@ said() {
   printf '{"jarvis":"%s","root":"%s","pin":"%s","log":"%s","from":"%s"}\n' \
     "$program" "$root" "$want" "$log" "$1"
 }
-if [ "$(cat "$root/relay.pin" 2>/dev/null)" = "$want" ] && [ -x "$program" ] \
-  && [ "$(root_shared)" = "$outputs" ]; then
+if [ "$(cat "$root/relay.pin" 2>/dev/null)" = "$want" ] && [ -x "$program" ]; then
   relay_clean
   said reused
   exit 0
@@ -227,7 +231,7 @@ step() { printf '%s\n' "+ $*" >>"$log"; "$@" >>"$log" 2>&1 </dev/null || fail "$
 # installs had directories) and root, whose person's repositories carry over.
 was=$cur was_root=$root
 [ -n "$was" ] || { was=$state; [ -f "$state/relay.pin" ] || was=; }
-key=$(printf '%s %s\n' "$want" "$outputs" | relay_hash | cut -c1-12)
+key=$(printf '%s\n' "$want" | relay_hash | cut -c1-12)
 new="$dir/installs/$key"
 if [ "$(cat "$new/root/relay.pin" 2>/dev/null)" = "$want" ] \
   && [ -x "${jarvis:-$new/bin/jarvis}" ]; then
@@ -297,11 +301,11 @@ said installed
 """
 )
 """Set up relay's JARVIS on a site. ``bash -c SETUP_SCRIPT <$0> <home> <pin> <source> <url>
-<ref> [jarvis] [outputs]`` (:func:`clio_relay.jarvis_submit.setup_command`).
+<ref> [jarvis]`` (:func:`clio_relay.jarvis_submit.setup_command`).
 
 When ``current`` (or the layout before installs had directories) is already at
-the pin with the outputs directory, it is reused under the lock (``"from":
-"reused"``). Else the install for this pin, ``installs/<key>``, is used when it
+the pin, it is reused under the lock (``"from": "reused"``), whatever outputs
+directory it was set up with. Else the install for this pin, ``installs/<key>``, is used when it
 is complete, or set up afresh in four steps:
 
 1. jarvis-cd: ``uv`` on ``PATH``, else ``<home>/bin/uv``, else uv's installer
@@ -310,9 +314,9 @@ is complete, or set up afresh in four steps:
    The site's ``jarvis`` setting names another program instead, and this step
    is skipped.
 2. The install's ``root``: ``jarvis init`` on the site's JARVIS state
-   (``<home>/jarvis/config`` and ``private``) with the site's outputs directory
-   (``<outputs>``, else ``<home>/jarvis/shared``) as JARVIS's shared directory,
-   then ``jarvis repo rm builtin``.
+   (``<home>/jarvis/config``, ``private`` and ``shared``), then
+   ``jarvis repo rm builtin``. Runs write to their own outputs directory
+   through the install's ``roots/`` (the site script).
 3. clio-jarvis: ``jarvis repo add <url> --ref <ref>`` into the root, then each
    repository of the person's the replaced root registered, by its own path.
 4. clio-jarvis's Python requirements (:data:`~clio_relay.jarvis_site.REQUIREMENTS_FUNCTIONS`):

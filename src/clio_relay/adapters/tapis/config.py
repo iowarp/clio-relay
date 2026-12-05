@@ -6,6 +6,8 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from clio_relay import site_outputs
+
 
 class TapisConfig(BaseModel):
     """One Tapis system, reached through one tenant."""
@@ -51,3 +53,9 @@ class TapisConfig(BaseModel):
     client_id: str | None = Field(
         default=None, description="Relay's OAuth client in the tenant, when not the shipped one"
     )
+    outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
+
+    @model_validator(mode="after")
+    def _outputs_outside(self) -> TapisConfig:
+        site_outputs.check_outputs_dir(self.outputs_dir, site_outputs.SITE_AREA)
+        return self

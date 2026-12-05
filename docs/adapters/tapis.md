@@ -122,6 +122,7 @@ Always allow (`spend: {ask: never}`) on the Compute page.
 | `system_id` | `clio-relay.<username>.<site id>` | The Tapis system. Set it to use a system someone else registered |
 | `work_dir` | the system's job working directory | Relay's directory on the system, as a Tapis path |
 | `client_id` | the environment | Relay's OAuth client, when not the shipped one |
+| `outputs_dir` | this relay's own folder | Where JARVIS runs write on the host, outside relay's directories, as in the [ssh adapter](ssh.md#settings) |
 
 An old `launcher` setting is refused with `invalid_config` naming the field;
 remove it from the site's config.

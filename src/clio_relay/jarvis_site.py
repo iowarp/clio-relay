@@ -198,10 +198,11 @@ relay_digest() {
 repo_paths() {
   sed -n 's/^ *- *//p' "$root/repos.yaml" 2>/dev/null | sed "s/^['\"]//; s/['\"]\$//"
 }
-root_shared() {
-  sed -n 's/^shared_dir:[[:space:]]*//p' "$root/jarvis_config.yaml" 2>/dev/null \
+root_field() {
+  sed -n "s/^$1:[[:space:]]*//p" "$root/jarvis_config.yaml" 2>/dev/null \
     | sed "s/^['\"]//; s/['\"]\$//" | head -n 1
 }
+root_shared() { root_field shared_dir; }
 """
 """The review digest of a package, one way for every package on every site.
 

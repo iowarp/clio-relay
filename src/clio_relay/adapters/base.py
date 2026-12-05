@@ -279,12 +279,17 @@ class AdapterContext:
     relay's content store, where inputs named by digest are. ``title`` is the
     site's name as the person sees it (:attr:`SiteEntry.title`); an adapter's
     sentences name the site by it. It is the site id when not given.
+    ``outputs_dir`` is this relay's outputs directory
+    (:func:`clio_relay.site_outputs.instance_outputs_dir`), which
+    :func:`clio_relay.adapters.registry.build` gives an adapter whose config names
+    none; empty, the adapter's own default holds.
     """
 
     site_id: str
     state_dir: Path
     content: ContentStore
     title: str = ""
+    outputs_dir: str = ""
 
     def __post_init__(self) -> None:
         if not self.title:
@@ -615,8 +620,7 @@ class BaseAdapter[ConfigT: BaseModel]:
         if home is None:
             raise not_implemented(self.name, "install_jarvis")
         jarvis = str(getattr(self.config, "jarvis", "") or "")
-        outputs = str(getattr(self.config, "outputs_dir", "") or "")
-        argv = jarvis_submit.setup_command(home, jarvis, outputs)
+        argv = jarvis_submit.setup_command(home, jarvis)
         result = await self.exec(argv, timeout_s=None, max_output_bytes=1 << 20)
         return jarvis_submit.setup_result(
             result.exit_code, result.stdout + "\n" + result.stderr, site=self.context.title
