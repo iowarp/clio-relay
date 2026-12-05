@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from clio_relay.jobs.records import replace_file
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import SHA256_PATTERN
 
@@ -44,7 +45,7 @@ class ContentStore:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-            os.replace(tmp, target)
+            replace_file(tmp, target)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

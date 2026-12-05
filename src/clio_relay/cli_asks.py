@@ -184,6 +184,19 @@ def asks_page(ask_id: str) -> None:
     if not _loopback(base):
         where = operator_token_file(paths.state_dir)
         typer.echo(f"Sign in with any user name and the operator token in {where}", err=True)
+        return
+    _say_where_it_opens()
+
+
+def _say_where_it_opens() -> None:
+    """Say who can open the running relay's loopback page address this command printed."""
+    typer.echo(
+        "This is the running relay's own loopback listener, and it opens only from where "
+        "that relay runs. When CLIO runs relay inside its fence, the page is reachable only "
+        "through CLIO, at an address CLIO publishes and relay cannot know: open it from CLIO "
+        "instead (the Compute page's \"Open the sign-in page\", or the ask's card).",
+        err=True,
+    )
 
 
 def _loopback(base: str) -> bool:

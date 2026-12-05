@@ -14,6 +14,7 @@ from filelock import FileLock
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from clio_relay.adapters import registry
+from clio_relay.jobs.records import replace_file
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import CatalogEntry, SiteEntry, SitePolicy, SpendAsk, SpendPolicy
 
@@ -35,7 +36,7 @@ def _dump_atomic(path: Path, data: Any) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

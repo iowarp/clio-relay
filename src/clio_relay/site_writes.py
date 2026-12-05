@@ -17,7 +17,6 @@ removes anyway.
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -27,6 +26,7 @@ from typing import Any, cast
 from filelock import FileLock
 
 from clio_relay.jobs.file_rules import part_path
+from clio_relay.jobs.records import replace_file
 from clio_relay.relay_state import under
 
 SCHEMA = "relay.site_writes.v1"
@@ -55,7 +55,7 @@ def _locked(path: Path) -> Generator[dict[str, dict[str, Any]]]:
             json.dumps({"schema": SCHEMA, "files": files}, indent=2, sort_keys=True),
             encoding="utf-8",
         )
-        os.replace(temporary, path)
+        replace_file(temporary, path)
 
 
 def _load(path: Path) -> dict[str, dict[str, Any]]:

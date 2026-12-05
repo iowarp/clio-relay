@@ -20,7 +20,7 @@ import os
 import threading
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -65,15 +65,17 @@ def base_file(state_dir: Path) -> Path:
 
 def read_base(state_dir: Path) -> str | None:
     """Return the address a serving relay's page listens on, if any."""
+    record = _base_record(state_dir)
+    base = record.get("listen_url") if record is not None else None
+    return base if isinstance(base, str) else None
+
+
+def _base_record(state_dir: Path) -> dict[str, Any] | None:
     try:
         value: object = json.loads(base_file(state_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if isinstance(value, dict):
-        base = value.get("listen_url")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if isinstance(base, str):
-            return base
-    return None
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
 def page_url(base: str, ask_id: str, token: str) -> str:
@@ -99,6 +101,8 @@ class RelayAskProvider:
         self.signins = SignIns(self)
         self.core = PageCore(self)
         self._lock = threading.Lock()
+        self._announcing = threading.Lock()
+        self._announced: str | None = None
         self._store: TokenStore | None = None
         self._identities: Identities | None = None
         self._grants: GrantFiles | None = None
@@ -183,11 +187,15 @@ class RelayAskProvider:
         return base
 
     def _announce(self, base: str) -> None:
-        if read_base(self.context.state_dir) != base:
-            # ``listen_url``: relay's own listener, not the address a host publishes it at.
-            write_json_atomic(
-                base_file(self.context.state_dir), {"listen_url": base, "pid": os.getpid()}
-            )
+        # Every page address asks for the base, and this process's base never moves, so it
+        # is written down once; reads that each rewrote it raced one another's replace.
+        with self._announcing:
+            if self._announced != base:
+                # ``listen_url``: relay's own listener, not the address a host publishes it at.
+                record = {"listen_url": base, "pid": os.getpid()}
+                if _base_record(self.context.state_dir) != record:
+                    write_json_atomic(base_file(self.context.state_dir), record)
+                self._announced = base
         self.start_background()
 
     def callback_url(self) -> str:
