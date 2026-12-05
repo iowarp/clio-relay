@@ -6,6 +6,7 @@ import contextlib
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from clio_relay.jobs.endings import accounted_end, queue_end
 from clio_relay.jobs.handles import JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.quoting import quoted
@@ -39,7 +40,7 @@ _ACCOUNTED_FAILURES = (
 )
 
 
-def accounted_status(lines: list[str]) -> JobStatus | None:
+def accounted_status(lines: list[str], native_id: str | None = None) -> JobStatus | None:
     """Read Slurm accounting (``State|ExitCode``) for a job the queue has forgotten."""
     for line in lines:
         state, _, code = line.strip().partition("|")
@@ -47,20 +48,28 @@ def accounted_status(lines: list[str]) -> JobStatus | None:
             continue
         native = state.split()[0]
         exit_code = _int(code.split(":", 1)[0]) if code else None
+        end = accounted_end(native_id, state)
         if native == "COMPLETED":
             return JobStatus(
                 state=JobState.COMPLETED if exit_code in (0, None) else JobState.FAILED,
                 exit_code=exit_code,
                 native_state=native,
+                scheduler_end=end,
             )
         if native == "CANCELLED":
-            return JobStatus(state=JobState.CANCELLED, exit_code=exit_code, native_state=native)
+            return JobStatus(
+                state=JobState.CANCELLED,
+                exit_code=exit_code,
+                native_state=native,
+                scheduler_end=end,
+            )
         if native in _ACCOUNTED_FAILURES:
             return JobStatus(
                 state=JobState.FAILED,
                 exit_code=exit_code,
                 native_state=native,
                 message=f"Slurm accounting says {state.lower()}",
+                scheduler_end=end,
             )
         return None
     return None
@@ -112,8 +121,13 @@ def scheduler_status(
     native_id: str,
     sections: dict[str, list[str]],
     recorded: str | None = None,
+    provider: str = "slurm",
 ) -> JobStatus:
-    """The status PSI/J reads from the scheduler, with the job's exit code and accounting."""
+    """The status PSI/J reads from the scheduler, with the job's exit code and accounting.
+
+    A final job carries ``scheduler_end``: how ``provider``'s queue or its
+    accounting says the job ended, in their own codes.
+    """
     exit_code = _int(one(sections, "ec"))
     cancelled = "cancel" in sections
     rc = _int(one(sections, "schedrc"))
@@ -133,7 +147,7 @@ def scheduler_status(
         signalled = one(sections, "signalled")
         if exit_code is not None and signalled and not cancelled:
             # The scheduler stopped the job; accounting says why.
-            accounted = accounted_status(sections.get("acct", []))
+            accounted = accounted_status(sections.get("acct", []), native_id)
             if accounted is not None:
                 return accounted
             if exit_code != 0:
@@ -153,7 +167,7 @@ def scheduler_status(
             return JobStatus(state=state, exit_code=exit_code, native_state="gone")
         if cancelled:
             return JobStatus(state=JobState.CANCELLED, native_state="gone")
-        accounted = accounted_status(sections.get("acct", []))
+        accounted = accounted_status(sections.get("acct", []), native_id)
         if accounted is not None:
             return accounted
         # Schedulers forget finished jobs (Slurm after MinJobAge). With no exit
@@ -180,6 +194,9 @@ def scheduler_status(
         exit_code=exit_code if state.final else None,
         native_state=observed.state.name,
         message=observed.message,
+        scheduler_end=queue_end(provider, native_id, output, observed.state.name, observed.message)
+        if state.final
+        else None,
     )
 
 

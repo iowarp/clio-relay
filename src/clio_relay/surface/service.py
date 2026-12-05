@@ -36,7 +36,7 @@ from clio_relay.adapters.hooks import (
     split_question,
 )
 from clio_relay.jarvis_submit import not_run_here
-from clio_relay.jobs import declines
+from clio_relay.jobs import declines, endings
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import Endpoint, JobState, JobStatus, StallReport, utc_now
 from clio_relay.jobs.ownership import ServeLease
@@ -883,6 +883,15 @@ class RelayService:
                 result.pop(key, None)
                 if getattr(status, key):
                     result[key] = status.model_dump(mode="json", include={key})[key]
+            if status.state.final:
+                end = endings.ending(status, result.get("end_request"))
+                result["end"] = end
+                said = status.message
+                result["message"] = (
+                    f"{end['sentence']} {said}"
+                    if said and said not in end["sentence"]
+                    else end["sentence"]
+                )
             record.result = result
             self.operations.put(operation_id, record)
             drop_transient(self.content, self.operations, record)
@@ -930,6 +939,8 @@ class RelayService:
             return self.finish(operation_id, OperationState.CANCELLED, None)
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
+        if record.kind == "serve" or record.handle is not None:
+            self._request_end(operation_id, "cancel")
         if record.kind == "serve":
             status = await self.serve_hook.stop(site, adapter, record)
         elif record.handle is not None:
@@ -937,6 +948,17 @@ class RelayService:
         else:
             return record
         return await self._apply(operation_id, adapter, status)
+
+    def _request_end(self, operation_id: str, why: str) -> None:
+        """Record that relay asked a started job to end, once: its end reads it."""
+        with self.operations.locked(operation_id):
+            record = self.operation(operation_id)
+            result = dict(record.result or {})
+            if "end_request" in result:
+                return
+            result["end_request"] = {"at": utc_now().isoformat(), "why": why}
+            record.result = result
+            self.operations.put(operation_id, record)
 
     async def wait(
         self, operation_id: str, timeout_s: float, poll_s: float = 1.0

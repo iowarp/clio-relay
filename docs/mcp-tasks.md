@@ -168,6 +168,16 @@ snapshot each time, and `revision` rises with each change, so a host keeps the
 newest one per `operation_id`. The text of every message stays as it is, so a
 host that ignores the snapshot loses nothing.
 
+Once the job has ended, `end` says how, from facts rather than log text:
+`how` is `stopped` (a request ended it), `time_limit` (the scheduler says it
+ran out of time), `cancelled` (the scheduler cancelled it with no request on
+record), `failed` or `completed`; `headline` says that in words, and
+`sentence` passes through what the scheduler and JARVIS said. The scheduler's
+own end state decides first (Slurm's `TO`, for example), then relay's record
+that it asked the job to end and JARVIS's record of a stop or cancel request
+and the termination it saw. The operation's `result.end` keeps the facts that
+decided it (`requested`, `scheduler`, `jarvis`, `exit_code`).
+
 On a guarded site, the ask for a command that submits a job carries a card
 too, before any operation exists: `kind` is `exec_plan`, `operation_id` and
 `resource` are empty, and `argv_sha256` binds it to the command. For the

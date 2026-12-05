@@ -1,0 +1,282 @@
+"""How a job ended, from facts: the scheduler's own end, relay's request, JARVIS's record.
+
+A job's end has one of five ``how`` values:
+
+- ``stopped``: a request ended it (relay's, or one relay did not send);
+- ``time_limit``: the scheduler says it ran out of time;
+- ``cancelled``: the scheduler cancelled it with no request on record;
+- ``failed``: it failed, with the scheduler's cause when it names one;
+- ``completed``: it ran to its end.
+
+The scheduler's end state decides first, relay's and JARVIS's records of a
+request next, then the job's state and exit code. Nothing is read from log
+text; the scheduler's and JARVIS's own words pass through as they said them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Literal, cast
+
+from clio_relay.jobs.handles import JobState, JobStatus
+
+END_SCHEMA = "jarvis.scheduler.end.v1"
+
+How = Literal["stopped", "time_limit", "cancelled", "failed", "completed"]
+
+#: Slurm's compact end states (squeue's StateCompact) that are final
+_SLURM_FINAL = frozenset({"BF", "CA", "CD", "DL", "F", "NF", "OOM", "PR", "TO"})
+_SLURM_CAUSES = {
+    "TO": "time_limit",
+    "CA": "cancelled",
+    "OOM": "out_of_memory",
+    "NF": "node_failure",
+    "PR": "preempted",
+    "DL": "deadline",
+    "BF": "boot_failure",
+}
+#: Slurm accounting's end states (sacct's State)
+_ACCOUNTED_CAUSES = {
+    "TIMEOUT": "time_limit",
+    "CANCELLED": "cancelled",
+    "OUT_OF_MEMORY": "out_of_memory",
+    "NODE_FAIL": "node_failure",
+    "PREEMPTED": "preempted",
+    "DEADLINE": "deadline",
+    "BOOT_FAIL": "boot_failure",
+}
+_PSIJ_FINAL = frozenset({"COMPLETED", "FAILED", "CANCELED"})
+_CAUSE_WORDS = {
+    "time_limit": "its time limit",
+    "cancelled": "a cancel",
+    "out_of_memory": "running out of memory",
+    "node_failure": "a node failure",
+    "preempted": "preemption",
+    "deadline": "its deadline",
+    "boot_failure": "a node that failed to boot",
+}
+_PROVIDERS = {"slurm": "Slurm", "pbs": "PBS", "lsf": "LSF", "flux": "Flux", "tapis": "Tapis"}
+HEADLINES: dict[str, str] = {
+    "stopped": "stopped on request",
+    "time_limit": "ended at its time limit",
+    "cancelled": "was cancelled outside relay",
+    "failed": "failed",
+    "completed": "completed",
+}
+
+
+def scheduler_end(
+    provider: str,
+    native_id: str | None,
+    native_state: str | None,
+    *,
+    native_reason: str | None = None,
+    cause: str | None = None,
+    said: str | None = None,
+    basis: str = "queue",
+) -> dict[str, Any]:
+    """A scheduler's own end of a job, in JARVIS's ``jarvis.scheduler.end.v1`` shape."""
+    return {
+        "schema_version": END_SCHEMA,
+        "provider": provider,
+        "native_id": native_id,
+        "native_state": native_state,
+        "native_reason": None if native_reason in (None, "", "None") else native_reason,
+        "cause": cause,
+        "said": said[:2048] if said else None,
+        "basis": basis,
+    }
+
+
+def queue_end(
+    provider: str, native_id: str, output: str, psij_state: str, said: str | None
+) -> dict[str, Any] | None:
+    """The end the scheduler's queue shows, from PSI/J's status output; None while it runs.
+
+    For Slurm, the job's row in ``squeue -O JobArrayID,StateCompact,Reason``;
+    for any other scheduler, PSI/J's own final state.
+    """
+    if provider == "slurm":
+        for line in output.splitlines()[1:]:
+            columns = line.split()
+            if len(columns) >= 2 and columns[0] == native_id and columns[1] in _SLURM_FINAL:
+                return scheduler_end(
+                    provider,
+                    native_id,
+                    columns[1],
+                    native_reason=" ".join(columns[2:]) or None,
+                    cause=_SLURM_CAUSES.get(columns[1]),
+                    said=said,
+                )
+        return None
+    if psij_state not in _PSIJ_FINAL:
+        return None
+    return scheduler_end(
+        provider,
+        native_id,
+        psij_state,
+        cause="cancelled" if psij_state == "CANCELED" else None,
+        said=said,
+    )
+
+
+def accounted_end(native_id: str | None, state: str) -> dict[str, Any]:
+    """The end Slurm accounting gives (sacct's ``State``, such as ``TIMEOUT``)."""
+    native = state.split()[0]
+    return scheduler_end(
+        "slurm",
+        native_id,
+        native,
+        native_reason=state[len(native) :].strip() or None,
+        cause=_ACCOUNTED_CAUSES.get(native),
+        basis="accounting",
+    )
+
+
+def ending(status: JobStatus, requested: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """How a final job ended: ``how``, ``sentence`` and the facts that decided it.
+
+    ``requested`` is relay's own request to end it (the operation's
+    ``end_request``, else ``status.end_request``). ``scheduler`` is
+    ``status.scheduler_end``; ``jarvis`` is the execution record's cancel and
+    stop requests and termination, as JARVIS wrote them.
+    """
+    requested = dict(requested or status.end_request or {}) or None
+    scheduler = dict(status.scheduler_end or {}) or None
+    control: dict[str, Any] = status.control or {}
+    termination = _dict(control.get("termination"))
+    asked = _jarvis_request(control)
+    cause = (scheduler or {}).get("cause")
+    by_request = termination.get("reason") in ("stop_request", "cancel_request")
+    cancelled = status.state == JobState.CANCELLED or cause == "cancelled"
+    how: How
+    if cause == "time_limit":
+        how = "time_limit"
+    elif (requested or asked) and (cancelled or by_request):
+        how = "stopped"
+    elif cancelled:
+        how = "cancelled"
+    elif status.state == JobState.COMPLETED and not cause:
+        how = "completed"
+    else:
+        how = "failed"
+    sentence = _sentence(how, status, requested, asked, scheduler, termination)
+    return {
+        "how": how,
+        "headline": HEADLINES[how],
+        "sentence": sentence,
+        "requested": requested,
+        "scheduler": scheduler,
+        "jarvis": {key: control[key] for key in control} or None,
+        "exit_code": status.exit_code,
+    }
+
+
+def _sentence(
+    how: How,
+    status: JobStatus,
+    requested: Mapping[str, Any] | None,
+    asked: tuple[str, Mapping[str, Any]] | None,
+    scheduler: Mapping[str, Any] | None,
+    termination: Mapping[str, Any],
+) -> str:
+    said = _scheduler_said(scheduler)
+    code = status.exit_code
+    parts: list[str] = []
+    if how == "time_limit":
+        parts.append(f"It ended at its time limit: {said}.")
+        if requested:
+            parts.append(f"Relay had also asked it to end at {requested.get('at')}.")
+    elif how == "stopped":
+        if requested:
+            why = f" ({requested['why']})" if requested.get("why") else ""
+            parts.append(
+                f"It stopped on request: relay asked it to end at {requested.get('at')}{why}."
+            )
+        elif asked:
+            kind, request = asked
+            when = request.get("requested_at")
+            at = f" at {when}" if when else ""
+            parts.append(
+                f"It stopped on a request relay did not send: JARVIS recorded a {kind}{at}."
+            )
+        if said:
+            parts.append(f"{said}.")
+    elif how == "cancelled":
+        parts.append(f"It was cancelled outside relay: {said or 'the scheduler cancelled it'}.")
+    elif how == "failed":
+        if said and scheduler and scheduler.get("cause"):
+            parts.append(f"It failed: {said}.")
+        else:
+            parts.append(f"It failed with exit code {code}." if code is not None else "It failed.")
+            if said:
+                parts.append(f"{said}.")
+        if requested:
+            parts.append(f"Relay had asked it to end at {requested.get('at')}.")
+    else:
+        parts.append(f"It completed with exit code {code if code is not None else 0}.")
+        if requested:
+            parts.append(
+                f"Relay had asked it to end at {requested.get('at')}; "
+                "nothing on record shows that request ended it."
+            )
+    if jarvis := _jarvis_said(termination):
+        parts.append(jarvis)
+    return " ".join(parts)
+
+
+def _scheduler_said(scheduler: Mapping[str, Any] | None) -> str | None:
+    if not scheduler or not scheduler.get("native_state"):
+        return None
+    provider = str(scheduler.get("provider") or "the scheduler")
+    name = _PROVIDERS.get(provider, provider)
+    line = f"{name} says {scheduler['native_state']}"
+    if scheduler.get("native_reason"):
+        line += f" ({scheduler['native_reason']})"
+    cause = _CAUSE_WORDS.get(str(scheduler.get("cause") or ""))
+    if cause:
+        line += f", ended by {cause}"
+    if scheduler.get("said"):
+        line += f": {str(scheduler['said']).rstrip('.')}"
+    return line
+
+
+def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
+    """Say what JARVIS recorded about the job's termination, from its own fields."""
+    reason = termination.get("reason")
+    if not reason:
+        return None
+    signal = termination.get("signal")
+    got = {
+        "stop_request": "the stop request",
+        "cancel_request": "the cancel request",
+        "scheduler": "a signal from the scheduler",
+    }.get(str(reason), str(reason))
+    line = f"JARVIS received {got}" + (f" (SIG{signal})" if signal else "")
+    if (rc := termination.get("stop_return_code")) is not None:
+        line += f", ran ppl stop (exit {rc})"
+    ended = termination.get("child_ended")
+    child_rc = termination.get("child_return_code")
+    if ended:
+        line += {
+            "on_its_own": ", and the application ended on its own",
+            "after_term": ", and the application ended after TERM",
+            "after_kill": ", and the application was killed",
+        }.get(str(ended), f", and the application ended ({ended})")
+        if child_rc is not None:
+            line += f" with code {child_rc}"
+    elif termination.get("stop_return_code") is None:
+        line += ", and recorded nothing after it"
+    return line + "."
+
+
+def _jarvis_request(control: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]] | None:
+    for key, kind in (("stop_request", "stop request"), ("cancel_request", "cancel request")):
+        request = _dict(control.get(key))
+        if request and request.get("status") != "failed":
+            return kind, request
+    return None
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}

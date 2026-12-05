@@ -862,9 +862,17 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             outputs = with_provenance(record, outputs)
         await self._stop_hop(adapter, plan)
         message = final_message(plan, status, stopped)
-        final = status.model_copy(
-            update={"outputs": outputs, "message": message, "service_error": plan.forward_error}
-        )
+        update: dict[str, Any] = {
+            "outputs": outputs,
+            "message": message,
+            "service_error": plan.forward_error,
+        }
+        if plan.stop_requested_at is not None and status.end_request is None:
+            update["end_request"] = {
+                "at": plan.stop_requested_at.isoformat(),
+                "why": self.notes.get(plan.operation_id),
+            }
+        final = status.model_copy(update=update)
         plan.final = final.model_dump(mode="json")
         self._save(plan)
         return final

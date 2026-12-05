@@ -117,6 +117,14 @@ def _outcome(record: OperationRecord) -> str | None:
     return None
 
 
+def _end(record: OperationRecord) -> dict[str, Any] | None:
+    """How the job ended (``how``, ``headline``, ``sentence``), once it has."""
+    end = cast(dict[str, Any], (record.result or {}).get("end") or {})
+    if not record.state.final or not end:
+        return None
+    return {key: end.get(key) for key in ("how", "headline", "sentence")}
+
+
 def _state(record: OperationRecord, outcome: str | None, *, service: bool) -> str:
     phase = _phase(record)
     if phase == "planned":
@@ -484,6 +492,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "scheduler": plan.get("scheduler") or _scheduler(service, record),
         "phase": phase,
         "outcome": outcome,
+        "end": _end(record),
         "partition": plan.get("partition")
         or (charge.queue if charge else None)
         or queue.get("partition"),
@@ -584,6 +593,7 @@ def command_snapshot(
         "scheduler": (offer or {}).get("scheduler"),
         "phase": "planned",
         "outcome": None,
+        "end": None,
         "partition": (offer or {}).get("queue"),
         "account": None,
         "qos": None,

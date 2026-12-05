@@ -248,7 +248,8 @@ def test_a_stop_says_how_the_job_ended() -> None:
     accepted = {"stop_request": {"status": "accepted"}}
     stopped = {"state": "completed", "return_code": 0, "metadata": accepted}
     assert record_status(stopped).state == JobState.COMPLETED
-    assert record_status(stopped).message == "stopped: JARVIS ran ppl stop and the job ended"
+    # How it ended is the operation's end (clio_relay.jobs.endings), from its facts.
+    assert record_status(stopped).message is None
     reason = "no package in the pipeline declares a stop"
     stop = {"status": "fallback_cancel", "reason": reason}
     cancelled = {"state": "canceled", "metadata": {"stop_request": stop, "cancel_request": {}}}
