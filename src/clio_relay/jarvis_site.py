@@ -119,59 +119,81 @@ def pin_words(pin: str) -> str:
     return f"{said} with clio-jarvis {ref[:12]}" if ref else said
 
 
-def _said_ref(value: str, width: int) -> str:
-    return value[:width] if re.fullmatch(r"[0-9a-f]{40}", value) else value
-
-
-def pin_change(unset: Unset) -> str:
-    """What moving the root from ``unset.at`` to ``unset.want`` changes, part by part."""
-    want = pin_parts(unset.want)
-    at = pin_parts(unset.at) if unset.at else {"jarvis_cd": "", "clio_jarvis": ""}
-    said: list[str] = []
-    for name, key, width in (("jarvis-cd", "jarvis_cd", 8), ("clio-jarvis", "clio_jarvis", 12)):
-        old, new = at[key], want[key]
-        if not new:
-            continue
-        if old == new:
-            said.append(f"{name} {_said_ref(old, width)} unchanged")
-        elif old:
-            said.append(f"{name} {_said_ref(old, width)} → {_said_ref(new, width)}")
-        else:
-            said.append(f"{name} {_said_ref(new, width)} (new)")
-    return ", ".join(said)
-
-
 def root_sentence(site: str, unset: Unset) -> str:
-    """The true sentence about ``site``'s JARVIS root: where it is, and what setup makes it."""
+    """The true sentence about ``site``'s JARVIS: what is there, and what setup adds.
+
+    Each pin is an install of its own (:mod:`clio_relay.jarvis_installs`): setting this
+    relay's up leaves another pin's install as it is for the relays and jobs using it.
+    """
+    want = pin_words(unset.want)
     if unset.at:
         return (
-            f"JARVIS is on {site} at {pin_words(unset.at)}; relay updates it to "
-            f"{pin_words(unset.want)}"
+            f"{site} has JARVIS at {pin_words(unset.at)}, not at this relay's {want}; relay "
+            "sets its own up beside it and leaves that one as it is"
         )
-    want = pin_words(unset.want)
     return f"{site} has no JARVIS root that relay set up; relay sets one up at {want}"
 
 
-HOME_LINES = r"""case $home in
+INSTALL_FUNCTIONS = r"""relay_install() (
+  [ -n "$2" ] || exit 1
+  for d in "$1/jarvis-cd/current" "$1/jarvis-cd/installs"/*; do
+    [ "$(head -n 1 "$d/root/relay.pin" 2>/dev/null)" = "$2" ] || continue
+    d=$(cd -P "$d" 2>/dev/null && pwd) || continue
+    date +%s > "$d/relay.used" 2>/dev/null || :
+    printf '%s\n' "$d"
+    exit 0
+  done
+  exit 1
+)
+relay_pick() {
+  if cur=$(relay_install "$1" "$2"); then return 0; fi
+  cur=
+  if [ -n "$2" ] && [ "$(head -n 1 "$1/jarvis/relay.pin" 2>/dev/null)" = "$2" ]; then
+    date +%s > "$1/jarvis/relay.used" 2>/dev/null || :
+    return 0
+  fi
+  cur=$(cd -P "$1/jarvis-cd/current" 2>/dev/null && pwd) || cur=
+}
+"""
+"""How every relay finds its own JARVIS install on a site, by its pin, never by a shared link.
+
+``relay_install HOME WANT`` prints the real path of the install under
+``HOME/jarvis-cd`` whose root's ``relay.pin`` says ``WANT``
+(:func:`site_pin`), and stamps it ``relay.used`` (epoch seconds), so setup's clean keeps an
+install a relay still uses (:data:`clio_relay.jarvis_installs.CLEAN_FUNCTIONS`); it exits 1
+when there is none. ``relay_pick HOME WANT`` sets ``$cur`` to that install; to empty when the
+root set up before installs had directories (``HOME/jarvis``) is at ``WANT``; else, with
+nothing at ``WANT``, to the install ``jarvis-cd/current`` names, or empty, so the caller
+reads the pin the site does have there and refuses (``current`` is the link relays before
+2.0.0a119 resolve; no relay moves it any more once it exists).
+"""
+
+HOME_LINES = (
+    r"""case $home in
   "~") home=$HOME ;;
   "~/"*) home="$HOME/${home#??}" ;;
   /*) ;;
   *) home="$HOME/$home" ;;
 esac
-relay_resolve() {
-  if cur=$(cd -P "$home/jarvis-cd/current" 2>/dev/null && pwd); then
+"""
+    + INSTALL_FUNCTIONS
+    + r"""relay_resolve() {
+  relay_pick "$home" "$want"
+  if [ -n "$cur" ]; then
     root="$cur/root" own="$cur/bin/jarvis"
   else
-    cur= root="$home/jarvis" own="$home/bin/jarvis"
+    root="$home/jarvis" own="$home/bin/jarvis"
   fi
 }
 relay_resolve
 """
+)
 """Shell lines that make ``$home`` absolute (relative is from the home directory) and set
-``$root`` and ``$own`` to the current install's JARVIS root and ``jarvis`` program, by
-their real paths (:mod:`clio_relay.jarvis_installs`), and ``$cur`` to the install. A site
-set up before installs had their own directories has them at ``<home>/jarvis`` and
-``<home>/bin/jarvis``, and ``$cur`` is empty."""
+``$root`` and ``$own`` to the JARVIS root and ``jarvis`` program of the install at relay's
+pin ``$want``, by their real paths (:data:`INSTALL_FUNCTIONS`), and ``$cur`` to the install.
+A site set up before installs had their own directories has them at ``<home>/jarvis`` and
+``<home>/bin/jarvis``, and ``$cur`` is empty. With no install at ``$want`` they name what
+the site has, whose pin is not ``$want``, so the caller refuses or sets ``$want`` up."""
 
 DIGEST_FUNCTIONS = r"""relay_hash() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64

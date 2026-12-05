@@ -187,11 +187,12 @@ same way.
 
 ## The site's JARVIS root and its packages
 
-Each site has one current JARVIS install of relay's, and every JARVIS call
-relay makes there runs its `jarvis` with `JARVIS_ROOT` set to its root. Your
-own `~/.ppi-jarvis` is never touched. Each install sits in a directory of its
-own, `<site home>/jarvis-cd/installs/<key>`, keyed by the pins it holds, and
-`<site home>/jarvis-cd/current` points to the one new calls use. All of them
+Each relay finds its own JARVIS install on the site by its pins, and every
+JARVIS call relay makes there runs its `jarvis` with `JARVIS_ROOT` set to its
+root. Your own `~/.ppi-jarvis` is never touched. Each install sits in a
+directory of its own, `<site home>/jarvis-cd/installs/<key>`, keyed by the pins
+it holds, so relays of different versions on one site home each run their own
+at once and none moves another's. All of them
 share the site's JARVIS state, `<site home>/jarvis`: the pipelines and, unless
 the site names an outputs directory, the runs' outputs. Setting a site up takes
 four steps, which relay runs as one script after you approve them:
@@ -203,7 +204,7 @@ four steps, which relay runs as one script after you approve them:
 2. `jarvis init` of the install's root on the site's JARVIS state, then
    `jarvis repo rm builtin`: jarvis-cd's own packages are never listed or run.
 3. clio-jarvis, cloned into the root at relay's pinned ref (`jarvis repo add`),
-   and your own repositories the previous root registered.
+   and your own repositories the site's other root registered.
 4. clio-jarvis's Python requirements (below), installed into the install's venv.
    Your own repositories' requirements are installed only when a run of their
    package is approved.
@@ -213,13 +214,15 @@ is not set up, or is at other pins, refuses and names that step, and
 `describe(site=...)` reports `jarvis.set_up` with the root and the jarvis-cd
 pin, or `set_up: false` with the same step, the pins the root holds in `at`
 (null when there is no root) and the true sentence in `state`. Two setups at
-once share a lock, and a root already at the pins
-is reused. Only then does `current` move to the new install: a job submitted
-before keeps running the JARVIS it was submitted with, for its stop and
-teardown too, and later setups remove an old install once it has been retired
-for a day, no process on the site's login host uses it and JARVIS says every
-execution recorded against it has ended. `site clean` removes the installs
-with the rest of relay's deployment.
+once share a lock, and an install already at the pins is reused. Setting up
+one relay's pins leaves every other install as it is: a job keeps running the
+JARVIS it was submitted with, for its stop and teardown too, and another
+relay keeps its own. A later setup removes an install only once no relay has
+used it for 14 days, no process on the site's login host uses it and JARVIS
+says every execution recorded against it has ended.
+`<site home>/jarvis-cd/current` is kept for relays before 2.0.0a119, which
+read only it: setup makes it when there is none and never moves it. `site
+clean` removes the installs with the rest of relay's deployment.
 
 The packages `run` takes are the ones the root holds, named
 `<repository>.<package>`. Relay lists them on the site, through the adapter's
