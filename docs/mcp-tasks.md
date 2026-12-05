@@ -176,7 +176,10 @@ record), `failed` or `completed`; `headline` says that in words, and
 own end state decides first (Slurm's `TO`, for example), then relay's record
 that it asked the job to end and JARVIS's record of a stop or cancel request
 and the termination it saw. The operation's `result.end` keeps the facts that
-decided it (`requested`, `scheduler`, `jarvis`, `exit_code`).
+decided it (`requested`, `scheduler`, `jarvis`, `exit_code`). The operation's
+state follows `how`: `stopped` and `cancelled` end it `cancelled`, even when
+the job exits 0 after the request; `time_limit` and `failed` end it `failed`;
+`completed` ends it `completed`. The state's history notes the sentence.
 
 On a guarded site, the ask for a command that submits a job carries a card
 too, before any operation exists: `kind` is `exec_plan`, `operation_id` and

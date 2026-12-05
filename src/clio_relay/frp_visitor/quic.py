@@ -5,10 +5,17 @@ client end, as frp 0.69.1's ``QUICTunnelSession`` dials it: ALPN ``frp``, no
 certificate check (the peer's certificate is self-signed and new each time; the
 punch itself proved the peer knows the secret key, and ``useEncryption`` adds
 the stream crypto on top), a 30 s idle timeout and a 10 s keepalive. Each
-connection the visitor carries is one bidirectional stream, with nothing sent
-on it before the user's own bytes.
+connection the visitor carries is one bidirectional stream.
 
-Two things differ from a plain aioquic client, both for durability:
+A QUIC stream exists for the peer only once a frame names it, and frpc's end
+accepts it, and dials the service, only then. aioquic sends nothing on a new
+stream until there are bytes to send, so a service that speaks first (a mail or
+database server, VNC, an sshd banner) would wait for a client that is waiting
+for it. Each stream is therefore announced as it opens with an empty STREAM
+frame, sent again if it is lost; no byte reaches the service before the user's
+own, and the connection behaves as it does over STCP.
+
+These differ from a plain aioquic client, all for durability:
 
 - The tunnel reads the socket itself instead of through an asyncio datagram
   transport. On Windows a UDP socket reports an earlier datagram's "port
@@ -40,11 +47,13 @@ from collections.abc import Buffer, Callable
 from typing import Any, cast
 
 from aioquic.asyncio.protocol import QuicConnectionProtocol
+from aioquic.buffer import size_uint_var
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import MAX_WINDOW_GROWTH, QuicConnection
 from aioquic.quic.events import ConnectionTerminated, QuicEvent, StreamDataReceived
 from aioquic.quic.exceptions import QuicError
-from aioquic.quic.packet_builder import QuicPacketBuilder
+from aioquic.quic.packet import QuicFrameType
+from aioquic.quic.packet_builder import QuicDeliveryState, QuicPacketBuilder
 from aioquic.quic.recovery import QuicPacketSpace
 from aioquic.quic.stream import QuicStream
 
@@ -110,6 +119,9 @@ class _PacedConnection(QuicConnection):
     it fails the raise waits (``withheld``) until a read sends it. Only the raise
     is held: a limit already decided, or one to send again after a loss, still
     goes out.
+
+    It also announces each stream the visitor opens (``announce``), so the peer
+    sees it before any byte is written.
     """
 
     def __init__(self, configuration: QuicConfiguration) -> None:
@@ -123,6 +135,45 @@ class _PacedConnection(QuicConnection):
             )
         self.unread: dict[int, int] = {}
         self.withheld = False
+        self.announcing: set[int] = set()
+        """Streams whose empty opening frame is still to be sent."""
+
+    def announce(self, stream_id: int) -> None:
+        """Open ``stream_id`` for the peer now, before either side has a byte to send."""
+        self.send_stream_data(stream_id, b"")
+        self._queue_announce(self._streams[stream_id])
+
+    def _queue_announce(self, stream: QuicStream) -> None:
+        if stream.stream_id is None or stream.sender.highest_offset:
+            return
+        self.announcing.add(stream.stream_id)
+        # Asks aioquic to visit the stream on its next packet; nothing is pending yet.
+        stream.sender.buffer_is_empty = False
+
+    def _announced(self, delivery: QuicDeliveryState, stream: QuicStream) -> None:
+        if delivery == QuicDeliveryState.LOST and not stream.is_finished:
+            self._queue_announce(stream)
+
+    def _write_stream_frame(
+        self,
+        builder: QuicPacketBuilder,
+        space: QuicPacketSpace,
+        stream: QuicStream,
+        max_offset: int,
+    ) -> int:
+        sid = stream.stream_id
+        if sid is not None and sid in self.announcing:
+            self.announcing.discard(sid)
+            if not stream.sender.highest_offset:
+                buf = builder.start_frame(
+                    QuicFrameType.STREAM_BASE | 2,
+                    capacity=3 + size_uint_var(sid),
+                    handler=self._announced,
+                    handler_args=(stream,),
+                )
+                buf.push_uint_var(sid)
+                buf.push_uint16(0x4000)
+        return super()._write_stream_frame(builder, space, stream, max_offset)
 
     def track(self, stream_id: int) -> None:
         """Count what ``stream_id`` delivers until the visitor reads it."""
@@ -190,8 +241,10 @@ _FLOW_STATE = (
     "_local_max_data_window",
     "_write_connection_limits",
     "_write_stream_limits",
+    "_write_stream_frame",
+    "_streams",
 )
-"""The aioquic flow control ``_PacedConnection`` steers; checked when a tunnel opens."""
+"""The aioquic internals ``_PacedConnection`` steers; checked when a tunnel opens."""
 
 
 class _Protocol(QuicConnectionProtocol):
@@ -318,7 +371,10 @@ class QuicTunnel:
         if not self.alive:
             raise ConnectionResetError("the direct path's tunnel is closed")
         reader, writer = await self._protocol.create_stream()
-        self._protocol.paced.track(int(writer.get_extra_info("stream_id")))
+        stream_id = int(writer.get_extra_info("stream_id"))
+        self._protocol.paced.track(stream_id)
+        self._protocol.paced.announce(stream_id)
+        self._protocol.transmit()
         return QuicPipe(self._protocol, reader, writer)
 
     async def check(self, timeout: float = 5.0) -> None:

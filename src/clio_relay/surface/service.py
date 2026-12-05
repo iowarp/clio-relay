@@ -98,6 +98,15 @@ _JOB_TO_OPERATION = {
     JobState.FAILED: OperationState.FAILED,
     JobState.CANCELLED: OperationState.CANCELLED,
 }
+#: The final state of an operation, from how its job ended (:func:`endings.ending`):
+#: a job a request stopped is cancelled even when it exits 0.
+_END_TO_OPERATION = {
+    "stopped": OperationState.CANCELLED,
+    "cancelled": OperationState.CANCELLED,
+    "time_limit": OperationState.FAILED,
+    "failed": OperationState.FAILED,
+    "completed": OperationState.COMPLETED,
+}
 
 
 def _job_name(adapter: BaseAdapter[Any], operation_id: str) -> str | None:
@@ -851,11 +860,13 @@ class RelayService:
             record = self.operation(operation_id)
             if record.state.final:
                 return record
-            record.move(_JOB_TO_OPERATION[status.state], status.message)
+            result = dict(record.result or {})
+            end = endings.ending(status, result.get("end_request")) if status.state.final else None
+            state = _END_TO_OPERATION[end["how"]] if end else _JOB_TO_OPERATION[status.state]
+            record.move(state, end["sentence"] if end else status.message)
             record.exit_code = status.exit_code
             status = marked_status(record, status)
             record.outputs = status.outputs
-            result = dict(record.result or {})
             result["observed_at"] = status.observed_at.isoformat()
             result["native_state"] = status.native_state
             result.pop("observation_failed_at", None)
@@ -883,8 +894,7 @@ class RelayService:
                 result.pop(key, None)
                 if getattr(status, key):
                     result[key] = status.model_dump(mode="json", include={key})[key]
-            if status.state.final:
-                end = endings.ending(status, result.get("end_request"))
+            if end is not None:
                 result["end"] = end
                 said = status.message
                 result["message"] = (
