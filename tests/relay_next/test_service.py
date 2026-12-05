@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from clio_relay.adapters.hooks import Ask, ask_text, split_question
+from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason, declined_outcome
 from clio_relay.jobs.spec import JobAttributes, JobSpec
@@ -279,6 +280,23 @@ async def test_cancel_a_running_job(relay_paths: RelayPaths) -> None:
     record = await service.start_run("fx", JobSpec(executable="sleep", arguments=["300"]))
     cancelled = await service.cancel(record.operation_id)
     assert cancelled.state == OperationState.CANCELLED
+
+
+async def test_a_job_that_exits_0_on_relays_stop_ends_cancelled(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def end(self: FixtureAdapter, handle: JobHandle) -> JobStatus:
+        return JobStatus(state=JobState.COMPLETED, exit_code=0)
+
+    monkeypatch.setattr(FixtureAdapter, "end", end)
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    record = await service.start_run("fx", JobSpec(executable="sleep", arguments=["300"]))
+    stopped = await service.cancel(record.operation_id)
+    assert stopped.state == OperationState.CANCELLED
+    assert stopped.result is not None and stopped.result["end"]["how"] == "stopped"
+    assert stopped.history[-1].note == stopped.result["end"]["sentence"]
+    await service.close()
 
 
 async def test_sign_in_page_completes_the_url_ask(relay_paths: RelayPaths) -> None:
