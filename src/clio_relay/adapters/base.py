@@ -104,6 +104,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from clio_relay.adapters.site_files import Kind, SiteFiles
 from clio_relay.jobs.content import ContentStore
+from clio_relay.jobs.endings import ending_window, stopping_line
 from clio_relay.jobs.handles import (
     STALL_S,
     Endpoint,
@@ -556,17 +557,26 @@ class BaseAdapter[ConfigT: BaseModel]:
         then waits up to :data:`STOP_WAIT_S` for the job to exit and release its
         allocation. JARVIS itself cancels a job that has not started, or whose
         packages declare no ``stop()``. An adapter without :meth:`stop`, a stop
-        that fails, or a job still running after the wait is cancelled.
+        that fails, or a job still running after the wait is cancelled. A job
+        whose package said how long its application needs to end
+        (:func:`~clio_relay.jobs.endings.ending_window`) is not cancelled: JARVIS
+        waits for it, capped by the job's own limit, and the status says so.
         """
         try:
             status = await self.stop(handle)
             deadline = time.monotonic() + STOP_WAIT_S
             while not status.state.final and time.monotonic() < deadline:
+                if (window := ending_window(status, STOP_WAIT_S)) is not None:
+                    return status.model_copy(update={"message": stopping_line(window)})
                 await asyncio.sleep(2.0)
                 status = await self.status(handle)
         except Refusal:
             return await self.cancel(handle)
-        return status if status.state.final else await self.cancel(handle)
+        if status.state.final:
+            return status
+        if (window := ending_window(status, STOP_WAIT_S)) is not None:
+            return status.model_copy(update={"message": stopping_line(window)})
+        return await self.cancel(handle)
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
         """Return the plan of the package job :meth:`run` would submit, submitting nothing.

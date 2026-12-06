@@ -188,6 +188,10 @@ directories made before the submit, and the bound interpreter and
    `jarvis ppl stop` before it ends; relay waits for it, then runs
    `jarvis execution cancel` if the job still runs. JARVIS cancels a job still
    waiting in the queue, or one whose packages declare no stop, instead.
+   A package whose stop says how long its application needs to end cleanly
+   (JARVIS's `stopping_within`, such as the time to its next checkpoint flush)
+   is not cancelled: JARVIS waits until that deadline, capped by the job's own
+   limit, and `status` reads "stopping: ... said it ends by ...".
    `status` shows what JARVIS recorded about either request. Relay never runs
    `scancel` itself.
 

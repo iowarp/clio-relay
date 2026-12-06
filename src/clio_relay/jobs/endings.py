@@ -15,6 +15,7 @@ text; the scheduler's and JARVIS's own words pass through as they said them.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from typing import Any, Literal, cast
 
@@ -178,7 +179,9 @@ def ending(
     ``requested`` is relay's own request to end it (the operation's
     ``end_request``, else ``status.end_request``). ``scheduler`` is
     ``status.scheduler_end``; ``jarvis`` is the execution record's cancel and
-    stop requests and termination, as JARVIS wrote them. A failed job whose
+    stop requests and termination, as JARVIS wrote them. A stopped job says how
+    far it got and whether it wrote a checkpoint in JARVIS's own sentence
+    (``metadata.stopped``), when JARVIS wrote one. A failed job whose
     pipeline step failed (:func:`failed_step`) says so first, in JARVIS's words:
     its record's error and the step's own exit, then the exit code and the
     scheduler's end. ``recorded_progress`` is the progress relay kept.
@@ -202,7 +205,8 @@ def ending(
         how = "completed"
     else:
         how = "failed"
-    sentence = _sentence(how, status, requested, asked, scheduler, termination)
+    stopped = _dict(control.get("stopped")) if how == "stopped" else {}
+    sentence = _sentence(how, status, requested, asked, scheduler, termination, stopped)
     step = failed_step(status, recorded_progress) if how == "failed" else None
     if step is not None:
         sentence = f"{_step_said(step, status.message)} {sentence}"
@@ -234,6 +238,7 @@ def _sentence(
     asked: tuple[str, Mapping[str, Any]] | None,
     scheduler: Mapping[str, Any] | None,
     termination: Mapping[str, Any],
+    stopped: Mapping[str, Any] | None = None,
 ) -> str:
     said = _scheduler_said(scheduler)
     code = status.exit_code
@@ -275,7 +280,9 @@ def _sentence(
                 f"Relay had asked it to end at {requested.get('at')}; "
                 "nothing on record shows that request ended it."
             )
-    if jarvis := _jarvis_said(termination):
+    if stopped and stopped.get("sentence"):
+        parts.append(f"JARVIS says: {str(stopped['sentence']).rstrip('.')}.")
+    elif jarvis := _jarvis_said(termination):
         parts.append(jarvis)
     return " ".join(parts)
 
@@ -322,7 +329,50 @@ def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
             line += f" with code {child_rc}"
     elif termination.get("stop_return_code") is None:
         line += ", and recorded nothing after it"
+    if termination.get("cancelled_during_stop"):
+        line += "; a cancel arrived while it was stopping"
     return line + "."
+
+
+def stop_window(control: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The stop window JARVIS recorded, while the job ends on its own, else None.
+
+    A package's ``stop()`` may say how long its application needs to end cleanly
+    (``Pkg.stopping_within``); JARVIS's job entry records the latest deadline as
+    ``termination.stop_window`` and waits for it, capped by the job's own limit,
+    before it signals the application. Until then the job is ending, and a caller
+    does not cancel it.
+    """
+    termination = _dict((control or {}).get("termination"))
+    window = _dict(termination.get("stop_window"))
+    until = window.get("until_epoch")
+    if not isinstance(until, int | float) or isinstance(until, bool):
+        return None
+    if termination.get("stopped_at") or termination.get("cancelled_during_stop"):
+        return None
+    return window
+
+
+def ending_window(status: JobStatus, grace_s: float) -> dict[str, Any] | None:
+    """The job's live stop window, while its deadline plus ``grace_s`` has not passed.
+
+    Past that, JARVIS's own escalation has not ended the job, and a caller's
+    usual cancel applies again.
+    """
+    window = stop_window(status.control)
+    if window is None or time.time() > float(window["until_epoch"]) + grace_s:
+        return None
+    return window
+
+
+def stopping_line(window: Mapping[str, Any]) -> str:
+    """Say that the application is ending and by when, in the package's own reasons."""
+    named: list[str] = []
+    for package, declared in sorted(_dict(window.get("packages")).items()):
+        reason = _dict(declared).get("reason")
+        named.append(f"{package}" + (f" ({reason})" if reason else ""))
+    who = ", ".join(named) or "the application"
+    return f"stopping: {who} said it ends by {window.get('until')}; JARVIS waits for it"
 
 
 def _jarvis_request(control: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]] | None:

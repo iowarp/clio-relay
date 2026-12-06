@@ -123,7 +123,11 @@ nor the agent spell out where relay puts the job.
 `cancel` of a package run first asks JARVIS to stop the execution
 (`jarvis execution stop`), so the job runs its packages' own stop (`ppl stop`)
 and exits; relay waits up to two minutes for it to end and release its nodes,
-then cancels it (`jarvis execution cancel`) if it has not. JARVIS cancels at
+then cancels it (`jarvis execution cancel`) if it has not. When a package's
+stop says how long its application needs to end cleanly, relay leaves the job
+to JARVIS, which waits until that deadline (never past the job's own limit),
+and the job's ending says how far it got and whether it wrote a final
+checkpoint. JARVIS cancels at
 once a job that has not started, or whose packages declare no stop of their
 own. A package started as a service (such as pvserver) is stopped the same way.
 A run with `pilot: true` is a short sizing run: its card says it ends when its
