@@ -142,7 +142,7 @@ host:
 | `login_limits` | What the login hop may use: `cpu_quota_percent`, `memory_mb`, `address_space_mb` and `cpu_s`. |
 | `path` | `auto` (the default) uses frp when a rendezvous host is set and frp can work: the site has an `frpc` or `frpc_binary`, relay's visitor speaks the transport, and the token reads. Otherwise it uses `ssh -L`. `frp` or `ssh` forces one. |
 | `stun_server` | The STUN server for this site's frp client, when the site can't reach the rendezvous one. |
-| `stop_grace_s` | Seconds a service gets to write its final files after a stop. 30 by default. |
+| `stop_grace_s` | Seconds a service gets to write its final files after a stop. 30 by default. A package that says how long its application needs (JARVIS's `stopping_within`) gets that time instead, up to the job's own limit. |
 
 The login hop asks for a password that only relay and your jobs have, and only
 connects to the rendezvous host, so other users on the login node can't use it

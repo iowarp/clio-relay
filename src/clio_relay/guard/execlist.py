@@ -2,7 +2,8 @@
 
 ``exec`` on a guarded site takes an argument list, never a shell string, and
 runs only commands that read: file listing and reading, scheduler queries,
-module queries, quota queries, Spack queries (find, info, spec) and JARVIS
+a node's own state (memory, CPUs, NUMA, sockets, interfaces), module queries,
+quota queries, Spack queries (find, info, spec) and JARVIS
 read commands. A command is checked
 argument by argument; relay quotes each argument, so no character in one can
 start a second command.
@@ -22,13 +23,16 @@ _PLAIN_TOOLS = frozenset(
         "cat",
         "df",
         "du",
+        "free",
         "grep",
         "head",
         "hostname",
         "id",
         "ls",
+        "lscpu",
         "md5sum",
         "nproc",
+        "numastat",
         "pwd",
         "quota",
         "readlink",
@@ -37,10 +41,14 @@ _PLAIN_TOOLS = frozenset(
         "stat",
         "tail",
         "uname",
+        "uptime",
         "wc",
         "whoami",
     }
 )
+"""Programs that only read whatever their arguments: files, and a node's own
+state (``free``, ``lscpu``, ``numastat``, ``uptime``; ``cat`` reads ``/proc``
+and ``/sys``)."""
 
 _FIND_ACTIONS = frozenset(
     {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -136,6 +144,50 @@ def _sacctmgr(arguments: Sequence[str]) -> str | None:
 def _pbsnodes(arguments: Sequence[str]) -> str | None:
     bad = [item for item in arguments if item in _PBSNODES_CHANGES]
     return f"pbsnodes {bad[0]} changes a node" if bad else None
+
+
+def _ss(arguments: Sequence[str]) -> str | None:
+    for item in arguments:
+        if item.startswith("--"):
+            if item.partition("=")[0] in ("--kill", "--diag"):
+                return f"ss {item.partition('=')[0]} closes sockets or writes a file"
+        elif item.startswith("-") and ("K" in item or "D" in item):
+            return "ss -K closes sockets and -D writes a file"
+    return None
+
+
+_IP_OBJECTS = frozenset(
+    {"address", "addr", "a", "link", "l", "route", "r", "ro", "neighbour", "neighbor", "neigh"}
+)
+_IP_SHOWS = frozenset({"show", "sh", "list", "ls", "lst"})
+_IP_OPTIONS = frozenset(
+    {
+        *("s", "stats", "statistics", "d", "details", "br", "brief", "j", "json"),
+        *("p", "pretty", "o", "oneline", "c", "color", "h", "human", "r", "resolve"),
+        *("4", "6", "0"),
+    }
+)
+
+
+def _ip(arguments: Sequence[str]) -> str | None:
+    index = 0
+    while index < len(arguments) and arguments[index].startswith("-"):
+        if arguments[index].lstrip("-").partition("=")[0] not in _IP_OPTIONS:
+            return f"ip {arguments[index]} is not allowed here"
+        index += 1
+    rest = arguments[index:]
+    if not rest or rest[0] not in _IP_OBJECTS or (len(rest) > 1 and rest[1] not in _IP_SHOWS):
+        return "only `ip addr|link|route|neigh [show]` reads"
+    return None
+
+
+_NUMACTL_READS = frozenset({"-H", "--hardware", "-s", "--show"})
+
+
+def _numactl(arguments: Sequence[str]) -> str | None:
+    if not arguments or set(arguments) - _NUMACTL_READS:
+        return "only `numactl -H` and `numactl -s` read; numactl otherwise runs a program"
+    return None
 
 
 def _lfs(arguments: Sequence[str]) -> str | None:
@@ -237,8 +289,11 @@ PLAIN = _PLAIN_TOOLS | frozenset(
 RESTRICTED: dict[str, Check] = {
     "file": _file,
     "find": _find,
+    "ip": _ip,
     "lfs": _lfs,
     "module": _module,
+    "numactl": _numactl,
+    "ss": _ss,
     **{
         program: check
         for queries in SCHEDULER_READS.values()

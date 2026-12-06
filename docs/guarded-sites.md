@@ -123,7 +123,11 @@ nor the agent spell out where relay puts the job.
 `cancel` of a package run first asks JARVIS to stop the execution
 (`jarvis execution stop`), so the job runs its packages' own stop (`ppl stop`)
 and exits; relay waits up to two minutes for it to end and release its nodes,
-then cancels it (`jarvis execution cancel`) if it has not. JARVIS cancels at
+then cancels it (`jarvis execution cancel`) if it has not. When a package's
+stop says how long its application needs to end cleanly, relay leaves the job
+to JARVIS, which waits until that deadline (never past the job's own limit),
+and the job's ending says how far it got and whether it wrote a final
+checkpoint. JARVIS cancels at
 once a job that has not started, or whose packages declare no stop of their
 own. A package started as a service (such as pvserver) is stopped the same way.
 A run with `pilot: true` is a short sizing run: its card says it ends when its
@@ -212,7 +216,11 @@ only commands that read:
   `bqueues`, `busers`, `lshosts`, `lsload`. Flux: `flux jobs`, `flux job
   info|eventlog|status|last|id`, `flux resource list|status|info`, `flux queue
   list|status`, `flux overlay status`, `flux pstree`, `flux uptime`;
-- the machine: `hostname`, `uname`, `nproc`, `whoami`, `id`;
+- the machine: `hostname`, `uname`, `nproc`, `whoami`, `id`, and a node's own
+  state: `lscpu`, `free`, `uptime`, `numastat`, `numactl -H|-s`, `ip
+  addr|link|route|neigh [show]`, `ss` (without `-K`, which closes sockets,
+  or `-D`, which writes a file), and `cat` of `/proc` and `/sys`. Inside a
+  job, `srun --jobid=<job> --overlap` runs any of these on the job's nodes;
 - modules and quotas: `module avail`, `module list`, `module spider`, ...,
   `quota`, `lfs quota`;
 - JARVIS reads: `jarvis ppl list`, `ppl status`, `repo list`, `pkg readme`,

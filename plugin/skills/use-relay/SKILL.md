@@ -29,7 +29,9 @@ freely, in planning too, and keep `exec`, `files` and `packages` for changes.
 - `exec_read` runs one read-only command, given as an argument list with no
   shell: listings and file reads (`ls`, `cat`, `head`, `tail`, `grep`,
   `stat`, `du`, `df`), the scheduler (`squeue`, `sinfo`, `sacct`,
-  `scontrol show`), the machine (`hostname`, `nproc`, `uname`), modules and
+  `scontrol show`), the machine (`hostname`, `nproc`, `uname`, `lscpu`,
+  `free`, `uptime`, `numactl -H`, `numastat`, `ip addr`, `ss`, and `cat` of
+  `/proc` and `/sys`), modules and
   quotas, Spack queries (`spack find`, `spack info`) and the JARVIS reads
   below. Anything else is refused with `policy_refused` and the next step
   `exec`.

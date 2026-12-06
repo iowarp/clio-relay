@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from clio_relay.adapters.hooks import service_choices as choices_of
+from clio_relay.jobs.endings import ending_window, stopping_line
 from clio_relay.jobs.handles import (
     Endpoint,
     ExecResult,
@@ -253,6 +254,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 status = await adapter.status(handle)
                 if status.state.final:
                     return await self._finish(plan, adapter, status)
+                if (window := ending_window(status, grace)) is not None:
+                    # JARVIS waits for the application and ends it after its window;
+                    # a cancel now would cut the clean end the package asked for.
+                    self.notes[plan.operation_id] = stopping_line(window)
+                    return status.model_copy(update={"message": self.notes[plan.operation_id]})
             waited = time.monotonic() - started
             if waited > grace and time.monotonic() - last_cancel > CANCEL_RETRY_S:
                 last_cancel = time.monotonic()
