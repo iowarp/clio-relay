@@ -180,7 +180,9 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         """Cancel a job from run, or stop a service from serve, and return the
         operation as it ends. The same as run(cancel=...) and serve(stop=...).
         A job's pipeline runs its own stop first when a package declares one.
-        A pilot ends with no further ask; any other job asks the person once."""
+        A pilot ends with no further ask. Any other job asks the person once when
+        the host leaves the confirm to relay, and so does a running job on a
+        guarded site."""
         try:
             kind = relay.service.operation(operation).kind
             verb = "stop" if kind == "serve" else "cancel"

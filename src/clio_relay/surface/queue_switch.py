@@ -91,6 +91,37 @@ def _hours(seconds: float) -> str:
     return f"{hours:.0f} h" if hours >= 2 else f"{max(1, round(seconds / 60))} min"
 
 
+def _s(count: int) -> str:
+    return "" if count == 1 else "s"
+
+
+_NAMED = 12
+
+
+def _room(item: dict[str, Any]) -> str:
+    """Say how many nodes can start the job now, and which, from JARVIS's per-node read.
+
+    ``idle_nodes`` alone counts nodes the scheduler planned for other pending
+    jobs and nodes the job excludes; it is the fallback for older JARVIS.
+    """
+    nodes = item.get("startable_node_list")
+    if not isinstance(nodes, list):
+        idle = item.get("idle_nodes")
+        return f"{idle} idle node{_s(idle)}" if isinstance(idle, int) else ""
+    names = [str(node) for node in cast(list[Any], nodes)]
+    named = ", ".join(names[:_NAMED]) + (
+        f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
+    )
+    text = f"{len(names)} node{_s(len(names))} free to start it now: {named}"
+    planned = cast(list[Any], item.get("planned_nodes") or [])
+    excluded = [str(node) for node in cast(list[Any], item.get("excluded_nodes") or [])]
+    if planned:
+        text += f"; {len(planned)} more held for other pending jobs"
+    if excluded:
+        text += f"; the job excludes {', '.join(excluded)}"
+    return text
+
+
 def _what(record: OperationRecord, phase: str) -> str:
     if phase == "install":
         return "The install job"
@@ -151,11 +182,7 @@ async def consider(
                 label=f"Move to {item['partition']}",
                 description=(
                     "Has room now"
-                    + (
-                        f" ({item['idle_nodes']} idle nodes)"
-                        if isinstance(item.get("idle_nodes"), int)
-                        else ""
-                    )
+                    + (f" ({_room(item)})" if _room(item) else "")
                     + "; the same job keeps its place in relay and starts when "
                     f"{item['partition']} runs it, under that partition's limits."
                 ),
@@ -164,17 +191,17 @@ async def consider(
         ),
     ]
     names = ", ".join(
-        f"{item['partition']} ({item['idle_nodes']} idle nodes)"
-        if isinstance(item.get("idle_nodes"), int)
-        else str(item["partition"])
+        f"{item['partition']} ({_room(item)})" if _room(item) else str(item["partition"])
         for item in fitting
     )
+    needs = facts.get("nodes")
     site = service.site(record.site)
     there = str(fitting[0]["partition"]) if len(fitting) == 1 else "a partition with room"
     message = (
         f"{_what(record, phase)} {handle.native_id} waits in the {partition} queue on "
         f"{site.title}{f' ({reason})' if reason else ''}. The scheduler expects it to start "
-        f"at {start}, in about {_hours(starts_in)}. {names} "
+        f"at {start}, in about {_hours(starts_in)}. "
+        f"{f'It needs {needs} node{_s(needs)}. ' if isinstance(needs, int) else ''}{names} "
         f"{'has' if len(fitting) == 1 else 'have'} room for it now. Keep job "
         f"{handle.native_id} waiting in {partition}, or move it to {there}? Moving keeps "
         "the job and its place in relay; it starts when that partition runs it."

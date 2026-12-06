@@ -128,7 +128,11 @@ once a job that has not started, or whose packages declare no stop of their
 own. A package started as a service (such as pvserver) is stopped the same way.
 A run with `pilot: true` is a short sizing run: its card says it ends when its
 rate settles, so your yes to it covers the agent's cancel, which asks nothing
-more. Any other run's cancel asks you once.
+more. Any other run's cancel asks you once. On a guarded site that ask comes
+even when the agent's host did not ask relay to confirm, whenever the job is
+running and the site's spend rule asked for its submit: ending it gives no
+node-hours back, so the ask says how long it has run, on how many nodes, and
+the node-hours so far.
 
 A run can name several packages as one pipeline, in order, under `packages`
 instead of `package`. Each one is reviewed and pinned on its own, they share

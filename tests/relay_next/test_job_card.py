@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import mcp_types
@@ -15,6 +16,7 @@ from fastmcp_tasks.client import (
 )
 
 from clio_relay.adapters.hooks import ASK_META, CHOICE_META, ask_text
+from clio_relay.jobs.handles import JobHandle
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface import confirm, held_services, job_card
@@ -287,6 +289,52 @@ def test_a_flagged_cancel_asks_once_with_the_card(
     params = _the_card(person)
     assert params.message.startswith("Cancel op_")
     assert _job_on(params, mode, rounds)["phase"] in ("queued", "running")
+
+
+def test_a_guarded_sites_running_job_asks_before_its_cancel(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unflagged, the end of a running job on a guarded site still asks, with what it ends."""
+    add_site(relay_paths, policy="guarded", spend="always")
+    service = RelayService(relay_paths)
+    started = datetime.now(UTC) - timedelta(minutes=72)
+    record = OperationRecord(
+        operation_id="op_held",
+        kind="run",
+        site="fx",
+        adapter="fixture",
+        spec=LONG,
+        spec_digest="d",
+        state=OperationState.RUNNING,
+        handle=JobHandle(adapter="fixture", native_id="30561"),
+        result={
+            "started_at": started.isoformat(),
+            "charge": {"site": "fx", "nodes": 9, "node_hours": 63.0},
+        },
+    )
+    service.operations.put(record.operation_id, record)
+    ended: list[str] = []
+
+    async def _cancel(self: RelayService, operation_id: str) -> OperationRecord:
+        ended.append(operation_id)
+        found = self.operation(operation_id)
+        found.move(OperationState.CANCELLED)
+        self.operations.put(operation_id, found)
+        return found
+
+    monkeypatch.setattr(RelayService, "cancel", _cancel)
+    person = Person()
+
+    async def scenario() -> None:
+        async with _client(create_server(relay_paths), "legacy", person) as client:
+            result = await client.call_tool("cancel", {"operation": "op_held"})
+            assert _structured(result)["state"] == "cancelled"
+
+    asyncio.run(scenario())
+    message = _the_card(person).message
+    assert "scheduler job 30561" in message and "1 h 12 min on 9 nodes" in message
+    assert "10.8 node-hours" in message and "guarded" in message
+    assert ended == ["op_held"]
 
 
 def test_the_card_folds_the_running_services_choice(relay_paths: RelayPaths) -> None:

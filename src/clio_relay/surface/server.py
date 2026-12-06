@@ -496,12 +496,14 @@ class RelayServer:
     async def cancel_call(
         self, ctx: Context, operation_id: str, verb: str, *, flagged: bool
     ) -> ToolResult | InputRequiredToolResult:
-        """Cancel or stop; a flagged call asks the person once first, with the job's card.
+        """Cancel or stop. Asks the person once first, with the job's card, when the host
+        left the confirm to relay or the call ends a running job on a guarded site.
 
         A pilot's cancel asks nothing: the person's yes to the pilot covered its end.
         """
         record = self.service.operation(operation_id)
-        if not flagged or record.state.final or confirm.covered_by_run(record):
+        guarded = confirm.guarded_end(self.service, record)
+        if (not flagged and not guarded) or record.state.final or confirm.covered_by_run(record):
             result = record_result(self.service, await self.service.cancel(operation_id))
             if flagged:
                 result.meta = job_card.not_needed(result.meta)
@@ -511,7 +513,7 @@ class RelayServer:
             confirm.answer_round(self.service, ctx.request_state, ctx.input_responses, kinds)
 
         async def call() -> OperationRecord:
-            ask = await confirm.cancel_confirm(self.service, record, verb)
+            ask = await confirm.cancel_confirm(self.service, record, verb, flagged=flagged)
             try:
                 return await self.service.cancel(operation_id)
             finally:

@@ -17,7 +17,9 @@ whatever the site's spend rule or guard says:
 - an ``exec`` asks for that exact argv, once (:func:`exec_confirm`);
 - a cancel or stop asks for that operation, once (:func:`cancel_confirm`),
   except a pilot's cancel: the run's card says it ends when its rate settles,
-  so that yes covers the end (:func:`covered_by_run`).
+  so that yes covers the end (:func:`covered_by_run`). On a guarded site a
+  cancel that ends a running job asks the same way even when the host did not
+  flag it (:func:`guarded_end`), with the time, nodes and node-hours it ends.
 
 Each is a choice (``approve`` is a ``oneOf``), never a plain confirm, so a host
 that answers plain confirms itself still shows it. A client that cannot show a
@@ -380,8 +382,45 @@ def covered_by_run(record: OperationRecord) -> bool:
     return record.kind == "run" and record.spec.get("pilot") is True
 
 
-async def cancel_confirm(service: RelayService, record: OperationRecord, verb: str) -> Ask:
-    """The one typed ask for a cancel or stop whose host left the confirm to relay."""
+def guarded_end(service: RelayService, record: OperationRecord) -> bool:
+    """Whether a cancel ends a running scheduler job on a guarded site.
+
+    That end cannot be undone (the node-hours and unwritten results are gone),
+    so it asks the person whenever the site's spend rule asked for the submit.
+    """
+    if record.state != OperationState.RUNNING or covered_by_run(record):
+        return False
+    if record.handle is None or not record.handle.native_ids():
+        return False
+    site = service.site(record.site)
+    return site.policy == "guarded" and site.spend.needs_approval(job_card.charged(record))
+
+
+def _took(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(1, minutes)} min"
+
+
+def _spent(record: OperationRecord) -> str:
+    """What a running job has held so far: its time, nodes and node-hours."""
+    elapsed, nodes = job_card.held_for(record)
+    if elapsed is None:
+        return ""
+    on = f" on {nodes} node{'' if nodes == 1 else 's'}" if nodes else ""
+    hours = (nodes or 0) * elapsed / 3600
+    used = f", {hours:.1f} node-hours so far" if hours >= 1 else f", {hours:.2f} node-hours so far"
+    used = used if nodes else ""
+    return (
+        f" It has run for {_took(elapsed)}{on}{used}; ending it now gives none of that back, "
+        "and results it has not written yet are lost."
+    )
+
+
+async def cancel_confirm(
+    service: RelayService, record: OperationRecord, verb: str, *, flagged: bool = True
+) -> Ask:
+    """The one typed ask for a cancel or stop: the host left the confirm to relay, or the
+    site is guarded and the call ends a running job (:func:`guarded_end`)."""
     site = service.site(record.site)
     native = (
         f", scheduler job {record.handle.native_id}"
@@ -389,17 +428,23 @@ async def cancel_confirm(service: RelayService, record: OperationRecord, verb: s
         else ""
     )
     binding = {"kind": CANCEL_KIND, "operation_id": record.operation_id, "verb": verb}
+    spent = _spent(record)
+    why = (
+        _LEFT_TO_RELAY
+        if flagged
+        else f"{site.title} is guarded, so relay asks before it ends a running job."
+    )
     if record.kind == "serve" and record.state == OperationState.RUNNING:
         # The one offer to end a service: it says what ends and what the person gets back.
         message = (
             f"{verb.capitalize()} the service {held_services.described(record)} on "
-            f"{site.title}{native}? Its programs end and its nodes are released.\n\n"
-            f"{_LEFT_TO_RELAY}"
+            f"{site.title}{native}? Its programs end and its nodes are released.{spent}\n\n"
+            f"{why}"
         )
     else:
         message = (
             f"{verb.capitalize()} {record.operation_id} on {site.title}{native}? "
-            f"It is {record.state.value}.\n\n{_LEFT_TO_RELAY}"
+            f"It is {record.state.value}.{spent}\n\n{why}"
         )
     snapshot = job_card.snapshot(service, record)
     ending = record.kind == "serve" and record.state == OperationState.RUNNING
