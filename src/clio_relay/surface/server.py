@@ -81,7 +81,7 @@ from clio_relay.surface.http_limits import allow_chunk_bodies
 from clio_relay.surface.install_share import advance_holders
 from clio_relay.surface.install_tool import install_tool
 from clio_relay.surface.package_tool import packages as packages_op
-from clio_relay.surface.progress import latest_note
+from clio_relay.surface.progress import latest_note, progress_message
 from clio_relay.surface.read_tools import install as install_read_tools
 from clio_relay.surface.results import CHANGE as _CHANGE
 from clio_relay.surface.results import (
@@ -187,7 +187,10 @@ class RelayTasksExtension(ServerExtension):
                 return "waiting for the person to answer"
             return "waiting for a sign-in to finish"
         if service_ready(record):
-            return f"the service is running: {endpoint_summary(record)}"
+            note = progress_message(record)
+            return f"the service is running: {endpoint_summary(record)}" + (
+                f"; {note}" if note else ""
+            )
         latest = service_message(record)
         if latest is not None:
             shown = record.state.value if record.state.final or service_done(record) else "starting"

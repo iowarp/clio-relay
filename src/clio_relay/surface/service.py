@@ -812,6 +812,7 @@ class RelayService:
             # One failed look is not the service's end; it stays open and says why.
             logger.warning("observing service %s", operation_id, exc_info=True)
             return self.observation_failed(operation_id, f"{type(exc).__name__}: {exc}")
+        status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status, endpoint)
         return await queue_switch.consider(self, operation_id, adapter, record.handle, "job")
 
