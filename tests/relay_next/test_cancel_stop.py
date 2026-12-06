@@ -76,10 +76,13 @@ def test_a_stop_that_fails_or_never_ends_is_cancelled(
     assert seen["cancelled"] == 1
 
 
-def test_only_a_pilot_run_is_covered_by_its_approval() -> None:
+def test_a_pilot_is_covered_by_its_approval_as_a_run_or_a_served_job() -> None:
     def record(kind: str, spec: dict[str, Any]) -> OperationRecord:
         return cast(OperationRecord, type("R", (), {"kind": kind, "spec": spec})())
 
-    assert confirm.covered_by_run(record("run", {"pilot": True}))
-    assert not confirm.covered_by_run(record("run", {}))
-    assert not confirm.covered_by_run(record("serve", {"pilot": True}))
+    job = {"executable": "/bin/true"}
+    ports = [{"name": "view"}]
+    assert confirm.covered_by_run(record("run", {**job, "pilot": True}))
+    assert not confirm.covered_by_run(record("run", job))
+    assert confirm.covered_by_run(record("serve", {"job": {**job, "pilot": True}, "ports": ports}))
+    assert not confirm.covered_by_run(record("serve", {"job": job, "ports": ports}))

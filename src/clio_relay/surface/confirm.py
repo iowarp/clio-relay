@@ -16,8 +16,9 @@ whatever the site's spend rule or guard says:
   its own URL ask, and JARVIS's install questions come later, from JARVIS;
 - an ``exec`` asks for that exact argv, once (:func:`exec_confirm`);
 - a cancel or stop asks for that operation, once (:func:`cancel_confirm`),
-  except a pilot's cancel: the run's card says it ends when its rate settles,
-  so that yes covers the end (:func:`covered_by_run`). On a guarded site a
+  except a pilot's cancel: the job's card (a run's or a served job's) says it
+  ends when its rate settles, so that yes covers the end
+  (:func:`covered_by_run`). On a guarded site a
   cancel that ends a running job asks the same way even when the host did not
   flag it (:func:`guarded_end`), with the time, nodes and node-hours it ends.
 
@@ -378,8 +379,9 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
 
 
 def covered_by_run(record: OperationRecord) -> bool:
-    """Whether the person's yes to the run already covers its cancel: a pilot's end."""
-    return record.kind == "run" and record.spec.get("pilot") is True
+    """Whether the person's yes to the job already covers its cancel: a pilot's end,
+    for a run and a served job alike (:func:`job_card.pilot`)."""
+    return job_card.pilot(record)
 
 
 def guarded_end(service: RelayService, record: OperationRecord) -> bool:
