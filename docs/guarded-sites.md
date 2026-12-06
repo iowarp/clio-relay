@@ -203,9 +203,15 @@ only commands that read:
 
 - files: `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `stat`, `du`, `df`,
   `find` (without `-exec`, `-delete` and other actions), `sha256sum`;
-- the scheduler: `squeue`, `sinfo`, `sacct`, `sprio`, `sshare`,
-  `scontrol show`, `sacctmgr show`, `qstat`, `pbsnodes` (without the options
-  that change a node);
+- the scheduler: every scheduler's read-only queries, from one table
+  (`SCHEDULER_READS` in `guard/execlist.py`). Slurm: `squeue`, `sinfo`,
+  `sacct`, `sstat`, `sprio`, `sshare`, `scontrol` queries (`show`,
+  `listpids`, `listjobs`, `liststeps`, `ping`, `version`), `sacctmgr show`.
+  PBS: `qstat`, `tracejob`, `pbs_rstat`, `pbsnodes` (without the options that
+  change a node). LSF: `bjobs`, `bhist`, `bacct`, `bpeek`, `bhosts`,
+  `bqueues`, `busers`, `lshosts`, `lsload`. Flux: `flux jobs`, `flux job
+  info|eventlog|status|last|id`, `flux resource list|status|info`, `flux queue
+  list|status`, `flux overlay status`, `flux pstree`, `flux uptime`;
 - the machine: `hostname`, `uname`, `nproc`, `whoami`, `id`;
 - modules and quotas: `module avail`, `module list`, `module spider`, ...,
   `quota`, `lfs quota`;
