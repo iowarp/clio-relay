@@ -411,6 +411,26 @@ def _started(record: OperationRecord) -> datetime | None:
     return running
 
 
+def held_for(record: OperationRecord) -> tuple[float | None, int | None]:
+    """How long a running job has held its nodes, in seconds, and how many nodes.
+
+    The nodes are the job's charge (JARVIS's sizing), else its own request.
+    """
+    started = _started(record) if record.state == OperationState.RUNNING else None
+    elapsed = max(0.0, (datetime.now(UTC) - started).total_seconds()) if started else None
+    charge = _charge(record)
+    nodes = charge.nodes if charge is not None and charge.nodes else None
+    if nodes is None and (job := _job(record)) is not None:
+        nodes = job.resources.nodes()
+    return elapsed, nodes
+
+
+def charged(record: OperationRecord) -> float | None:
+    """The node-hours the person was shown for the job at its submit, None when unknown."""
+    charge = _charge(record)
+    return charge.node_hours if charge is not None else None
+
+
 def _titles(service: RelayService, site: str, job: JobSpec | None) -> dict[str, str]:
     """The job's packages' contract titles, by package name, for the components' labels."""
     return service.packages.titles(site) if job is not None and job.steps() else {}
