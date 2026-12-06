@@ -15,6 +15,8 @@ class ChargeStep(BaseModel):
     package: str
     host_slice: str | None = Field(default=None, description="None: all the nodes")
     nodes: int | None = Field(default=None, description="None when the slice depends on the size")
+    ranks: int | None = Field(default=None, description="The step's processes, None when unknown")
+    ranks_per_node: int | None = Field(default=None, description="None when unknown")
 
 
 def charge_steps(steps: Sequence[PackageRef], allocation: int) -> list[ChargeStep]:
@@ -74,3 +76,24 @@ class Charge(BaseModel):
                 "alternatives": self.alternatives or (sizing.alternatives if sizing else []),
             }
         )
+
+    def with_step_ranks(self, layouts: Sequence[tuple[int | None, int | None]]) -> Charge:
+        """Return a copy whose pipeline steps say their own ranks.
+
+        ``layouts`` holds each step's ``(ranks, ranks per node)``, in step order,
+        as its package contract reads them from its parameters. A pipeline's
+        steps share one allocation but not one layout: a viewer may run one
+        rank beside a solver's many, so the job's ranks per node alone misleads.
+        """
+        if len(layouts) != len(self.steps):
+            return self
+        steps = [
+            step.model_copy(
+                update={
+                    "ranks": step.ranks or ranks,
+                    "ranks_per_node": step.ranks_per_node or per_node,
+                }
+            )
+            for step, (ranks, per_node) in zip(self.steps, layouts, strict=True)
+        ]
+        return self.model_copy(update={"steps": steps})
