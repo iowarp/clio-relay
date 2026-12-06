@@ -121,6 +121,40 @@ def test_a_site_can_add_its_own_read_only_programs() -> None:
     assert "qfree" in execlist.listed(["qfree"])
 
 
+def test_a_nodes_own_state_reads() -> None:
+    for command in (
+        ["ss", "-tin"],
+        ["ss", "-s"],
+        ["ip", "addr"],
+        ["ip", "-br", "-s", "link", "show", "dev", "ib0"],
+        ["lscpu"],
+        ["nproc"],
+        ["numactl", "-H"],
+        ["numastat", "-m"],
+        ["free", "-g"],
+        ["uptime"],
+        ["cat", "/proc/loadavg", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"],
+    ):
+        assert execlist.refusal(command) is None, command
+    assert (
+        execlist.refusal(["srun", "--jobid=12", "--overlap", "ss", "-tin"], held_jobs={"12"})
+        is None
+    )
+    for command in (
+        ["ss", "-K", "dport", "=", ":22"],
+        ["ss", "-tiK"],
+        ["ss", "--kill"],
+        ["ss", "-D", "/tmp/x"],
+        ["ip", "addr", "add", "10.0.0.1/24", "dev", "eth0"],
+        ["ip", "link", "set", "eth0", "down"],
+        ["ip", "-batch", "/tmp/cmds"],
+        ["ip", "-n", "other", "addr"],
+        ["numactl", "--membind=0", "sh"],
+        ["numactl"],
+    ):
+        assert execlist.refusal(command), command
+
+
 def test_the_configured_jarvis_path_is_read_only_too() -> None:
     jarvis = "~/w13-jv/bin/jarvis"
     assert execlist.refusal([jarvis, "ppl", "status"], jarvis=jarvis) is None

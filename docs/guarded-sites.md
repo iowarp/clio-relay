@@ -212,7 +212,11 @@ only commands that read:
   `bqueues`, `busers`, `lshosts`, `lsload`. Flux: `flux jobs`, `flux job
   info|eventlog|status|last|id`, `flux resource list|status|info`, `flux queue
   list|status`, `flux overlay status`, `flux pstree`, `flux uptime`;
-- the machine: `hostname`, `uname`, `nproc`, `whoami`, `id`;
+- the machine: `hostname`, `uname`, `nproc`, `whoami`, `id`, and a node's own
+  state: `lscpu`, `free`, `uptime`, `numastat`, `numactl -H|-s`, `ip
+  addr|link|route|neigh [show]`, `ss` (without `-K`, which closes sockets,
+  or `-D`, which writes a file), and `cat` of `/proc` and `/sys`. Inside a
+  job, `srun --jobid=<job> --overlap` runs any of these on the job's nodes;
 - modules and quotas: `module avail`, `module list`, `module spider`, ...,
   `quota`, `lfs quota`;
 - JARVIS reads: `jarvis ppl list`, `ppl status`, `repo list`, `pkg readme`,

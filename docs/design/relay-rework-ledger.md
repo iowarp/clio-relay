@@ -3197,3 +3197,9 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Proof, native Windows: `job_card.pilot` and `covered_by_run` are true for the real served pilot records op_c6701f8d and op_07ddac50 from the D:\rfm relay home.
 
         No tests run locally; ruff and pyright only.
+      - **exec_read reads a node's own state (2.0.0a129).** In the OpenSEMBA multi-node stcp take, CLIO checking why production Slurm 30584 ran slowly was refused `ss -tin`, though ss only reads unless told to kill sockets.
+        - Trace: `_PLAIN_TOOLS` named files and the machine's identity (`hostname`, `uname`, `nproc`) but none of the node diagnostics a person reads when one node is slow: memory, CPUs, NUMA, load, interfaces, sockets.
+        - Decision: plain reads add `lscpu`, `free`, `uptime` and `numastat`; `cat` already reads `/proc` and `/sys`. Three programs that read only in some forms get one check each in `RESTRICTED`: `ss` refuses `-K`/`--kill` (closes sockets) and `-D`/`--diag` (writes a file), also inside a short-option cluster; `ip` reads only `addr|link|route|neigh [show|list]` with output options, refusing `-batch`, `-netns` and every changing verb; `numactl` reads only as `-H`/`--hardware` and `-s`/`--show`, since any other form runs a program. All of them run on a job's nodes through `srun --jobid=<job relay holds> --overlap` as before.
+        - Proof, live from this Windows desktop to the Ares login node through a scratch guarded ssh site on this code: `ss -tin`, `ip -br addr`, `ip link show`, `lscpu`, `nproc`, `free -g`, `uptime` and `cat /proc/loadavg` ran (exit 0); `numactl -H` and `numastat` passed the policy and the login node answered "command not found" (exit 127; not installed there); `ss -K dport = :22`, `ip link set lo down` and `numactl --membind=0 sh` were refused with their reasons.
+
+        No tests run locally; ruff and pyright only.
