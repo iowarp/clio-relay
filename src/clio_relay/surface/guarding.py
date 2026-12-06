@@ -63,7 +63,7 @@ def _plural(count: int, word: str) -> str:
 
 
 def _step_lines(charge: Charge, steps: Sequence[PackageRef]) -> list[str]:
-    """Say which of the allocation's nodes each step of a pipeline gets."""
+    """Say which of the allocation's nodes each step of a pipeline gets, and its ranks."""
     shares = charge.steps or (charge_steps(steps, charge.nodes) if len(steps) >= 2 else [])
     if len(shares) < 2:
         return []
@@ -74,6 +74,12 @@ def _step_lines(charge: Charge, steps: Sequence[PackageRef]) -> list[str]:
         else:
             count = "" if share.nodes is None else f", {_plural(share.nodes, 'node')}"
             where = f"nodes {share.host_slice}{count}"
+        if share.ranks is not None:
+            where += f", {_plural(share.ranks, 'rank')}"
+            if share.ranks_per_node is not None and share.ranks != share.ranks_per_node:
+                where += f" ({share.ranks_per_node} per node)"
+        elif share.ranks_per_node is not None:
+            where += f", {_plural(share.ranks_per_node, 'rank')} per node"
         lines.append(f"  {number}. {share.package} on {where}")
     return lines
 

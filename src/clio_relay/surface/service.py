@@ -57,6 +57,7 @@ from clio_relay.jobs.spec import (
 from clio_relay.login_load import light_argv
 from clio_relay.packages import (
     PackageCatalog,
+    contract_resources,
     with_contract_couplings,
     with_contract_resources,
 )
@@ -270,6 +271,15 @@ class RelayService:
             return spec
         return spec.model_copy(update={"attributes": attributes.model_copy(update=changes)})
 
+    def _step_ranks(self, site: SiteEntry, job: JobSpec) -> list[tuple[int | None, int | None]]:
+        """Each pipeline step's ``(ranks, ranks per node)``, as its package contract reads them."""
+        found: list[tuple[int | None, int | None]] = []
+        for step in job.steps():
+            entry = self.packages.entry(site.id, step)
+            own = {} if entry is None else contract_resources(entry, step.parameters)
+            found.append((own.get("process_count"), own.get("processes_per_node")))
+        return found
+
     async def start_run(
         self, site_id: str, spec: JobSpec, *, task: bool = False, confirm: bool = False
     ) -> OperationRecord:
@@ -371,6 +381,8 @@ class RelayService:
         decision = await self.guard.check_run(site, job)
         decision.raise_if_refused()
         charge = (await self.guard.price(site, job)).with_layout(job)
+        if len(charge.steps) > 1:
+            charge = charge.with_step_ranks(self._step_ranks(site, job))
         operation_id = new_id("op")
         spends = kind != "install"  # JARVIS sizes the install job, and its own ask names it
         result: dict[str, Any] = {"charge": charge.model_dump(mode="json")} if spends else {}
