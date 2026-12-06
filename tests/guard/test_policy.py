@@ -12,7 +12,8 @@ from clio_relay.adapters import registry
 from clio_relay.adapters.base import AdapterContext
 from clio_relay.adapters.hooks import Charge, GuardHook
 from clio_relay.guard import WARM_EXECUTABLE, Guard
-from clio_relay.jobs.records import OperationState
+from clio_relay.jobs.handles import JobHandle
+from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.packages import ADD_COMMAND
@@ -57,6 +58,45 @@ async def test_a_read_only_exec_runs_only_reads_on_every_site(guard: Guard, poli
     assert not refused.allowed
     assert refused.reason == RefusalReason.POLICY_REFUSED
     assert refused.data["next_step"] == "exec"
+
+
+@pytest.mark.asyncio
+async def test_srun_reads_reach_every_job_relay_holds_live(guard: Guard) -> None:
+    served = OperationRecord(
+        operation_id="op-serve",
+        kind="serve",
+        site="hpc",
+        adapter="worker",
+        spec={},
+        spec_digest="0" * 64,
+        state=OperationState.RUNNING,
+        handle=JobHandle(
+            adapter="worker", data={"remote": {"adapter": "ssh", "native_id": "30561"}}
+        ),
+    )
+    guard.operations.put("op-serve", served)
+    ended = served.model_copy(
+        update={
+            "operation_id": "op-old",
+            "state": OperationState.COMPLETED,
+            "handle": JobHandle(adapter="ssh", native_id="7"),
+        }
+    )
+    guard.operations.put("op-old", ended)
+    read = [
+        "--overlap",
+        "-w",
+        "n18",
+        "cat",
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+    ]
+    held = await guard.check_exec(site(), ["srun", "--jobid=30561", *read], read_only=True)
+    assert held.allowed
+    for job in ("7", "1"):
+        refused = await guard.check_exec(site(), ["srun", f"--jobid={job}", *read], read_only=True)
+        assert not refused.allowed
+        assert "it holds: 30561" in (refused.message or "")
+        assert refused.data["allocations"] == {"30561": "op-serve"}
 
 
 @pytest.mark.asyncio

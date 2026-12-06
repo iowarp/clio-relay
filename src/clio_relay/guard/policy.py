@@ -308,17 +308,19 @@ class Guard:
 
     # check_exec
 
-    def warm_jobs(self, site_id: str) -> set[str]:
-        """Return the native ids of the warm allocations relay holds on ``site_id``."""
-        held: set[str] = set()
+    def held_jobs(self, site_id: str) -> dict[str, str]:
+        """Return the jobs relay holds live on ``site_id``: native id to operation id.
+
+        Every open run, serve and install with a native id counts, a warm
+        allocation among them, and a worker's site handle under ``data.remote``
+        too. A file transfer holds no allocation.
+        """
+        held: dict[str, str] = {}
         for record in self.operations.all():
-            if record.site != site_id or record.kind != "run" or record.state.final:
+            if record.site != site_id or record.kind == "files" or record.state.final:
                 continue
-            handle = record.handle
-            if record.spec.get("executable") != WARM_EXECUTABLE or handle is None:
-                continue
-            if handle.native_id:
-                held.add(handle.native_id)
+            for native in record.handle.native_ids() if record.handle else []:
+                held.setdefault(native, record.operation_id)
         return held
 
     async def check_exec(
@@ -333,12 +335,12 @@ class Guard:
         light = {"light": True} if execlist.runs_spack(command, settings.spack) else {}
         if site.policy == "open" and not read_only:
             return GuardDecision(allowed=True, data=light)
-        warm = await asyncio.to_thread(self.warm_jobs, site.id) if command[:1] == ["srun"] else ()
+        held = await asyncio.to_thread(self.held_jobs, site.id) if command[:1] == ["srun"] else {}
         reason = execlist.refusal(
             command,
             extra=settings.read_only,
             jarvis=settings.jarvis,
-            warm_jobs=warm,
+            held_jobs=held,
             spack=settings.spack,
         )
         if reason is None:
@@ -357,6 +359,7 @@ class Guard:
                     "program": command[0] if command else None,
                     "read_only": execlist.listed(settings.read_only),
                     "next_step": "exec",
+                    **({"allocations": held} if held else {}),
                 },
             )
         return GuardDecision(
@@ -372,6 +375,7 @@ class Guard:
                 "program": command[0] if command else None,
                 "read_only": execlist.listed(settings.read_only),
                 "next_step": "package_review",
+                **({"allocations": held} if held else {}),
             },
         )
 
