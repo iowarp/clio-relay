@@ -217,9 +217,26 @@ def step_pace(lines: list[dict[str, Any]]) -> dict[str, Any] | None:
     return pace
 
 
-def _time_limit_s(record: OperationRecord) -> float | None:
+def package_job(record: OperationRecord) -> dict[str, Any] | None:
+    """Return the package job an operation runs: a run's spec, or a serve's ``spec.job``.
+
+    It is a package job when it names a ``package`` or a pipeline of ``packages``;
+    anything else is ``None``.
+    """
+    if record.kind == "run":
+        spec = record.spec
+    elif record.kind == "serve":
+        spec = _dict(record.spec.get("job"))
+    else:
+        return None
+    if isinstance(spec.get("package"), dict) or spec.get("packages"):
+        return spec
+    return None
+
+
+def _time_limit_s(spec: dict[str, Any]) -> float | None:
     try:
-        duration = JobSpec.model_validate(record.spec).attributes.duration
+        duration = JobSpec.model_validate(spec).attributes.duration
     except ValueError:
         return None
     return duration.total_seconds() if duration is not None else None
@@ -245,12 +262,24 @@ def with_limit(
 
 
 def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | None:
-    """Return the latest step the progress records name."""
+    """Return the latest step the progress records name.
+
+    In a pipeline it is the latest line of the package that last named a step, so
+    a service beside it (a ``service`` unit with no steps) never hides the run's steps.
+    """
     steps = [line for line in lines if line.get("schema_version") == PROGRESS_SCHEMA]
     if not steps:
         return None
-    latest = max(
-        steps, key=lambda line: (line.get("observed_at_epoch") or 0, line.get("sequence") or 0)
+
+    def newest(found: list[dict[str, Any]]) -> dict[str, Any]:
+        return max(
+            found, key=lambda line: (line.get("observed_at_epoch") or 0, line.get("sequence") or 0)
+        )
+
+    counted = [line for line in steps if _step_of(line) is not None]
+    stepping = newest(counted).get("package_name") if counted else None
+    latest = newest(
+        [line for line in steps if line.get("package_name") == stepping] if counted else steps
     )
     clio = _dict(_dict(latest.get("metadata")).get("clio"))
     output = _view_output(clio.get("output"), clio.get("view"))
@@ -308,9 +337,17 @@ def _known_execution(record: OperationRecord) -> str | None:
 
 
 def _handle_execution(handle: JobHandle) -> str | None:
-    """The execution directory an adapter that submitted through JARVIS keeps in the handle."""
-    found = handle.data.get("execution_dir")
-    return found if isinstance(found, str) and found else None
+    """The execution directory an adapter that submitted through JARVIS keeps in the handle.
+
+    A worker keeps its site's handle under ``data.remote``, so the nested ones count too.
+    """
+    data = handle.data
+    while data:
+        found = data.get("execution_dir")
+        if isinstance(found, str) and found:
+            return found
+        data = _dict(_dict(data.get("remote")).get("data"))
+    return None
 
 
 async def with_package_progress(
@@ -318,12 +355,14 @@ async def with_package_progress(
 ) -> JobStatus:
     """Add a package job's latest step and outputs to ``status`` when it has none.
 
-    Reading is best effort: a site that cannot be read now leaves ``status``
-    as the adapter reported it.
+    A run and a served job (a serve's ``spec.job``) are read the same way, and the
+    pace is set beside that job's own time limit. Reading is best effort: a site
+    that cannot be read now leaves ``status`` as the adapter reported it.
     """
-    if status.progress is not None or record.kind != "run" or record.handle is None:
+    if status.progress is not None or record.handle is None:
         return status
-    if not isinstance(record.spec.get("package"), dict):
+    spec = package_job(record)
+    if spec is None:
         return status
     if "files" not in type(adapter).implements:
         return status
@@ -357,7 +396,7 @@ async def with_package_progress(
         if isinstance(pace, dict):
             started = status.started_at or _started(record)
             progress.data[PACE] = with_limit(
-                cast(dict[str, Any], pace), started, _time_limit_s(record)
+                cast(dict[str, Any], pace), started, _time_limit_s(spec)
             )
         update["progress"] = progress
     return status.model_copy(update=update)

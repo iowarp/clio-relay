@@ -249,6 +249,83 @@ async def test_a_package_jobs_records_give_its_step_and_outputs(
     await service.close()
 
 
+async def test_a_served_pipeline_gives_its_running_packages_step_and_pace(
+    relay_paths: RelayPaths, tmp_path: Path
+) -> None:
+    add_site(relay_paths, "lab", adapter="local", config={"scheduler": "none"})
+    service = RelayService(relay_paths)
+    adapter = service.adapter_named(service.site("lab"), "local")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    execution = tmp_path / "executions" / "op_serve"
+    fdtd = {
+        "schema_version": "jarvis.progress.v1",
+        "package_name": "em.fdtd",
+        "state": "running",
+        "unit": "step",
+        "total": 100,
+    }
+    _jsonl(
+        execution / "progress" / "fdtd-1.jsonl",
+        [
+            {**fdtd, "sequence": 1, "current": 10, "observed_at_epoch": 1_000.0},
+            {**fdtd, "sequence": 2, "current": 20, "observed_at_epoch": 1_100.0},
+        ],
+    )
+    # The service said it was ready after the run's last step: it names no step.
+    _jsonl(
+        execution / "progress" / "pvserver-1.jsonl",
+        [
+            {
+                "schema_version": "jarvis.progress.v1",
+                "package_name": "viz.pvserver",
+                "state": "ready",
+                "unit": "service",
+                "sequence": 1,
+                "observed_at_epoch": 1_200.0,
+            }
+        ],
+    )
+    packages = [
+        {"name": "viz.pvserver", "version": "1", "sha256": "a" * 64},
+        {"name": "em.fdtd", "version": "1", "sha256": "b" * 64},
+    ]
+    record = OperationRecord.model_validate(
+        {
+            "operation_id": "op_serve",
+            "kind": "serve",
+            "site": "lab",
+            "adapter": "local",
+            "spec": {
+                "job": {"packages": packages, "attributes": {"duration": 1_500}},
+                "ports": [{"name": "paraview"}],
+            },
+            "spec_digest": "sha256:0",
+            "state": "running",
+            "handle": JobHandle(
+                adapter="local",
+                data={
+                    "job_dir": str(job_dir),
+                    "remote": {"data": {"execution_dir": str(execution)}},
+                },
+            ).model_dump(),
+        }
+    )
+    seen = await with_package_progress(
+        adapter,
+        record,
+        JobStatus(state=JobState.RUNNING, started_at=datetime.fromtimestamp(0, UTC)),
+    )
+    assert seen.progress is not None
+    assert (seen.progress.step, seen.progress.total) == (20, 100)
+    assert seen.progress.data["package"] == "em.fdtd"
+    # 10 s a step; 80 more end at 1900, 400 s past the limit's end at 1500.
+    pace = seen.progress.data["pace"]
+    assert (pace["unit"], pace["seconds_per_step"]) == ("step", 10.0)
+    assert (pace["time_limit_s"], pace["limit_margin_s"]) == (1_500, -400)
+    await service.close()
+
+
 async def _running(service: RelayService, operation_id: str) -> OperationRecord:
     for _ in range(100):
         record = service.operation(operation_id)
