@@ -79,24 +79,24 @@ def test_everything_else_is_refused_with_a_reason(command: list[str]) -> None:
     assert reason
 
 
-def test_srun_reaches_only_a_held_warm_allocation() -> None:
-    warm = {"12"}
-    assert execlist.refusal(["srun", "--jobid=12", "--overlap", "hostname"], warm_jobs=warm) is None
+def test_srun_reaches_only_a_held_allocation() -> None:
+    held = {"12"}
+    assert execlist.refusal(["srun", "--jobid=12", "--overlap", "hostname"], held_jobs=held) is None
     assert (
         execlist.refusal(
-            ["srun", "--jobid", "12", "--overlap", "-N", "1", "-n", "1", "squeue"], warm_jobs=warm
+            ["srun", "--jobid", "12", "--overlap", "-N", "1", "-n", "1", "squeue"], held_jobs=held
         )
         is None
     )
-    assert execlist.refusal(["srun", "--jobid=13", "--overlap", "hostname"], warm_jobs=warm)
-    assert execlist.refusal(["srun", "--jobid=12", "hostname"], warm_jobs=warm), "needs --overlap"
-    assert execlist.refusal(["srun", "--jobid=12", "--overlap", "rm", "x"], warm_jobs=warm)
+    assert execlist.refusal(["srun", "--jobid=13", "--overlap", "hostname"], held_jobs=held)
+    assert execlist.refusal(["srun", "--jobid=12", "hostname"], held_jobs=held), "needs --overlap"
+    assert execlist.refusal(["srun", "--jobid=12", "--overlap", "rm", "x"], held_jobs=held)
     assert execlist.refusal(
         ["srun", "--jobid=12", "--overlap", "srun", "--jobid=12", "--overlap", "ls"],
-        warm_jobs=warm,
+        held_jobs=held,
     )
     assert execlist.refusal(
-        ["srun", "--jobid=12", "--overlap", "--export=ALL", "ls"], warm_jobs=warm
+        ["srun", "--jobid=12", "--overlap", "--export=ALL", "ls"], held_jobs=held
     )
 
 

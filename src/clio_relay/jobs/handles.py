@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel, Field, computed_field
 
@@ -43,6 +43,19 @@ class JobHandle(BaseModel):
     adapter: str
     native_id: str | None = None
     data: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+    def native_ids(self) -> list[str]:
+        """The job's native id, and those of the site handles it wraps under ``data.remote``."""
+        found = [self.native_id] if self.native_id else []
+        data = self.data
+        while isinstance(remote := data.get("remote"), dict):
+            wrapped = cast(dict[str, Any], remote)
+            native = wrapped.get("native_id")
+            if isinstance(native, str) and native and native not in found:
+                found.append(native)
+            inner = wrapped.get("data")
+            data = cast(dict[str, Any], inner) if isinstance(inner, dict) else {}
+        return found
 
 
 VIEW_METADATA = "view"

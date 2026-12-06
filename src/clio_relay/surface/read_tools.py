@@ -86,7 +86,9 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         modules and quotas, JARVIS reads (ppl list, ppl status, and exactly
         jarvis sched info +json, jarvis rg facts show +json, jarvis rg skill list
         +json, jarvis rg skill show NAME +json) and Spack queries (spack find,
-        info, spec). Anything else is refused: use exec."""
+        info, spec). While relay holds a Slurm job, a read-only command can run on
+        that job's own nodes with srun --jobid=<id> --overlap [-w nodes] <command>.
+        Anything else is refused: use exec."""
         return await relay.exec(ctx, site, command, timeout_s, max_output_bytes, read_only=True)
 
     @server.tool(name="packages_read", title="List the packages relay can run", annotations=READ)

@@ -186,8 +186,12 @@ RESTRICTED: dict[str, Callable[[Sequence[str]], str | None]] = {
 """Programs that read only with some arguments."""
 
 
-def _srun(arguments: Sequence[str], warm_jobs: Collection[str]) -> tuple[str | None, list[str]]:
-    """Split ``srun --jobid=N --overlap ...`` into a refusal or the inner command."""
+def _srun(arguments: Sequence[str], held_jobs: Collection[str]) -> tuple[str | None, list[str]]:
+    """Split ``srun --jobid=N --overlap ...`` into a refusal or the inner command.
+
+    N must be a job relay holds live on this site (a run, a serve or a warm
+    allocation), so a read reaches only that job's own nodes.
+    """
     job: str | None = None
     overlap = False
     index = 0
@@ -205,12 +209,16 @@ def _srun(arguments: Sequence[str], warm_jobs: Collection[str]) -> tuple[str | N
         overlap = overlap or option == "--overlap"
         index += 1
     if job is None or not overlap:
-        return "srun runs here only as `srun --jobid=<warm job> --overlap <command>`", []
-    if job not in warm_jobs:
-        return f"job {job} is not a warm allocation relay holds on this site", []
+        return "srun runs here only as `srun --jobid=<job relay holds> --overlap <command>`", []
+    if job not in held_jobs:
+        holds = ", ".join(sorted(held_jobs)) or "none"
+        return (
+            f"job {job} is not a live allocation relay holds on this site (it holds: {holds})",
+            [],
+        )
     inner = list(arguments[index:])
     if not inner:
-        return "srun needs a command to run in the warm allocation", []
+        return "srun needs a command to run in the allocation", []
     return None, inner
 
 
@@ -253,7 +261,7 @@ def refusal(
     *,
     extra: Collection[str] = (),
     jarvis: str = "jarvis",
-    warm_jobs: Collection[str] = (),
+    held_jobs: Collection[str] = (),
     spack: Collection[str] = (),
 ) -> str | None:
     """Return why ``command`` may not run on a guarded site, or None when it only reads."""
@@ -278,12 +286,12 @@ def refusal(
     if "/" in program:
         return f"name the program bare, not as {program!r}"
     if program == "srun":
-        reason, inner = _srun(arguments, warm_jobs)
+        reason, inner = _srun(arguments, held_jobs)
         if reason is not None:
             return reason
         if inner[0] == "srun":
             return "srun inside srun is not allowed"
-        return refusal(inner, extra=extra, jarvis=jarvis, warm_jobs=(), spack=spack)
+        return refusal(inner, extra=extra, jarvis=jarvis, held_jobs=(), spack=spack)
     if program in PLAIN:
         return None
     check = RESTRICTED.get(program)
