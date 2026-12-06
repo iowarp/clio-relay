@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Sequence
 
-PLAIN = frozenset(
+_PLAIN_TOOLS = frozenset(
     {
         "cat",
         "df",
@@ -30,16 +30,10 @@ PLAIN = frozenset(
         "md5sum",
         "nproc",
         "pwd",
-        "qstat",
         "quota",
         "readlink",
         "realpath",
-        "sacct",
         "sha256sum",
-        "sinfo",
-        "sprio",
-        "squeue",
-        "sshare",
         "stat",
         "tail",
         "uname",
@@ -47,7 +41,6 @@ PLAIN = frozenset(
         "whoami",
     }
 )
-"""Programs that only read, whatever their arguments."""
 
 _FIND_ACTIONS = frozenset(
     {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -98,13 +91,37 @@ def _file(arguments: Sequence[str]) -> str | None:
     return None
 
 
+_SCONTROL_READS = frozenset({"show", "listpids", "listjobs", "liststeps", "ping", "version"})
+
+
 def _scontrol(arguments: Sequence[str]) -> str | None:
     options = {item for item in arguments if item.startswith("-")}
     if options - {"-d", "-o", "--details", "--oneliner"}:
         return "scontrol takes only -d and -o here"
-    if not _first_positional_in(arguments, ("show",)):
-        return "only `scontrol show` reads"
+    if not _first_positional_in(arguments, _SCONTROL_READS):
+        return "only scontrol's queries (show, listpids, listjobs, liststeps, ping, version) read"
     return None
+
+
+_FLUX_READS: dict[str, frozenset[str] | None] = {
+    "jobs": None,
+    "pstree": None,
+    "uptime": None,
+    "job": frozenset({"info", "eventlog", "status", "last", "id"}),
+    "resource": frozenset({"list", "status", "info"}),
+    "queue": frozenset({"list", "status"}),
+    "overlay": frozenset({"status"}),
+}
+
+
+def _flux(arguments: Sequence[str]) -> str | None:
+    if arguments and arguments[0] in _FLUX_READS:
+        words = _FLUX_READS[arguments[0]]
+        if words is None or _first_positional_in(arguments[1:], words):
+            return None
+    return (
+        "only Flux's queries (jobs, job info|eventlog|status, resource list, queue list, ...) read"
+    )
 
 
 def _sacctmgr(arguments: Sequence[str]) -> str | None:
@@ -176,14 +193,58 @@ def spack_refusal(arguments: Sequence[str]) -> str | None:
     return None
 
 
-RESTRICTED: dict[str, Callable[[Sequence[str]], str | None]] = {
+Check = Callable[[Sequence[str]], str | None]
+
+SCHEDULER_READS: dict[str, dict[str, Check | None]] = {
+    "slurm": {
+        "squeue": None,
+        "sinfo": None,
+        "sacct": None,
+        "sstat": None,
+        "sprio": None,
+        "sshare": None,
+        "scontrol": _scontrol,
+        "sacctmgr": _sacctmgr,
+    },
+    "pbs": {"qstat": None, "tracejob": None, "pbs_rstat": None, "pbsnodes": _pbsnodes},
+    "lsf": {
+        "bjobs": None,
+        "bhist": None,
+        "bacct": None,
+        "bpeek": None,
+        "bhosts": None,
+        "bqueues": None,
+        "busers": None,
+        "lshosts": None,
+        "lsload": None,
+    },
+    "flux": {"flux": _flux},
+}
+"""Every scheduler's read-only queries, in one place: a program that only reads
+maps to None, one that reads only with some arguments to its check. A query
+that reads on one scheduler reads on all of them, so a job's own facts
+(per-step usage, its processes, its nodes) are as readable on PBS, LSF or Flux
+as on Slurm."""
+
+PLAIN = _PLAIN_TOOLS | frozenset(
+    program
+    for queries in SCHEDULER_READS.values()
+    for program, check in queries.items()
+    if check is None
+)
+"""Programs that only read, whatever their arguments."""
+
+RESTRICTED: dict[str, Check] = {
     "file": _file,
     "find": _find,
     "lfs": _lfs,
     "module": _module,
-    "pbsnodes": _pbsnodes,
-    "sacctmgr": _sacctmgr,
-    "scontrol": _scontrol,
+    **{
+        program: check
+        for queries in SCHEDULER_READS.values()
+        for program, check in queries.items()
+        if check is not None
+    },
 }
 """Programs that read only with some arguments."""
 

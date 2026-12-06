@@ -81,8 +81,10 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
     ) -> ToolResult | InputRequiredToolResult:
         """Run one command that only reads, on any site, and return bounded output.
         Relay's guard checks the argv against its read-only list whatever the
-        site's policy: files (ls, cat, grep, find without actions), the scheduler
-        (squeue, sinfo, sacct, scontrol show), the machine (hostname, nproc),
+        site's policy: files (ls, cat, grep, find without actions), every
+        scheduler's queries (Slurm squeue, sinfo, sacct, sstat, scontrol
+        show|listpids; PBS qstat, tracejob; LSF bjobs, bhist; flux jobs, job info),
+        the machine (hostname, nproc),
         modules and quotas, JARVIS reads (ppl list, ppl status, and exactly
         jarvis sched info +json, jarvis rg facts show +json, jarvis rg skill list
         +json, jarvis rg skill show NAME +json) and Spack queries (spack find,
