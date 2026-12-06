@@ -874,7 +874,20 @@ class RelayService:
             if record.state.final:
                 return record
             result = dict(record.result or {})
-            end = endings.ending(status, result.get("end_request")) if status.state.final else None
+            recorded = cast(dict[str, Any] | None, result.get("progress"))
+            end = (
+                endings.ending(status, result.get("end_request"), recorded)
+                if status.state.final
+                else None
+            )
+            step = None if end else endings.failed_step(status, recorded)
+            if step is not None:
+                # JARVIS's records say a step failed; the job still ends the pipeline, so
+                # the op says that, not what it was waiting for (a service's ports, say).
+                status = status.model_copy(update={"message": endings.step_failed_line(step)})
+                result["failed_step"] = step
+            else:
+                result.pop("failed_step", None)
             state = _END_TO_OPERATION[end["how"]] if end else _JOB_TO_OPERATION[status.state]
             record.move(state, end["sentence"] if end else status.message)
             record.exit_code = status.exit_code

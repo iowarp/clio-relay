@@ -431,6 +431,13 @@ def charged(record: OperationRecord) -> float | None:
     return charge.node_hours if charge is not None else None
 
 
+def pilot(record: OperationRecord) -> bool:
+    """Whether the operation's job is a pilot (``JobSpec.pilot``): a run's spec, or a
+    serve's ``spec.job``. The one place that decides it, for every job kind."""
+    job = _job(record)
+    return job is not None and job.pilot
+
+
 def _titles(service: RelayService, site: str, job: JobSpec | None) -> dict[str, str]:
     """The job's packages' contract titles, by package name, for the components' labels."""
     return service.packages.titles(site) if job is not None and job.steps() else {}

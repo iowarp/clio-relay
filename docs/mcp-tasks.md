@@ -112,9 +112,11 @@ relay asks the person exactly once, with a typed form:
 - approval to spend an allocation and a package review fold into the same form;
   a sign-in stays its own ask, since it is a page, not a choice;
 - `cancel`, `run(cancel=...)` and `serve(stop=...)` get a form of their own,
-  except the cancel of a run with `pilot: true`: its card said it ends when
+  except the cancel of a pilot, a run's or a served job's with `pilot: true`:
+  its card said it ends when
   its rate settles, so that yes covers the end and the cancel settles
-  `not_needed`. `exec` asks for that command on a site with no guard.
+  `not_needed`. A guarded site's ask before ending a running job skips a
+  pilot the same way. `exec` asks for that command on a site with no guard.
   `exec_read` never asks.
 - `site_clean` always asks, flagged or not, naming what goes and what stays.
 
@@ -180,6 +182,17 @@ decided it (`requested`, `scheduler`, `jarvis`, `exit_code`). The operation's
 state follows `how`: `stopped` and `cancelled` end it `cancelled`, even when
 the job exits 0 after the request; `time_limit` and `failed` end it `failed`;
 `completed` ends it `completed`. The state's history notes the sentence.
+
+When a pipeline step fails, JARVIS's own records say so: the step's progress
+record (state `failed`, in its words, such as "semba_apps.fdtd exited with
+status 78") and the execution's `outcomes.application.failed_package`. While
+the job still holds its nodes and JARVIS stops the pipeline, the operation's
+message says the step failed, in those words, in place of what it was
+waiting for (a service's ports, say), and `result.failed_step` holds
+`package` and `said`. Once the job ends, a failed end's `sentence` leads with
+the step and JARVIS's error ("Pipeline startup failed at package 'fdtd'…"),
+then the exit code and the scheduler's end; `end.failed_step` keeps it. Runs
+and services, on every adapter and transport, read it the same way.
 
 On a guarded site, the ask for a command that submits a job carries a card
 too, before any operation exists: `kind` is `exec_plan`, `operation_id` and

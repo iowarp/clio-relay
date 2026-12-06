@@ -140,6 +140,9 @@ def _summary(view: dict[str, Any]) -> str:
         line += f"is {view['state']}"
         if view.get("exit_code") is not None:
             line += f" with exit code {view['exit_code']}"
+        failed: dict[str, Any] = result.get("failed_step") or {}
+        if failed:
+            line += f", but its step {failed.get('package') or 'in the pipeline'} failed"
         line += "."
     line += _held(view)
     line += _sealed(view)

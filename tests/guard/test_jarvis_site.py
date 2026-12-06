@@ -30,7 +30,8 @@ from clio_relay.jarvis_submit import (
     queue_message,
     record_status,
 )
-from clio_relay.jobs.handles import JobState
+from clio_relay.jobs import endings
+from clio_relay.jobs.handles import JobProgress, JobState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.login_load import light_argv
@@ -254,6 +255,28 @@ def test_a_stop_says_how_the_job_ended() -> None:
     stop = {"status": "fallback_cancel", "reason": reason}
     cancelled = {"state": "canceled", "metadata": {"stop_request": stop, "cancel_request": {}}}
     assert record_status(cancelled).message == f"jarvis execution stop cancelled the job: {reason}"
+
+
+def test_a_failed_step_is_said_in_jarvis_words_while_running_and_at_the_end() -> None:
+    exited = "semba_apps.fdtd exited with status 78"
+    step = JobProgress(
+        step=0, message=exited, data={"state": "failed", "package": "semba_apps.fdtd"}
+    )
+    running = record_status({"state": "running"}).model_copy(update={"progress": step})
+    found = endings.failed_step(running)
+    assert found == {"package": "semba_apps.fdtd", "said": exited}
+    assert found is not None
+    assert exited in endings.step_failed_line(found)
+    error = "Pipeline startup failed at package 'fdtd': OpenSEMBA terminal outcome: failed"
+    outcomes = {"application": {"state": "failed", "failed_package": "fdtd"}}
+    failed = record_status(
+        {"state": "failed", "return_code": 1, "error": error, "metadata": {"outcomes": outcomes}}
+    )
+    end = endings.ending(failed, None, step.model_dump(mode="json"))
+    assert end["failed_step"] == {"package": "fdtd", "said": exited}
+    assert end["sentence"].startswith(f"Its step fdtd failed: {exited}. JARVIS says: {error}.")
+    assert "exit code 1" in end["sentence"]
+    assert endings.ending(record_status({"state": "completed"}))["failed_step"] is None
 
 
 def test_only_decisions_jarvis_replayed_are_applied() -> None:

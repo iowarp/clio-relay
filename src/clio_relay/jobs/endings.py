@@ -133,13 +133,55 @@ def accounted_end(native_id: str | None, state: str) -> dict[str, Any]:
     )
 
 
-def ending(status: JobStatus, requested: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def failed_step(
+    status: JobStatus, recorded: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """The pipeline step JARVIS's own records say failed, or None. One reader for every
+    run and serve, while the job still runs and after it ends.
+
+    ``package`` is the execution's ``outcomes.application.failed_package``, else the
+    package of the step's latest ``jarvis.progress.v1`` record when that record's state
+    is ``failed``; ``said`` is that record's own words, such as "semba_apps.fdtd exited
+    with status 78". ``recorded`` is the progress relay kept from an earlier look,
+    for a look that brings none (a cancel's).
+    """
+    progress = status.progress.model_dump(mode="json") if status.progress else dict(recorded or {})
+    data = _dict(progress.get("data"))
+    application = _dict((status.outcomes or {}).get("application"))
+    package = application.get("failed_package") if application.get("state") == "failed" else None
+    said: str | None = None
+    if data.get("state") == "failed":
+        package = package or data.get("package")
+        message = progress.get("message")
+        said = message if isinstance(message, str) and message else None
+    if not package and not said:
+        return None
+    return {"package": str(package) if package else None, "said": said}
+
+
+def step_failed_line(step: Mapping[str, Any]) -> str:
+    """Say that a step failed, in JARVIS's words, for a job that has not ended yet."""
+    said = f": {step['said']}" if step.get("said") else ""
+    return (
+        f"a pipeline step failed, {step.get('package') or 'a step'}{said}; "
+        "JARVIS stops the pipeline when a step fails, and the job ends when it has"
+    )
+
+
+def ending(
+    status: JobStatus,
+    requested: Mapping[str, Any] | None = None,
+    recorded_progress: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """How a final job ended: ``how``, ``sentence`` and the facts that decided it.
 
     ``requested`` is relay's own request to end it (the operation's
     ``end_request``, else ``status.end_request``). ``scheduler`` is
     ``status.scheduler_end``; ``jarvis`` is the execution record's cancel and
-    stop requests and termination, as JARVIS wrote them.
+    stop requests and termination, as JARVIS wrote them. A failed job whose
+    pipeline step failed (:func:`failed_step`) says so first, in JARVIS's words:
+    its record's error and the step's own exit, then the exit code and the
+    scheduler's end. ``recorded_progress`` is the progress relay kept.
     """
     requested = dict(requested or status.end_request or {}) or None
     scheduler = dict(status.scheduler_end or {}) or None
@@ -161,6 +203,9 @@ def ending(status: JobStatus, requested: Mapping[str, Any] | None = None) -> dic
     else:
         how = "failed"
     sentence = _sentence(how, status, requested, asked, scheduler, termination)
+    step = failed_step(status, recorded_progress) if how == "failed" else None
+    if step is not None:
+        sentence = f"{_step_said(step, status.message)} {sentence}"
     return {
         "how": how,
         "headline": HEADLINES[how],
@@ -169,7 +214,17 @@ def ending(status: JobStatus, requested: Mapping[str, Any] | None = None) -> dic
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
         "exit_code": status.exit_code,
+        "failed_step": step,
     }
+
+
+def _step_said(step: Mapping[str, Any], error: str | None) -> str:
+    """The failed step first, in JARVIS's words: the step's own exit, then its record's error."""
+    line = f"Its step {step.get('package') or 'in the pipeline'} failed"
+    line += f": {str(step['said']).rstrip('.')}." if step.get("said") else "."
+    if error:
+        line += f" JARVIS says: {error.rstrip('.')}."
+    return line
 
 
 def _sentence(
