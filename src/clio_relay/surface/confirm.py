@@ -407,7 +407,9 @@ def _spent(record: OperationRecord) -> str:
     if elapsed is None:
         return ""
     on = f" on {nodes} node{'' if nodes == 1 else 's'}" if nodes else ""
-    used = f", {nodes * elapsed / 3600:.1f} node-hours so far" if nodes else ""
+    hours = (nodes or 0) * elapsed / 3600
+    used = f", {hours:.1f} node-hours so far" if hours >= 1 else f", {hours:.2f} node-hours so far"
+    used = used if nodes else ""
     return (
         f" It has run for {_took(elapsed)}{on}{used}; ending it now gives none of that back, "
         "and results it has not written yet are lost."
