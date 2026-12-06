@@ -84,7 +84,8 @@ def test_srun_reaches_only_a_held_allocation() -> None:
     assert execlist.refusal(["srun", "--jobid=12", "--overlap", "hostname"], held_jobs=held) is None
     assert (
         execlist.refusal(
-            ["srun", "--jobid", "12", "--overlap", "-N", "1", "-n", "1", "squeue"], held_jobs=held
+            ["srun", "--jobid", "12", "--overlap", "-l", "-N", "1", "-n", "1", "squeue"],
+            held_jobs=held,
         )
         is None
     )
