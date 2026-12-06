@@ -21,7 +21,7 @@ clio-relay site add polaris --adapter ssh --config '{ssh_profile: polaris}' --po
 | `run` of a package you reviewed | Runs, after the spend question if the site asks one. |
 | `exec` of a read-only command (`squeue`, `ls`, `cat`, `module avail`, ...) | Runs. |
 | `exec` of anything else (`rm`, `sh -c`, `scancel`, `jarvis ppl run`, ...) | Refused with `policy_refused` and the list of commands that are allowed. With a `plan`, you get a question first, and that exact command runs once after your yes. |
-| A warm allocation | Held after the spend question; `exec` reaches it with `srun --jobid=<job> --overlap <read-only command>`. |
+| A warm allocation, or any job relay holds live there | Held after the spend question; `exec` reaches its nodes with `srun --jobid=<job> --overlap <read-only command>`. |
 | `files` list, stat, read, stage, or a write of a new file | Runs. |
 | `files` delete, or a write that replaces a file (`overwrite` on a path that exists) | You get a question first. Nothing is deleted or replaced until you say yes. |
 
@@ -302,8 +302,11 @@ warm allocation instead of queuing a job for each:
 It goes through the spend question like any job. Relay then holds the
 allocation, and `exec` reaches it with
 `srun --jobid=<job id> --overlap <command>`, where the command must itself be
-read-only on a guarded site. Only allocations relay holds on that site are
-reachable this way.
+read-only on a guarded site. The same works for any job relay holds live on
+that site, a run or a served view as much as a warm allocation, so the agent
+can read a slow job's own nodes (`-w <node>`) while it runs. Only allocations
+relay holds on that site are reachable this way, and a refusal names the ones
+it holds.
 
 A warm allocation releases itself once ten minutes have passed since anything
 last ran in it, counted from the end of the last command. That is an idle
