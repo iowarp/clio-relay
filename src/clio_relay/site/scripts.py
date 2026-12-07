@@ -11,7 +11,7 @@ directory unless absolute)::
 
     R/content/cas/sha256/<2 hex>/<digest>   inputs, by content (RL16)
     R/psij/<hash>/                          PSI/J's launcher scripts
-    R/incoming/<operation>/                 uploads on their way in
+    R/incoming/<operation>.<call>/          one call's uploads on their way in
     R/jobs/<operation>/                     the job record (RL17)
 
 The job directory holds ``spec.json``, ``inputs.json``, ``scheduler``,
@@ -102,11 +102,11 @@ cas() { printf '%s/content/cas/sha256/%s/%s' "$R" "$(printf %s "$1" | cut -c1-2)
 _SEE_JOB = '[ -d "$J" ] || fresh "$R/jobs"\nfresh "$J" "$I"\n'
 
 
-def _head(remote_dir: str, operation_id: str | None = None) -> str:
+def _head(remote_dir: str, operation_id: str | None = None, upload: str | None = None) -> str:
     lines = [f"R={root_expression(remote_dir)}"]
     if operation_id is not None:
         lines.append(f'J="$R/jobs/"{q(operation_id)}')
-        lines.append(f'I="$R/incoming/"{q(operation_id)}')
+        lines.append(f'I="$R/incoming/"{q(upload or operation_id)}')
     see = _SEE_JOB if operation_id is not None else ""
     return "\n".join(lines) + "\n" + _PRELUDE + see
 
@@ -121,14 +121,26 @@ def _detect(choice: str) -> str:
     return "\n".join(lines) + "\n" + BATCH_HINT_SH
 
 
-def check_script(remote_dir: str, operation_id: str, scheduler: str, digests: Iterable[str]) -> str:
-    """Before a submit: the root, the scheduler, which inputs the site has, any submission."""
+def check_script(
+    remote_dir: str,
+    operation_id: str,
+    scheduler: str,
+    digests: Iterable[str],
+    *,
+    upload: str | None = None,
+) -> str:
+    """Before a submit: the root, the scheduler, which inputs the site has, any submission.
+
+    ``upload`` names this call's own upload directory under ``R/incoming`` (the
+    operation's id when not given): two calls for one operation, in any process,
+    never share or remove each other's.
+    """
     have = "\n".join(
         f'c=$(cas {q(digest)}); fresh "${{c%/*}}"; [ -f "$c" ] && echo "@@have {digest}"'
         for digest in sorted(set(digests))
     )
     return (
-        _head(remote_dir, operation_id)
+        _head(remote_dir, operation_id, upload)
         + 'printf "%s\\n" "@@root $R"\n'
         + _detect(scheduler)
         + f"{have}\n"
@@ -149,6 +161,7 @@ def submit_script(
     launcher_dir: str | None,
     launcher_files: Sequence[str],
     submit_command: str,
+    upload: str | None = None,
     mode: str = "submit",
 ) -> str:
     """Move the uploads into place, link the inputs and submit, once (RL16, RL17).
@@ -183,7 +196,7 @@ fi
     )
     where = "$I" if mode == "check" else "$J"
     head = (
-        _head(remote_dir, operation_id)
+        _head(remote_dir, operation_id, upload)
         + f'umask 077\nmkdir -p "{where}" "$R/content/cas/sha256" "$R/psij"\n'
         + f"{move_blobs}\n{launcher}"
     )

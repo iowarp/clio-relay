@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import secrets
 import shlex
 import shutil
 from pathlib import Path, PurePosixPath
@@ -71,8 +72,10 @@ class SiteJobs(SiteLogin):
     ) -> JobHandle | dict[str, Any] | None:
         """``run`` (``submit``), ``install_check`` (``check``) or ``plan_job`` (``plan``).
 
-        Calls for one operation go one at a time, as they share its upload and job
-        directories on the site: a retried submit then finds the first one's job.
+        Calls for one operation go one at a time in this process, as they share its
+        job directory on the site: a retried submit then finds the first one's job.
+        Each call uploads into its own directory, so calls from other processes
+        never remove what this one is copying in.
         """
         lock = self.operation_locks.get(operation_id)
         if lock is None:
@@ -86,11 +89,16 @@ class SiteJobs(SiteLogin):
         if not spec.steps() and spec.executable is None:
             raise Refusal(RefusalReason.INVALID_SPEC, "give an executable or a package")
         name = job_name(operation_id)
+        upload = f"{operation_id}.{secrets.token_hex(6)}"
         digests = {item.sha256 for item in spec.inputs}
         check = parse_sections(
             await self.sh(
                 scripts.check_script(
-                    self.settings.remote_dir, operation_id, self.settings.scheduler, digests
+                    self.settings.remote_dir,
+                    operation_id,
+                    self.settings.scheduler,
+                    digests,
+                    upload=upload,
                 ),
                 "checking the site",
             )
@@ -162,7 +170,7 @@ class SiteJobs(SiteLogin):
             render.write_outbox, self.outbox, operation_id, rendered.files
         )
         try:
-            incoming = f"{root}/incoming/{operation_id}"
+            incoming = f"{root}/incoming/{upload}"
             sources = [outbox / file for file in sorted(rendered.files)]
             await self.shell.upload([*sources, *rendered.launcher_files, *blobs], incoming)
             script = scripts.submit_script(
@@ -174,6 +182,7 @@ class SiteJobs(SiteLogin):
                 launcher_dir=rendered.launcher_dir,
                 launcher_files=[path.name for path in rendered.launcher_files],
                 submit_command=rendered.submit_command,
+                upload=upload,
                 mode=mode if jarvis_mode else "submit",
             )
             result = await self.shell.ssh(script, timeout_s=None, what="submitting")

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 from clio_relay.adapters.charge import Charge, charge_steps
 from clio_relay.adapters.hooks import Ask, GuardDecision
 from clio_relay.jobs.records import OperationRecord
-from clio_relay.jobs.spec import Layout, PackageRef
+from clio_relay.jobs.spec import Layout, PackageRef, canonical_digest
 from clio_relay.sites.models import SiteEntry
 
 if TYPE_CHECKING:
@@ -214,7 +214,9 @@ async def review_asks(
     (``scope: "site"``), not to one job: operations that need the same review at
     once hold one ask, and its answer moves every holder
     (:func:`~clio_relay.surface.install_share.holders`). Asking the same decision
-    again would not be a decision. JARVIS is set up on the site before any review:
+    again would not be a decision, nor would asking again for one answered yes
+    that the guard has not yet recorded: that answered ask stands for the review
+    (:func:`_review_in_flight`). JARVIS is set up on the site before any review:
     the review content comes from the site's root. Each answer says what it does,
     as the spend ask's does.
     """
@@ -223,7 +225,7 @@ async def review_asks(
     with service.asks.locked(review_lock_id(site.id)):
         for review in reviews:
             binding = {**review["binding"], "site": site.id, "scope": "site"}
-            ask = _review_in_flight(service, binding, record.operation_id)
+            ask = _review_in_flight(service, binding)
             if ask is None:
                 ask = await service.ask_provider.approve(
                     site=site,
@@ -245,25 +247,30 @@ def review_lock_id(site_id: str) -> str:
     return "package-review-" + hashlib.sha256(site_id.encode()).hexdigest()[:24]
 
 
-def _review_in_flight(service: RelayService, binding: dict[str, Any], own: str) -> Ask | None:
-    """Return the unanswered review of the same packages another live operation waits on.
+def _review_in_flight(service: RelayService, binding: dict[str, Any]) -> Ask | None:
+    """Return the review of the same packages a live operation holds: answered yes, or open.
 
     An ask names its operation from the moment it is made, before that
     operation's record lists it, so two calls that arrive together find each
-    other. The caller holds :func:`review_lock_id`.
+    other. A yes the guard has not recorded yet is still that review: the guard
+    records it the next time it looks, while a live operation holds it, so it is
+    never asked again (:func:`~clio_relay.surface.confirm.after_reviews` looks
+    once more). The caller holds :func:`review_lock_id`.
     """
     live = {
-        other.operation_id: other
-        for other in service.operations.all()
-        if other.operation_id != own and not other.state.final
+        other.operation_id: other for other in service.operations.all() if not other.state.final
     }
     held = {ask_id for other in live.values() for ask_id in other.asks}
+    found: Ask | None = None
     for ask in service.asks.all():
         if (
-            ask.kind == "approve"
-            and ask.state == "pending"
-            and ask.binding == binding
-            and (ask.operation_id in live or ask.ask_id in held)
+            ask.kind != "approve"
+            or ask.binding != binding
+            or not (ask.operation_id in live or ask.ask_id in held)
         ):
+            continue
+        if ask.state == "accepted" and ask.binding_digest == canonical_digest(ask.binding):
             return ask
-    return None
+        if ask.state == "pending":
+            found = found or ask
+    return found
