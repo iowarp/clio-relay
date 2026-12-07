@@ -153,18 +153,19 @@ def submitted(
 ) -> JobHandle | dict[str, Any] | None:
     """Read the site script's answer to ``submit``, ``check`` or ``plan``.
 
-    A plan is JARVIS's plan or None; JARVIS's refusal of the spec (exit 5) is
-    raised (:func:`jarvis_submit.refused_plan`), and the submit says why for any other.
-    A typed exit becomes its refusal (:func:`jarvis_exits.refuse`). A check returns
-    JARVIS's install report and a submit the job's handle; ``data`` is the
-    adapter's own handle data, with ``root`` and ``job_dir``.
+    A plan is JARVIS's plan, or the refusal saying why it made none
+    (:func:`jarvis_exits.planned`). A typed exit becomes its refusal
+    (:func:`jarvis_exits.refuse`). A check returns JARVIS's install report and a
+    submit the job's handle; ``data`` is the adapter's own handle data, with
+    ``root`` and ``job_dir``.
     """
     rc = one(sections, "rc")
     output = "\n".join(sections.get("out", [])).strip()
     if mode == "plan":
         error = "\n".join(sections.get("err", [])).strip()
-        jarvis_submit.refused_plan(rc, f"{output}\n{error}", site=site)
-        return jarvis_plan.planned(rc, output)
+        return jarvis_exits.planned(
+            rc, output, error, spec=spec, site=site, install_walltime_s=install_walltime_s
+        )
     if rc != "0":
         error = "\n".join(sections.get("err", [])).strip() or output
         jarvis_exits.refuse(

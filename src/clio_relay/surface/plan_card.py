@@ -18,7 +18,9 @@ or the package's own ``check_config``) comes back to the agent in the package's
 words, with no ask. When JARVIS refuses the submit because
 the plan changed since the yes, :func:`refused` plans again: a plan the person
 sees no change in is bound and submitted without asking, and otherwise the
-person is asked once more, with what changed.
+person is asked once more, with what changed. When the site, its link or JARVIS
+fails to plan a package job, the agent gets that failure and nobody is asked
+(:data:`UNPLANNED`, :func:`~clio_relay.jarvis_plan.no_plan`).
 """
 
 from __future__ import annotations
@@ -73,7 +75,19 @@ SERVICE_NOTE = (
     "batch script is made then."
 )
 NO_PLAN = "no_plan"
-"""What :func:`_plan` keeps, in place of a plan, of why JARVIS made none."""
+"""The data key of a refusal saying why JARVIS made no plan, so nobody was asked."""
+UNPLANNED = frozenset(
+    {
+        RefusalReason.UNREACHABLE,
+        RefusalReason.TIMEOUT,
+        RefusalReason.PUNCH_FAILED,
+        RefusalReason.HOST_KEY_UNVERIFIED,
+        RefusalReason.ADAPTER_UNAVAILABLE,
+        RefusalReason.LOGIN_LIMIT,
+        RefusalReason.SUBMIT_FAILED,
+    }
+)
+"""Refusals that say the site, its link or JARVIS failed to plan, not that the job is refused."""
 SIGN_IN_FIRST = "relay signs in to the site first, and JARVIS plans the job only then"
 NOT_PLANNED = "JARVIS has not planned this job"
 PARTITION = "partition_facts"
@@ -96,16 +110,18 @@ async def plan_first(
     """Keep on ``record`` the plan of the package job its card asks about, when there is one.
 
     Only a package run or serve whose card is the first ask plans here: a
-    package review comes before JARVIS may load the package. A site with no
-    JARVIS yet makes no plan, and its card shows the job as relay records it.
-    A spec JARVIS refuses (its check, or the package's own ``check_config``) is
-    raised, in the package's words, before the card is asked. It returns the
-    plan, or None and why there is none.
+    package review comes before JARVIS may load the package. When the site, its
+    link or JARVIS fails to plan it, that is raised in the adapter's words and
+    nobody is asked: a yes submits the plan the person saw, and there is none. A
+    spec JARVIS refuses (its check, or the package's own ``check_config``) is
+    raised, in the package's words, before the card is asked. An adapter with no
+    plan stage makes none, and its card shows the job as relay records it. It
+    returns the plan, or None and why there is none.
     """
     if not _plans(record, decision):
         return None, NOT_PLANNED
     plan, kept = await _plan(service, site, record, adapter)
-    why = str(kept.pop(NO_PLAN, None) or NOT_PLANNED)
+    why = NOT_PLANNED
     current = await _partition(service, site, record)
     if current is not None:
         kept = {**kept, PARTITION: current}
@@ -220,15 +236,23 @@ async def _plan(
             if planned is not None:
                 spec, kept, bound = planned[0], {SERVICE_CHOICES: planned[1]}, True
         plan = await adapter.plan_job(spec, operation_id=record.operation_id)
+    except Refusal as refusal:
+        if refusal.reason not in UNPLANNED or refusal.data.get(NO_PLAN):
+            raise  # the job itself is refused, or the refusal already says why there is no plan
+        # The site, its link or JARVIS failed to plan: the agent hears it in the
+        # adapter's words, and nobody is asked about a job relay cannot seal.
+        raise Refusal(
+            refusal.reason,
+            f"{refusal.message}. {jarvis_plan.NO_PLAN_ASKS}",
+            **{**refusal.data, NO_PLAN: True},
+        ) from refusal
     except Exception as exc:
-        if isinstance(exc, Refusal) and jarvis_submit.refuses(exc):
-            raise  # JARVIS refused the spec: the agent hears why, and nobody is asked
-        # No plan is not a refusal: the card shows the job as relay records it,
-        # and the submit says what JARVIS refused.
-        logger.info("planning %s found no plan", record.operation_id, exc_info=True)
-        return None, {NO_PLAN: f"JARVIS made no plan: {str(exc)[:300] or type(exc).__name__}"}
+        logger.info("planning %s failed", record.operation_id, exc_info=True)
+        raise jarvis_plan.no_plan(
+            f"planning failed: {str(exc) or type(exc).__name__}", site=site.title
+        ) from exc
     if plan is None:
-        return None, {NO_PLAN: "JARVIS made no plan of this job on the site"}
+        return None, {}  # an adapter with no plan stage: its card shows the job as recorded
     if bound:
         return plan, kept
     return {key: value for key, value in plan.items() if key not in UNBOUND}, {}
