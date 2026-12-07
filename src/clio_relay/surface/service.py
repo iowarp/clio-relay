@@ -417,6 +417,8 @@ class RelayService:
         record.asks = [ask.ask_id for ask in asks]
         self.operations.put(operation_id, record)
         if not asks:
+            if (software := await confirm_card.software_first(self, operation_id)) is not None:
+                return software
             return await self.submit(operation_id)
         return record
 

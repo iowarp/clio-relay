@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from clio_relay import jarvis_plan
+from clio_relay import jarvis_plan, jarvis_report, jarvis_submit
 from clio_relay.adapters.hooks import Ask, ask_text
 from clio_relay.guard.reviews import Review
 from clio_relay.jarvis_remote import status_script
@@ -496,7 +496,7 @@ def test_a_changed_plan_asks_once_more_with_the_new_plan(
     asyncio.run(scenario())
 
 
-def test_a_plan_changed_only_in_its_sealed_input_is_bound_without_asking(
+def test_a_plan_changed_only_in_its_sealed_input_asks_again_in_plain_words(
     relay_paths: RelayPaths, jarvis: _Jarvis
 ) -> None:
     jarvis.refuse_once = True
@@ -508,13 +508,86 @@ def test_a_plan_changed_only_in_its_sealed_input_is_bound_without_asking(
         first = _card(service, record)
         service.answer(first.ask_id, "accept", {"approve": "approve"}, by="test")
         record = await service.advance(record.operation_id)
-        assert record.state == OperationState.QUEUED, record
+        assert record.state == OperationState.AWAITING_INPUT, record
+        assert jarvis.submitted == []
+        second = _card(service, record)
+        assert second.ask_id != first.ask_id
+        assert second.binding["plan_sha256"] == "beef"
+        text = ask_text(second)
+        assert plan_card.CHANGED in text
+        assert "Only the input JARVIS seals changed" in text
+        assert "sealed input sha256 11, now 22" in text
+        service.answer(second.ask_id, "accept", {"approve": "approve"}, by="test")
+        record = await service.advance(record.operation_id)
         (submitted,) = jarvis.submitted
         assert submitted.environment[jarvis_plan.BIND_ENV] == "sha256:beef"
-        (rebind,) = (record.result or {})[plan_card.REBINDS]
-        assert (rebind["from"], rebind["to"]) == ("5eed", "beef")
-        assert rebind["input_sha256"] == {"was": "11", "now": "22"}
-        assert len(record.asks) == 1
+        assert record.state == OperationState.QUEUED, record
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_the_software_check_comes_before_the_card_so_the_yes_submits_its_sha(
+    monkeypatch: pytest.MonkeyPatch, relay_paths: RelayPaths, jarvis: _Jarvis
+) -> None:
+    unchecked: dict[str, Any] = {
+        "issue_id": "sha256:" + "2" * 16,
+        "kind": jarvis_report.UNCHECKED,
+        "scope": "site",
+        "subject": "install_check",
+        "answerable": False,
+        "packages": ["demo.hello"],
+    }
+    calls: list[str] = []
+
+    async def install_check(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
+        calls.append("check")
+        if "recheck" not in calls:
+            report: dict[str, Any] = {
+                "schema_version": jarvis_submit.INSTALL_REPORT_SCHEMA,
+                "satisfied": False,
+                "installers": {},
+                "issues": [unchecked],
+            }
+            raise jarvis_report.install_needed(report, site="fx")
+        return {"satisfied": True}
+
+    async def install(
+        self: FixtureAdapter, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> JobHandle:
+        assert jarvis_submit.is_recheck(answers)
+        calls.append("recheck")
+        return JobHandle(adapter="fixture", native_id="check", data={"install": True})
+
+    async def status(self: FixtureAdapter, handle: JobHandle) -> JobStatus:
+        if handle.native_id == "check":
+            return JobStatus(state=JobState.COMPLETED, exit_code=0)
+        return jarvis.status
+
+    for name, value in {
+        "install_check": install_check,
+        "install": install,
+        "status": status,
+    }.items():
+        monkeypatch.setattr(FixtureAdapter, name, value)
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        record = await service.start_run("fx", SPEC, confirm=True)
+        assert record.state == OperationState.QUEUED, record
+        assert service.outstanding(service.operation(record.operation_id)) == []
+        assert jarvis.plans == []
+        record = await service.refresh(record.operation_id)
+        assert record.state == OperationState.AWAITING_INPUT, record
+        card = _card(service, record)
+        assert calls == ["check", "recheck", "check"]
+        service.answer(card.ask_id, "accept", {"approve": "approve"}, by="test")
+        record = await service.advance(record.operation_id)
+        (submitted,) = jarvis.submitted
+        assert (
+            submitted.environment[jarvis_plan.BIND_ENV] == f"sha256:{card.binding['plan_sha256']}"
+        )
+        assert record.state == OperationState.QUEUED, record
         await service.close()
 
     asyncio.run(scenario())

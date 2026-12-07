@@ -33,9 +33,9 @@ JARVIS_PIN = "00cab56730ab272cf4139f2ad2f0505782bddb90"
 """The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: one graph per site)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "6f00b0c96e3cad3aebd5ba9e97d00b051098f35e"
-"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: the
-pvserver supervisor's front socket)."""
+CLIO_JARVIS_REF = "6a1e931e0a1341c024e3accdd28d7fa763ab257f"
+"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: a pvserver
+start that takes long is watched rather than cut off, and its end says why)."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
 """The site's JARVIS state under the CLIO site home: config (pipelines), private and the

@@ -2,25 +2,29 @@
 
 Every approval of a ``run`` or ``serve`` is built the same way, whatever raises it
 (the card a host that leaves the confirm to relay gets, or the site's spend rule):
-before the ask, :func:`plan_first` has the adapter plan the job JARVIS would
-submit (:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`), and keeps that
-plan on the record, so the ask shows JARVIS's directives, components, couplings,
+before the ask, :func:`plan_first` has JARVIS check the job's software
+(:meth:`~clio_relay.adapters.base.BaseAdapter.install_check`), so the install
+choices, any install and the environment JARVIS loads are settled first
+(:data:`SOFTWARE_FIRST`). Only then does the adapter plan the job JARVIS would
+submit (:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`). The plan stays
+on the record, so the ask shows JARVIS's directives, components, couplings,
 advisories, what the sealed job asks the scheduler for (quoted from the sealed
 text), its sha256 and the plan's (:func:`job_message`), and ``describe(job)``
 shows the plan and its text (:func:`sealed`). For a PSI/J job the sealed text is
 the job description JARVIS hands PSI/J, which writes the batch script from it at
 submit; once submitted, ``describe(job)`` also shows the script PSI/J wrote and
 its sha256 (``batch_script``). The submit is bound to it
-(:func:`~clio_relay.jarvis_plan.bound`). A serve's job is the one its start
+(:func:`~clio_relay.jarvis_plan.bound`), and the yes submits exactly that sha256.
+A serve's job is the one its start
 submits, connector and all (:class:`~clio_relay.adapters.hooks.PlansServices`),
 and the start keeps what that plan chose. A spec JARVIS refuses there (its check,
 or the package's own ``check_config``) comes back to the agent in the package's
 words, with no ask. When JARVIS refuses the submit because
-the plan changed since the yes, :func:`refused` plans again: a plan the person
-sees no change in is bound and submitted without asking, and otherwise the
-person is asked once more, with what changed. When the site, its link or JARVIS
-fails to plan a package job, the agent gets that failure and nobody is asked
-(:data:`UNPLANNED`, :func:`~clio_relay.jarvis_plan.no_plan`).
+the plan changed since the yes, :func:`refused` plans again and asks the person
+once more, saying what changed in plain words, even when only the input JARVIS
+seals moved: no plan is submitted under a yes that named another sha256. When
+the site, its link or JARVIS fails to plan a package job, the agent gets that
+failure and nobody is asked (:data:`UNPLANNED`, :func:`~clio_relay.jarvis_plan.no_plan`).
 """
 
 from __future__ import annotations
@@ -54,18 +58,16 @@ logger = logging.getLogger(__name__)
 
 ROUNDS = "plan_rounds"
 MAX_ROUNDS = 2
-REBINDS = "plan_rebinds"
-"""The new plans a submit was bound to with no ask, as the person saw no change in them."""
-MAX_REBINDS = 3
 CHANGES = "plan_changes"
-"""What the person saw change in JARVIS's plan, as the last ask listed it."""
+"""What changed in JARVIS's plan since the yes, as the ask again listed it."""
 CHANGED = "JARVIS's plan changed since your yes, so relay asks again with the new plan."
-REBOUND = (
-    "JARVIS's plan changed since your yes only in the input it seals, which the card does "
-    "not show (such as the environment a software check since filled in): the directives, "
-    "components and batch script are the same, so relay submits under the new plan without "
-    "asking again"
-)
+SOFTWARE_FIRST = "software_first"
+"""The ``record.result`` key of the install refusal JARVIS's check gave before the card.
+
+The job's own ask waits until the software and its environment are settled
+(:mod:`~clio_relay.surface.installing`), so the plan it seals no longer moves
+after the yes.
+"""
 UNBOUND = frozenset({"plan_sha256", "script"})
 """What a serve's plan leaves out when its serve hook cannot say which job its
 start submits: the start adds a connector the plan did not see, so the yes binds
@@ -110,7 +112,10 @@ async def plan_first(
     """Keep on ``record`` the plan of the package job its card asks about, when there is one.
 
     Only a package run or serve whose card is the first ask plans here: a
-    package review comes before JARVIS may load the package. When the site, its
+    package review comes before JARVIS may load the package. JARVIS checks the
+    job's software first: when it needs an install, a choice or a check job,
+    that refusal is raised (:func:`~clio_relay.surface.installing.install_kind`)
+    and the card waits for it (:data:`SOFTWARE_FIRST`). When the site, its
     link or JARVIS fails to plan it, that is raised in the adapter's words and
     nobody is asked: a yes submits the plan the person saw, and there is none. A
     spec JARVIS refuses (its check, or the package's own ``check_config``) is
@@ -120,7 +125,7 @@ async def plan_first(
     """
     if not _plans(record, decision):
         return None, NOT_PLANNED
-    plan, kept = await _plan(service, site, record, adapter)
+    plan, kept = await _plan(service, site, record, adapter, check=True)
     why = NOT_PLANNED
     current = await _partition(service, site, record)
     if current is not None:
@@ -219,9 +224,20 @@ async def _partition(
 
 
 async def _plan(
-    service: RelayService, site: SiteEntry, record: OperationRecord, adapter: BaseAdapter[Any]
+    service: RelayService,
+    site: SiteEntry,
+    record: OperationRecord,
+    adapter: BaseAdapter[Any],
+    *,
+    check: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """JARVIS's plan of the job the record submits, and what its start keeps."""
+    """JARVIS's plan of the job the record submits, and what its start keeps.
+
+    ``check`` has JARVIS check the job's software on the very spec it then
+    plans, first, on an adapter that plans and installs package jobs: an
+    install refusal is raised as it is, so the install is settled before the
+    plan is sealed.
+    """
     serve = record.kind == "serve"
     kept: dict[str, Any] = {}
     try:
@@ -235,8 +251,12 @@ async def _plan(
             planned = await hook.plan_job(site, adapter, whole, record)
             if planned is not None:
                 spec, kept, bound = planned[0], {SERVICE_CHOICES: planned[1]}, True
+        if check and _checks_first(adapter):
+            await adapter.install_check(spec, operation_id=record.operation_id)
         plan = await adapter.plan_job(spec, operation_id=record.operation_id)
     except Refusal as refusal:
+        if installing.install_kind(refusal) is not None:
+            raise  # the software is settled first (SOFTWARE_FIRST)
         if refusal.reason not in UNPLANNED or refusal.data.get(NO_PLAN):
             raise  # the job itself is refused, or the refusal already says why there is no plan
         # The site, its link or JARVIS failed to plan: the agent hears it in the
@@ -261,6 +281,28 @@ async def _plan(
 def unbound(plan: dict[str, Any]) -> bool:
     """Say whether a serve's plan binds nothing (:data:`UNBOUND`)."""
     return not plan.get("plan_sha256")
+
+
+def _checks_first(adapter: BaseAdapter[Any]) -> bool:
+    """Say whether the adapter plans package jobs and checks and installs their software."""
+    return all(
+        getattr(type(adapter), hook, None) is not getattr(BaseAdapter, hook)
+        for hook in ("plan_job", "install_check", "install")
+    )
+
+
+def software_refusal(record: OperationRecord) -> Refusal | None:
+    """The install refusal a card waits on (:data:`SOFTWARE_FIRST`), when there is one."""
+    found: object = (record.result or {}).get(SOFTWARE_FIRST)
+    if not isinstance(found, dict):
+        return None
+    stored = cast(dict[str, Any], found)
+    data = stored.get("data")
+    return Refusal(
+        RefusalReason(str(stored["reason"])),
+        str(stored["message"]),
+        **(cast(dict[str, Any], data) if isinstance(data, dict) else {}),
+    )
 
 
 def _as_service(job: JobSpec) -> JobSpec:
@@ -373,13 +415,12 @@ async def refused(
     """Plan again when JARVIS's plan changed since the yes; hand any other refusal on.
 
     JARVIS refuses a submit whose script or sealed input differ from the plan
-    the yes named. Relay plans again and compares the plans as the person sees
-    them (:func:`~clio_relay.jarvis_plan.changes`). When nothing they see
-    changed, as when a software check JARVIS ran since filled in the
-    environment it loads, relay binds the new plan and submits without asking,
-    up to :data:`MAX_REBINDS` times. When something did, it asks again, once
-    more at most, and the ask says what changed. When JARVIS plans the very
-    plan it refused, it cannot keep its own plan, and the operation fails.
+    the yes named. Relay plans again and asks the person once more, once at
+    most, with what changed (:func:`~clio_relay.jarvis_plan.changes`). When
+    nothing the card shows changed, the ask says in plain words that only the
+    input JARVIS seals did, with both sha256s: the yes submits the sha256 on its
+    card and no other. When JARVIS plans the very plan it refused, it cannot
+    keep its own plan, and the operation fails.
     """
     record = service.operation(operation_id)
     card = _card_of(service, record)
@@ -398,9 +439,7 @@ async def refused(
         return service.finish(operation_id, OperationState.FAILED, refusal)
     if plan.get("plan_sha256") == old.get("plan_sha256"):
         return service.finish(operation_id, OperationState.FAILED, _unkept(site, plan, submitted))
-    what = jarvis_plan.changes(old, plan)
-    if not what:
-        return await _rebind(service, operation_id, refusal, (old, plan, kept), submitted)
+    what = jarvis_plan.changes(old, plan) or [sealed_input_moved(old, plan)]
     rounds = int((record.result or {}).get(ROUNDS) or 0)
     if rounds >= MAX_ROUNDS:
         return service.finish(operation_id, OperationState.FAILED, refusal)
@@ -448,36 +487,19 @@ async def refused(
     return record
 
 
-async def _rebind(
-    service: RelayService,
-    operation_id: str,
-    refusal: Refusal,
-    plans: tuple[dict[str, Any], dict[str, Any], dict[str, Any]],
-    submitted: dict[str, Any],
-) -> OperationRecord:
-    """Bind the new plan the person sees no change in, and submit it without asking."""
-    old, plan, kept = plans
-    record = service.operation(operation_id)
-    rebinds = list((record.result or {}).get(REBINDS) or [])
-    if len(rebinds) >= MAX_REBINDS:
-        return service.finish(operation_id, OperationState.FAILED, refusal)
-    rebinds.append(
-        {
-            "from": old.get("plan_sha256"),
-            "to": plan.get("plan_sha256"),
-            "input_sha256": {"was": old.get("input_sha256"), "now": plan.get("input_sha256")},
-            "script_sha256": jarvis_plan.script_sha(plan),
-            "submit_rendered": submitted,
-        }
+def sealed_input_moved(old: dict[str, Any], plan: dict[str, Any]) -> str:
+    """The plain-words change when only the input JARVIS seals moved, not what the card shows."""
+    was, now = old.get("input_sha256"), plan.get("input_sha256")
+    digests = (
+        f" (sealed input sha256 {str(was)[:12]}, now {str(now)[:12]})"
+        if was and now and was != now
+        else ""
     )
-    with service.operations.locked(operation_id):
-        record = service.operation(operation_id)
-        if record.state.final:
-            return record
-        record.result = {**(record.result or {}), jarvis_plan.KEY: plan, **kept, REBINDS: rebinds}
-        record.move(OperationState.AWAITING_INPUT, REBOUND)
-        service.operations.put(operation_id, record)
-    return await service.submit(operation_id)
+    return (
+        "Only the input JARVIS seals changed, which the card does not show, such as the "
+        f"environment a software check filled in{digests}; the directives, components and "
+        "batch script are the same, but it is a different plan, so it needs its own yes"
+    )
 
 
 def _unkept(site: SiteEntry, plan: dict[str, Any], submitted: dict[str, Any]) -> Refusal:

@@ -223,11 +223,13 @@ would submit has changed since (an edited pipeline, a new wall time), JARVIS
 refuses and relay shows the new plan as a second card rather than submitting
 what the person did not see. That card opens with what changed: each directive
 with its old and new value, each component's changed field, new couplings or
-notes, and the batch script's changed lines. When JARVIS's plan changed only in
-the input it seals and the card does not show, such as the environment a
-software check filled in after the yes, the directives, components and script
-are the same, so relay submits under the new plan without asking again and
-records the step in the operation's `plan_rebinds`. While the job runs, each
+notes, and the batch script's changed lines. The yes submits exactly the
+`plan_sha256` on its card. JARVIS checks the job's software before it plans
+the card: an install, an install choice or a check job comes first, so the
+environment the check fills in is already in the plan the yes seals. Any change
+after the yes is a new card, even one only in the input JARVIS seals and the
+card does not show; that card says so in plain words, with both input digests.
+While the job runs, each
 component's state comes
 from JARVIS's record of it (`waiting`, `starting`, `running`, `done`, `failed`,
 `cancelled`), with its hosts. A package not yet reviewed, a site whose JARVIS

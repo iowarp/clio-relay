@@ -266,7 +266,12 @@ the sealed job asks the scheduler for as written in its sealed text, that
 text's sha256 and the plan's sha256. On a PSI/J site the sealed text is the
 job description JARVIS hands PSI/J (node count, processes per node, cores per
 process, exclusive use, queue, duration and Slurm options); PSI/J writes the
-`#SBATCH` script from it at submit. The yes submits that plan and no other.
+`#SBATCH` script from it at submit. The yes submits that plan and no other:
+relay submits exactly the `plan_sha256` the question showed. The software is
+settled first (JARVIS's check, any install question or approval, and a check
+job when the site has no record), then JARVIS plans and seals, then relay asks.
+If anything changes the plan after the yes, even input the question does not
+show, relay asks again with a new question that says what changed.
 It is the same question a host that leaves its confirm to relay gets as the
 job's card: relay has one approval, not a second, lighter one. A site you must
 sign in to first asks the sign-in first, and the question comes after it, once
