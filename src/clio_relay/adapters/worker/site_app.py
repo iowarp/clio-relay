@@ -94,6 +94,11 @@ def site_app(settings: SiteSettings) -> FastAPI:
             "worker_protocol": WORKER_PROTOCOL,
             "relay_code": relay_code(),
             "relay_version": clio_relay.__version__,
+            "execs_running": sum(
+                1
+                for entry in getattr(app.state, "running_execs", {}).values()
+                if entry.task is not None and not entry.task.done()
+            ),
         }
 
     @app.post("/shutdown", dependencies=[auth])

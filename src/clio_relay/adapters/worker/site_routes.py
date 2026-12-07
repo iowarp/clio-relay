@@ -329,6 +329,8 @@ def register_adapter_routes(
         return await _answer(action)
 
     running: dict[str, _RunningExec] = {}
+    # The worker's status counts them, so a replaced worker is stopped only once idle.
+    app.state.running_execs = running
 
     @app.post(f"{prefix}/exec/start", dependencies=[auth_dependency])
     async def adapter_exec_start(

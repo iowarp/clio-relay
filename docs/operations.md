@@ -54,9 +54,14 @@ Sign in to the site again. Each sign-in stops the worker it finds in the
 directory, frpc included, installs the current relay and starts a new worker
 generation with new secrets. Jobs and content in relay's directory stay.
 
-A worker that an older relay placed, or one built from other relay code, is
-refused with a sign-in rather than used, so upgrading relay on your machine
-upgrades the worker at the next sign-in.
+A worker built from other relay code, or placed for another link, is replaced
+with no sign-in while it still answers. Relay places the new worker through the
+old one, beside it in `remote_dir/next` (or back in `remote_dir`), stores the new
+link and retires the old worker. The old worker stops at once, or after the
+commands still running on it. Jobs, forwards and the login hop keep running.
+`describe` reports the last replacement as `worker_replaced`. A sign-in is asked
+for only when the old worker no longer answers, when its link was stored by an
+older relay, or when the replacement failed. The ask gives the reason.
 
 ## Keep the worker running
 

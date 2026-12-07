@@ -142,15 +142,26 @@ def test_site_status_reports_the_placed_session_and_its_protocol(tmp_path: Path)
     assert status["running"] is True
 
 
-def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
-    # Two releases can speak one protocol; a92 kept using the worker a91 placed.
+def test_a_worker_another_relay_placed_is_placed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two releases can speak one protocol; a92 kept using the worker a91 placed. When
+    # that worker no longer answers either, relay cannot replace it through itself.
+    from clio_relay.adapters.worker import shared
+
+    shared.replace_failed.clear()
     adapter = _adapter(tmp_path)
+
+    def unanswering(*_: Any) -> _Unanswering:
+        return _Unanswering()
+
+    monkeypatch.setattr(adapter, "_new_connection", unanswering)
     for placed_by in ("0" * 64, None):
         adapter._store_link(  # pyright: ignore[reportPrivateUsage]
             WorkerLink(
                 cluster="worker-site",
                 session_id="session_1",
-                generation_id="generation_1",
+                generation_id=f"generation_{placed_by}",
                 api_token="api-token",
                 stcp_secret="stcp-secret",
                 proxy_name="clio-worker-0",
@@ -166,11 +177,108 @@ def test_a_worker_another_relay_placed_is_placed_again(tmp_path: Path) -> None:
 
         assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
         assert "its code is not relay" in refusal.value.message
+        assert "could not replace it through the running worker" in refusal.value.message
 
         # The person reads why relay asks again, not only that it asks.
         need = asyncio.run(adapter.sign_in_needed())
         assert need is not None
         assert need.text.endswith(". The worker there runs other relay code, so relay replaces it.")
+
+
+class _Unanswering:
+    connected = False
+
+    def connect(self) -> None:
+        raise OSError("connection refused")
+
+    def close(self) -> None:
+        return None
+
+
+class _SiteWorker:
+    """A placed worker's link, answering the routes a replacement goes through."""
+
+    def __init__(self, ready: str = "", relay_version: str = "0.0.1") -> None:
+        self.connected = False
+        self.status: dict[str, object] = {"relay_version": relay_version}
+        self.ready = ready
+        self.asked: list[str] = []
+        self.uploaded = b""
+        self.ran: list[str] = []
+        self.closed = False
+
+    def connect(self) -> None:
+        self.connected = True
+
+    def close(self) -> None:
+        self.closed = True
+
+    def request_json(
+        self, *, method: str, path: str, body: dict[str, Any] | None = None, **_: Any
+    ) -> Any:
+        self.asked.append(f"{method} {path}")
+        body = body or {}
+        if path == "/adapter/files/write-chunk":
+            self.uploaded += base64.b64decode(body["data"])
+            return {"ok": {}}
+        if path == "/adapter/exec/start":
+            self.ran = body["command"]
+            return {"ok": {"exec_id": "exec_1"}}
+        if path == "/adapter/exec/poll":
+            result = {"argv": self.ran, "exit_code": 0, "stdout": self.ready, "stderr": ""}
+            return {"ok": {"done": True, "result": {**result, "duration_s": 1.0}}}
+        if path == "/session-status":
+            return {"execs_running": 0}
+        return {"ok": None}
+
+
+def test_an_outdated_worker_is_replaced_through_itself_with_no_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update replaces the worker over its link: no ssh, no sign-in."""
+    from clio_relay.adapters.worker import shared
+    from clio_relay.adapters.worker.placement import READY_MARKER
+
+    adapter, old = _placing(tmp_path)
+    old = old.model_copy(
+        update={"remote_dir": "/home/u/worker", "placed_by": "0" * 64, "generation_id": "gen_old"}
+    )
+    adapter._store_link(old)  # pyright: ignore[reportPrivateUsage]
+    previous = _SiteWorker()
+    placed = _SiteWorker()
+    previous.ready = f'{READY_MARKER}/home/u/worker/next {{"port": 9999}}\n'
+    workers: dict[str, _SiteWorker] = {}
+
+    def connection(link: WorkerLink, *_: Any) -> _SiteWorker:
+        return workers.setdefault(
+            link.generation_id, previous if link.generation_id == "gen_old" else placed
+        )
+
+    monkeypatch.setattr(adapter, "_new_connection", connection)
+    monkeypatch.setattr(adapter, "sign_in_argv", lambda: pytest.fail("signed in"))
+
+    held = asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
+
+    assert held is placed
+    link = adapter.load_link()
+    assert link is not None and link.generation_id not in ("gen_old", "generation_1")
+    assert link.remote_dir == "/home/u/worker/next" and link.port == 9999
+    assert link.placed_by == relay_code()
+    # The script went into the old worker's private run directory, ran there, and went.
+    script = previous.uploaded.decode()
+    assert previous.ran == ["bash", f"/home/u/worker/run/place-{link.generation_id}.sh"]
+    assert "D=/home/u/worker/next" in script and 'stop_worker "$D"' in script
+    assert "POST /adapter/files/delete" in previous.asked
+    # Nothing ran on it, so it is stopped now; jobs live in work_dir and keep running.
+    assert previous.asked[-1] == "POST /shutdown" and previous.closed
+    replaced = adapter.last_replacement()
+    assert replaced is not None
+    assert (replaced.previous_dir, replaced.remote_dir) == ("/home/u/worker", link.remote_dir)
+    assert replaced.retired == "stopped" and replaced.previous_version == "0.0.1"
+    # The serve hop and site clean keep naming the site's worker directory.
+    assert adapter.clean_targets()[0][0] == "/home/u/worker"
+    with shared.lock:
+        assert adapter._connection_key(old) not in shared.connections  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize(
@@ -219,7 +327,7 @@ def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
         def close(self) -> None:
             return None
 
-    def unanswered(link: WorkerLink) -> Unanswered:
+    def unanswered(link: WorkerLink, *_: Any) -> Unanswered:
         return Unanswered()
 
     monkeypatch.setattr(adapter, "_new_connection", unanswered)
