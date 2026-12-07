@@ -23,7 +23,12 @@ so a host keeps the newest one per ``operation_id``. It rides as optional data:
   then; the job's end, outcome and ``ended_at`` arrive on the resource.
 
 The text of each message stays the same, so a host that ignores the snapshot
-loses nothing. ``source`` says where the plan came from:
+loses nothing. ``checkpoint`` and ``health`` are typed so a host can wake on a
+change without reading prose: ``checkpoint`` counts the outputs JARVIS recorded
+with role ``checkpoint`` and names the newest (``revision``, ``written_at``),
+and ``health`` says whether a live job is ``ok``, ``unobserved`` (relay's looks
+fail) or ``failing`` (a step or component failed), with a ``reason`` code and
+``since``. ``source`` says where the plan came from:
 
 - ``jarvis`` for a package job JARVIS planned (:mod:`clio_relay.jarvis_plan`):
   the directives, components, couplings and script are JARVIS's plan, and each
@@ -51,8 +56,8 @@ from pydantic import Field
 
 from clio_relay import jarvis_graph, jarvis_plan, jarvis_submit
 from clio_relay.adapters.hooks import Charge
-from clio_relay.jobs import declines
-from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.jobs import declines, endings
+from clio_relay.jobs.records import OBSERVATION_FAILING_SINCE, OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name
 from clio_relay.surface.endpoints import service_ready
@@ -480,6 +485,89 @@ def _label(service: RelayService, record: OperationRecord) -> str | None:
     return f"Install {', '.join(names)}" if names else None
 
 
+def _checkpoint(record: OperationRecord) -> dict[str, Any] | None:
+    """The checkpoints the job's packages reported: their count and the newest one.
+
+    A checkpoint is an output JARVIS recorded with role ``checkpoint``; one written
+    again in place raises its ``revision``. ``None`` when no package reported one.
+    """
+    written = [item for item in record.outputs if item.metadata.get("role") == "checkpoint"]
+    if not written:
+        return None
+    latest = max(
+        written,
+        key=lambda item: (
+            str(item.metadata.get("observed_at") or ""),
+            int(item.metadata.get("revision") or 0),
+        ),
+    )
+    return {
+        "count": len(written),
+        "latest": {
+            "name": latest.name,
+            "path": latest.path,
+            "state": latest.metadata.get("state"),
+            "revision": latest.metadata.get("revision"),
+            "written_at": latest.metadata.get("observed_at"),
+        },
+    }
+
+
+HEALTH_STATES = ("ok", "unobserved", "failing")
+"""A live job's ``health.state``, worst last; an ended or planned job has no health."""
+
+
+def _health(
+    record: OperationRecord, phase: str, components: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Whether a live job is well, as relay last saw it.
+
+    ``failing``: JARVIS's records say a step or a component failed while the job is
+    still up (``reason`` ``step_failed`` or ``component_failed``). ``unobserved``:
+    relay's latest looks at the job failed (``observation_failed``), so its state is
+    not known now. ``ok`` otherwise. ``since`` is when relay first saw the state, so
+    it holds while the state does.
+    """
+    if phase not in ("submitted", "queued", "running"):
+        return None
+    result = record.result or {}
+    step = cast(dict[str, Any], result.get("failed_step") or {})
+    if step:
+        return {
+            "state": "failing",
+            "reason": "step_failed",
+            "message": endings.step_failed_line(step),
+            "since": step.get("at"),
+        }
+    failed = [item for item in components if item.get("state") == "failed"]
+    if failed:
+        lines = {
+            str(line.get("component")): line
+            for line in cast(list[dict[str, Any]], result.get("components") or [])
+        }
+        first = failed[0]
+        said = first.get("reason")
+        return {
+            "state": "failing",
+            "reason": "component_failed",
+            "message": f"{first.get('label') or first.get('id')} failed"
+            + (f": {said}" if said else ""),
+            "since": (lines.get(str(first.get("id"))) or {}).get("at"),
+        }
+    since = result.get(OBSERVATION_FAILING_SINCE)
+    if since and str(result.get("observation_failed_at") or "") > str(
+        result.get("observed_at") or ""
+    ):
+        message = result.get("message")
+        return {
+            "state": "unobserved",
+            "reason": "observation_failed",
+            "message": message if isinstance(message, str) else None,
+            "since": since,
+        }
+    return {"state": "ok", "reason": None, "message": None, "since": None}
+
+
 def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:
     """Return the operation's job card, or ``None`` for an operation that is not a job."""
     if record.kind not in ("run", "serve", "install"):
@@ -542,6 +630,8 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         ),
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,
+        "checkpoint": _checkpoint(record),
+        "health": _health(record, phase, components),
         "advisories": jarvis_plan.advisories(plan, facts),
         "settled_at_launch": jarvis_plan.advisories(plan, facts, settled=True),
         "script": plan.get("script"),
@@ -631,6 +721,8 @@ def command_snapshot(
         "queue": None,
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,
+        "checkpoint": None,
+        "health": None,
         "advisories": [],
         "settled_at_launch": [],
         "script": None,

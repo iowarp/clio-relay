@@ -88,7 +88,7 @@ from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
 from clio_relay.jarvis_site import Unset, pin_words, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
-from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.jobs.records import OBSERVATION_FAILING_SINCE, OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
 from clio_relay.sites.models import SiteEntry
@@ -583,6 +583,7 @@ async def refresh_install(
         result["native_state"] = status.native_state
         result["observed_at"] = status.observed_at.isoformat()
         result.pop("observation_failed_at", None)
+        result.pop(OBSERVATION_FAILING_SINCE, None)
         record.result = result
         if status.state == JobState.RUNNING:
             running = "the install job is running"
