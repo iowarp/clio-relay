@@ -23,20 +23,27 @@ relay's first look. What happens depends on the step:
 
 An operation restarts at most ``MAX_RESTARTS`` times. After that it fails with
 the reason, so it can't loop. Each restart is a note in the operation's history.
+
+A live process that loses the answer to its submit (the link timed out or
+dropped while the site acted) does not fail the operation either: a job may
+have reached the scheduler. It leaves the record in ``submitting`` with the
+reason (:func:`answer_lost`), and the next look reconciles it the same way
+(:func:`reconcile`), for jobs and services on every adapter. A cancel waits
+for that answer too, so it reaches a job the submit started.
 """
 
 from __future__ import annotations
 
 import logging
 from contextlib import ExitStack
-from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from filelock import Timeout
 
 from clio_relay.adapters.base import BaseAdapter, ListsLiveJobs
 from clio_relay.jobs.handles import utc_now
-from clio_relay.jobs.records import OperationRecord, OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState, StateChange
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.surface import installing
 
@@ -99,8 +106,11 @@ async def restart(service: RelayService, operation_id: str, note: str) -> Operat
             step = step_of(record)
             done = int((record.result or {}).get(RESTARTS_KEY) or 0)
             spent = done >= MAX_RESTARTS
+            last = cast(dict[str, Any], (record.result or {}).get(LOST_KEY) or {}).get("why")
             if not spent:
                 result: dict[str, Any] = {**(record.result or {}), RESTARTS_KEY: done + 1}
+                if result.pop(LOST_KEY, None) is not None:
+                    result.pop("message", None)
                 if step == "start":
                     state = {**installing.state_of(record), "stage": "asking"}
                     result[installing.INSTALL_KEY] = state
@@ -113,7 +123,8 @@ async def restart(service: RelayService, operation_id: str, note: str) -> Operat
                 OperationState.FAILED,
                 Refusal(
                     RefusalReason.SUBMIT_FAILED,
-                    f"{_WHAT[step]} was cut short {done + 1} times; ask for it again",
+                    f"{_WHAT[step]} was cut short {done + 1} times; ask for it again"
+                    + (f" (the last time: {last})" if last else ""),
                 ),
             )
         logger.info("%s: %s", operation_id, note)
@@ -136,6 +147,116 @@ async def submit_cut_short(service: RelayService, operation_id: str) -> Operatio
         operation_id,
         "the submission was cut short and no job of it was found; relay submits it again",
     )
+
+
+LOST_KEY = "submit_answer_lost"
+"""Result key: when and why the answer to the operation's submit was lost."""
+
+
+def lost(record: OperationRecord) -> bool:
+    """Say whether ``record`` waits to learn whether its submit reached the site."""
+    return (
+        record.state == OperationState.SUBMITTING
+        and record.handle is None
+        and LOST_KEY in (record.result or {})
+    )
+
+
+def _lost_at(record: OperationRecord) -> datetime:
+    lost_info = cast(dict[str, Any], (record.result or {}).get(LOST_KEY) or {})
+    try:
+        return datetime.fromisoformat(str(lost_info.get("at")))
+    except ValueError:
+        return record.updated_at
+
+
+def _say(service: RelayService, operation_id: str, message: str) -> OperationRecord:
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        if not record.state.final and (record.result or {}).get("message") != message:
+            record.result = {**(record.result or {}), "message": message}
+            service.operations.put(operation_id, record)
+    return record
+
+
+def answer_lost(service: RelayService, operation_id: str, exc: BaseException) -> OperationRecord:
+    """Keep a submit whose answer was lost in ``submitting``: its outcome is unknown.
+
+    A link that dropped or timed out while the site submitted may still have
+    left a job on the scheduler, so relay records no failure. Its next look
+    (:func:`reconcile`) finds the job by its operation and follows it, or after
+    ``GRACE`` submits again: the site keeps one job per operation, so a second
+    submit answers with the first one's job when it landed.
+    """
+    why = exc.message if isinstance(exc, Refusal) else f"{type(exc).__name__}: {exc}"
+    note = (
+        f"relay lost the answer to the submit ({why}); it looks for the job on the site "
+        "before it does anything else"
+    )
+    logger.warning("%s: %s", operation_id, note)
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        if record.state != OperationState.SUBMITTING or record.handle is not None:
+            return record
+        now = utc_now()
+        record.result = {
+            **(record.result or {}),
+            LOST_KEY: {"at": now.isoformat(), "why": why},
+            "message": note,
+        }
+        record.updated_at = now
+        record.history.append(StateChange(state=record.state, at=now, note=note))
+        service.operations.put(operation_id, record)
+    return record
+
+
+async def reconcile(
+    service: RelayService, operation_id: str, adapter: BaseAdapter[Any], record: OperationRecord
+) -> OperationRecord:
+    """Learn whether a submit whose answer was lost reached the site, and act on it.
+
+    A job found is followed (and ended when the operation was cancelled meanwhile).
+    None found after ``GRACE``: a cancelled operation ends, any other submits again.
+    """
+    try:
+        found = await adapter.find(operation_id)
+    except Refusal as refusal:
+        return service.observation_failed(operation_id, refusal.message, "submission")
+    ending = "end_request" in (record.result or {})
+    if found is None:
+        if utc_now() - _lost_at(record) <= GRACE:
+            if ending:
+                return _say(
+                    service,
+                    operation_id,
+                    "cancelling: relay ends it once it knows whether its submit reached the site",
+                )
+            return record
+        if ending:
+            return service.finish(operation_id, OperationState.CANCELLED, None)
+        if not can_find(adapter):
+            return service.observation_failed(
+                operation_id,
+                "the answer to its submit was lost and this site cannot say whether the job "
+                "started; cancel it to stop waiting",
+                "submission",
+            )
+        return await submit_cut_short(service, operation_id)
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        if record.state.final or record.handle is not None:
+            return record
+        result = dict(record.result or {})
+        result.pop(LOST_KEY, None)
+        result.pop("message", None)
+        record.result = result
+        record.handle = found
+        record.move(
+            OperationState.QUEUED,
+            f"found the job the submit started, native id {found.native_id}",
+        )
+        service.operations.put(operation_id, record)
+    return record
 
 
 async def start_cut_short(

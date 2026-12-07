@@ -8,6 +8,10 @@ A job's end has one of five ``how`` values:
 - ``failed``: it failed, with the scheduler's cause when it names one;
 - ``completed``: it ran to its end.
 
+A requested stop that was not clean (JARVIS's ``ppl stop`` timed out or failed,
+or the job was cancelled before JARVIS recorded the stop's end) is ``failed``,
+with ``stop_fault`` saying why; it never reads as a clean stop.
+
 The scheduler's end state decides first, relay's and JARVIS's records of a
 request next, then the job's state and exit code. Nothing is read from log
 text; the scheduler's and JARVIS's own words pass through as they said them.
@@ -57,6 +61,8 @@ _CAUSE_WORDS = {
     "boot_failure": "a node that failed to boot",
 }
 _PROVIDERS = {"slurm": "Slurm", "pbs": "PBS", "lsf": "LSF", "flux": "Flux", "tapis": "Tapis"}
+#: A stop request the job saw this many seconds after it was written is worth saying
+SEEN_LAG_S = 10.0
 HEADLINES: dict[str, str] = {
     "stopped": "stopped on request",
     "time_limit": "ended at its time limit",
@@ -194,32 +200,67 @@ def ending(
     cause = (scheduler or {}).get("cause")
     by_request = termination.get("reason") in ("stop_request", "cancel_request")
     cancelled = status.state == JobState.CANCELLED or cause == "cancelled"
+    fault: str | None = None
     how: How
     if cause == "time_limit":
         how = "time_limit"
     elif (requested or asked) and (cancelled or by_request):
-        how = "stopped"
+        fault = stop_fault(control)
+        how = "failed" if fault else "stopped"
     elif cancelled:
         how = "cancelled"
     elif status.state == JobState.COMPLETED and not cause:
         how = "completed"
     else:
         how = "failed"
-    stopped = _dict(control.get("stopped")) if how == "stopped" else {}
-    sentence = _sentence(how, status, requested, asked, scheduler, termination, stopped)
-    step = failed_step(status, recorded_progress) if how == "failed" else None
+    stopped = _dict(control.get("stopped")) if how == "stopped" or fault else {}
+    sentence = _sentence(how, status, requested, asked, scheduler, termination, stopped, fault)
+    step = failed_step(status, recorded_progress) if how == "failed" and not fault else None
     if step is not None:
         sentence = f"{_step_said(step, status.message)} {sentence}"
     return {
         "how": how,
-        "headline": HEADLINES[how],
+        "headline": "did not stop cleanly" if fault else HEADLINES[how],
         "sentence": sentence,
         "requested": requested,
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
         "exit_code": status.exit_code,
         "failed_step": step,
+        "stop_fault": fault,
     }
+
+
+def stop_fault(control: Mapping[str, Any]) -> str | None:
+    """Why a requested stop was not clean, from JARVIS's records, or None.
+
+    It is not clean when ``ppl stop`` timed out or exited nonzero (JARVIS's
+    ``termination``, or its ``stopped.fault``), or when the job was cancelled
+    before JARVIS recorded the stop's end at all (relay's cancel escalated past
+    a stop that never finished).
+    """
+    termination = _dict(control.get("termination"))
+    stopped = _dict(control.get("stopped"))
+    if stopped.get("clean") is False and stopped.get("fault"):
+        return str(stopped["fault"])
+    rc = termination.get("stop_return_code")
+    if termination.get("stop_timed_out"):
+        limit = termination.get("stop_timeout")
+        within = f" within {_seconds(limit)} s" if isinstance(limit, int | float) else ""
+        return f"JARVIS's ppl stop did not finish{within} (exit {rc if rc is not None else 124})"
+    if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
+        return f"JARVIS's ppl stop exited with status {rc}"
+    cancel = _dict(control.get("cancel_request"))
+    ended = (
+        rc is not None
+        or termination.get("stopped_at")
+        or termination.get("stop_ended_at")
+        or termination.get("stop_window")
+    )
+    if termination.get("reason") == "stop_request" and not ended and cancel:
+        at = f" at {cancel['requested_at']}" if cancel.get("requested_at") else ""
+        return f"the job was cancelled{at} before JARVIS recorded an end to its ppl stop"
+    return None
 
 
 def _step_said(step: Mapping[str, Any], error: str | None) -> str:
@@ -239,11 +280,24 @@ def _sentence(
     scheduler: Mapping[str, Any] | None,
     termination: Mapping[str, Any],
     stopped: Mapping[str, Any] | None = None,
+    fault: str | None = None,
 ) -> str:
     said = _scheduler_said(scheduler)
     code = status.exit_code
     parts: list[str] = []
-    if how == "time_limit":
+    if fault:
+        own = bool(stopped and stopped.get("sentence"))
+        parts.append("It did not stop cleanly." if own else f"It did not stop cleanly: {fault}.")
+        if requested:
+            why = f" ({requested['why']})" if requested.get("why") else ""
+            parts.append(f"Relay had asked it to end at {requested.get('at')}{why}.")
+        elif asked:
+            kind, request = asked
+            when = request.get("requested_at")
+            parts.append(f"JARVIS recorded a {kind}" + (f" at {when}." if when else "."))
+        if said:
+            parts.append(f"{said}.")
+    elif how == "time_limit":
         parts.append(f"It ended at its time limit: {said}.")
         if requested:
             parts.append(f"Relay had also asked it to end at {requested.get('at')}.")
@@ -315,8 +369,23 @@ def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
         "scheduler": "a signal from the scheduler",
     }.get(str(reason), str(reason))
     line = f"JARVIS received {got}" + (f" (SIG{signal})" if signal else "")
+    lag = termination.get("seen_lag_s")
+    if isinstance(lag, int | float) and not isinstance(lag, bool) and lag >= SEEN_LAG_S:
+        line += f" {_seconds(lag)} s after it was written"
     if (rc := termination.get("stop_return_code")) is not None:
-        line += f", ran ppl stop (exit {rc})"
+        if termination.get("stop_timed_out"):
+            limit = termination.get("stop_timeout")
+            after = f" after {_seconds(limit)} s" if isinstance(limit, int | float) else ""
+            line += f", ran ppl stop (exit {rc}, timed out{after})"
+        else:
+            line += f", ran ppl stop (exit {rc})"
+        reached = termination.get("stop_reached")
+        if isinstance(reached, list) and (rc or termination.get("stop_timed_out")):
+            line += (
+                " after the stop() of " + ", ".join(map(str, cast(list[Any], reached)))
+                if reached
+                else " before any package's stop() finished"
+            )
     ended = termination.get("child_ended")
     child_rc = termination.get("child_return_code")
     if ended:
@@ -327,8 +396,12 @@ def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
         }.get(str(ended), f", and the application ended ({ended})")
         if child_rc is not None:
             line += f" with code {child_rc}"
+        if termination.get("child_reaped") is False:
+            line += ", though it was still running after KILL when JARVIS last looked"
     elif termination.get("stop_return_code") is None:
         line += ", and recorded nothing after it"
+    else:
+        line += ", and recorded nothing after that"
     if termination.get("cancelled_during_stop"):
         line += "; a cancel arrived while it was stopping"
     return line + "."
@@ -381,6 +454,10 @@ def _jarvis_request(control: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]
         if request and request.get("status") != "failed":
             return kind, request
     return None
+
+
+def _seconds(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:g}"
 
 
 def _dict(value: object) -> dict[str, Any]:

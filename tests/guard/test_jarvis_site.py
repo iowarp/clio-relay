@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -31,7 +32,7 @@ from clio_relay.jarvis_submit import (
     record_status,
 )
 from clio_relay.jobs import endings
-from clio_relay.jobs.handles import JobProgress, JobState
+from clio_relay.jobs.handles import JobProgress, JobState, JobStatus
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.login_load import light_argv
@@ -277,6 +278,39 @@ def test_a_failed_step_is_said_in_jarvis_words_while_running_and_at_the_end() ->
     assert end["sentence"].startswith(f"Its step fdtd failed: {exited}. JARVIS says: {error}.")
     assert "exit code 1" in end["sentence"]
     assert endings.ending(record_status({"state": "completed"}))["failed_step"] is None
+
+
+def test_a_stop_that_did_not_finish_is_not_a_clean_stop() -> None:
+    asked = {"at": "2026-11-28T08:10:33Z", "why": "cancel"}
+    # JARVIS before stop_ended: only the TERM's receipt, then relay's cancel.
+    control: dict[str, dict[str, Any]] = {
+        "stop_request": {"status": "accepted", "requested_at": "2026-11-28T08:10:33Z"},
+        "cancel_request": {"status": "accepted", "requested_at": "2026-11-28T08:12:36Z"},
+        "termination": {"reason": "stop_request", "signal": "TERM"},
+    }
+    cut = JobStatus(state=JobState.CANCELLED, control=control)
+    end = endings.ending(cut, asked)
+    assert end["how"] == "failed" and end["headline"] == "did not stop cleanly"
+    assert "cancelled at 2026-11-28T08:12:36Z before JARVIS recorded an end" in end["sentence"]
+    assert "stopped on request" not in end["sentence"]
+    # JARVIS's stop_ended: the timed-out ppl stop is on record before any signal.
+    control["termination"] = {
+        "reason": "stop_request",
+        "signal": "TERM",
+        "seen_lag_s": 18.0,
+        "stop_return_code": 124,
+        "stop_timed_out": True,
+        "stop_timeout": 60,
+        "stop_reached": [],
+    }
+    end = endings.ending(JobStatus(state=JobState.CANCELLED, control=control), asked)
+    assert end["stop_fault"] == "JARVIS's ppl stop did not finish within 60 s (exit 124)"
+    assert "18 s after it was written" in end["sentence"]
+    assert "before any package's stop() finished" in end["sentence"]
+    clean = dict(control, termination={"reason": "stop_request", "stop_return_code": 0})
+    assert endings.ending(JobStatus(state=JobState.CANCELLED, control=clean), asked)["how"] == (
+        "stopped"
+    )
 
 
 def test_only_decisions_jarvis_replayed_are_applied() -> None:

@@ -9,6 +9,7 @@ process can observe, answer or cancel an operation by its id.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 from datetime import timedelta
@@ -49,7 +50,7 @@ from clio_relay.jobs.records import (
     StateChange,
     new_id,
 )
-from clio_relay.jobs.refusals import Refusal, RefusalReason, declined
+from clio_relay.jobs.refusals import Refusal, RefusalReason, answer_lost, declined
 from clio_relay.jobs.spec import (
     JobSpec,
     ServiceSpec,
@@ -417,6 +418,8 @@ class RelayService:
         record.asks = [ask.ask_id for ask in asks]
         self.operations.put(operation_id, record)
         if not asks:
+            if (software := await confirm_card.software_first(self, operation_id)) is not None:
+                return software
             return await self.submit(operation_id)
         return record
 
@@ -677,10 +680,23 @@ class RelayService:
                 queue_switch.applied(record, JobSpec.model_validate(record.spec)),
                 adapter=adapter,
             )
-            handle = await adapter.run(job_plan.bound(spec, record), operation_id=operation_id)
+            spec = job_plan.bound(spec, record)
         except Refusal as refusal:
             return await job_plan.refused(self, operation_id, site, refusal)
         except Exception as exc:
+            logger.exception("submitting %s failed", operation_id)
+            return self.finish(
+                operation_id,
+                OperationState.FAILED,
+                Refusal(RefusalReason.SUBMIT_FAILED, f"submission failed: {exc}"),
+            )
+        try:
+            handle = await adapter.run(spec, operation_id=operation_id)
+        except Exception as exc:
+            if answer_lost(exc):
+                return interrupted.answer_lost(self, operation_id, exc)
+            if isinstance(exc, Refusal):
+                return await job_plan.refused(self, operation_id, site, exc)
             logger.exception("submitting %s failed", operation_id)
             return self.finish(
                 operation_id,
@@ -711,12 +727,24 @@ class RelayService:
                 site, queue_switch.applied(record, service.job), adapter=adapter, service=True
             )
             job = job_plan.bound(job, record)
-            endpoint = await self.serve_hook.start(
-                site, adapter, service.model_copy(update={"job": job}), record
-            )
         except Refusal as refusal:
             return await job_plan.refused(self, operation_id, site, refusal)
         except Exception as exc:
+            logger.exception("starting service %s failed", operation_id)
+            return self.finish(
+                operation_id,
+                OperationState.FAILED,
+                Refusal(RefusalReason.SUBMIT_FAILED, f"starting the service failed: {exc}"),
+            )
+        try:
+            endpoint = await self.serve_hook.start(
+                site, adapter, service.model_copy(update={"job": job}), record
+            )
+        except Exception as exc:
+            if answer_lost(exc):
+                return interrupted.answer_lost(self, operation_id, exc)
+            if isinstance(exc, Refusal):
+                return await job_plan.refused(self, operation_id, site, exc)
             logger.exception("starting service %s failed", operation_id)
             return self.finish(
                 operation_id,
@@ -762,11 +790,17 @@ class RelayService:
             # The process installing JARVIS or submitting the install job is gone.
             return await interrupted.start_cut_short(self, operation_id, adapter, record)
         if record.kind == "serve":
+            if interrupted.lost(record):
+                record = await interrupted.reconcile(self, operation_id, adapter, record)
+                return await self._after_reconcile(operation_id, site, adapter, record)
             return await self._refresh_service(operation_id, site, adapter, record)
         if record.kind == "install":
             if record.state == OperationState.SUBMITTING:
                 return await interrupted.check_cut_short(self, operation_id)
             return record
+        if interrupted.lost(record):
+            record = await interrupted.reconcile(self, operation_id, adapter, record)
+            return await self._after_reconcile(operation_id, site, adapter, record)
         handle = record.handle
         if handle is None:
             found = await adapter.find(operation_id)
@@ -803,6 +837,24 @@ class RelayService:
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status)
         return await queue_switch.consider(self, operation_id, adapter, handle, "job")
+
+    async def _after_reconcile(
+        self,
+        operation_id: str,
+        site: SiteEntry,
+        adapter: BaseAdapter[Any],
+        record: OperationRecord,
+    ) -> OperationRecord:
+        """End what a lost submit left: the job found for a cancelled operation, or a
+        service's plan when its operation ended without a job."""
+        if record.state.final:
+            if record.kind == "serve" and record.handle is None:
+                with contextlib.suppress(Refusal):
+                    await self.serve_hook.stop(site, adapter, record)
+            return record
+        if record.handle is not None and "end_request" in (record.result or {}):
+            return await self._cancel(operation_id)
+        return record
 
     async def _refresh_service(
         self,
@@ -963,6 +1015,15 @@ class RelayService:
             return await site_clean.leftover_cancel(self, record)
         if not self.acts_on(record):
             return record
+        if interrupted.lost(record) and not self.operations.submit_in_hand(operation_id):
+            # Its submit's answer was lost: it ends once relay knows whether a job started.
+            self._request_end(operation_id, "cancel")
+            site = self.site(record.site)
+            adapter = self.adapter_named(site, record.adapter)
+            record = await interrupted.reconcile(
+                self, operation_id, adapter, self.operation(operation_id)
+            )
+            return await self._after_reconcile(operation_id, site, adapter, record)
         started = (
             record.state not in (OperationState.AWAITING_INPUT, OperationState.SUBMITTING)
             if record.kind == "serve"

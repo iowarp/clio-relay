@@ -117,10 +117,22 @@ async def operation_asks(
     approving = confirm or (spends and site.spend.needs_approval(charge.node_hours))
     if not asks and (approving or held is not None):
         # Any ask before the submit seals the plan JARVIS makes of the job, and a
-        # spec JARVIS refuses comes back to the agent first, with no ask.
-        _, why = await plan_card.plan_first(
-            service, site, record, adapter=adapter, decision=decision
-        )
+        # spec JARVIS refuses comes back to the agent first, with no ask. JARVIS
+        # checks the software first: an install, a choice or a check job comes
+        # before the card, so the plan the yes seals does not move after it.
+        try:
+            _, why = await plan_card.plan_first(
+                service, site, record, adapter=adapter, decision=decision
+            )
+        except Refusal as refusal:
+            if installing.install_kind(refusal) is None:
+                raise
+            record.result = {
+                **(record.result or {}),
+                REVIEW_FIRST: [action, confirm],
+                plan_card.SOFTWARE_FIRST: refusal.to_dict(),
+            }
+            return asks
     if approving:
         # One approval, whatever raises it: the host's confirm or the spend rule.
         if not confirm:
@@ -225,6 +237,8 @@ async def after_reviews(
         service.operations.put(operation_id, current)
     if any(ask.state == "pending" for ask in asks):
         return current
+    if (software := await software_first(service, operation_id)) is not None:
+        return software
     if isinstance((current.result or {}).get(REVIEW_FIRST), list):
         # The review was answered yes on an ask another operation holds, and the
         # guard records that yes the next time it looks: look once more.
@@ -241,6 +255,28 @@ async def after_reviews(
             )
         return await after_reviews(service, current, action, confirm, again=True)
     return await service.submit(operation_id)
+
+
+async def software_first(service: RelayService, operation_id: str) -> OperationRecord | None:
+    """Put JARVIS's install asks a job's card waits on, or None when it waits on none.
+
+    JARVIS's check found the job's software missing, a choice open or no
+    record yet (:data:`~clio_relay.surface.plan_card.SOFTWARE_FIRST`). The
+    install path (:mod:`~clio_relay.surface.installing`) asks and installs, and
+    then comes back here through :func:`proceed`, which plans and asks the card
+    with the software settled.
+    """
+    record = service.operation(operation_id)
+    refusal = plan_card.software_refusal(record)
+    if refusal is None:
+        return None
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        record.result = {
+            k: v for k, v in (record.result or {}).items() if k != plan_card.SOFTWARE_FIRST
+        }
+        service.operations.put(operation_id, record)
+    return await installing.ask_install(service, operation_id, service.site(record.site), refusal)
 
 
 async def _approval(

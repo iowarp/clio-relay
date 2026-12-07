@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from clio_relay.adapters.hooks import Ask, ask_text, split_question
-from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
+from clio_relay.jobs.handles import JobHandle, JobState, JobStatus, utc_now
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason, declined_outcome
 from clio_relay.jobs.spec import JobAttributes, JobSpec
@@ -262,6 +262,99 @@ async def test_a_live_submitter_is_left_alone(relay_paths: RelayPaths) -> None:
         held = await service.refresh(record.operation_id)
     assert held.state == OperationState.SUBMITTING
     assert held.handle is None
+
+
+def _answer_lost(monkeypatch: pytest.MonkeyPatch, *, lands: bool, times: int = 1) -> list[str]:
+    """Make the adapter's submit lose its answer ``times`` times, its job landing or not."""
+    original = FixtureAdapter.run
+    calls: list[str] = []
+
+    async def lost(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
+        calls.append(operation_id)
+        if len(calls) > times:
+            return await original(self, spec, operation_id=operation_id)
+        if lands:
+            await original(self, spec, operation_id=operation_id)
+        raise Refusal(RefusalReason.UNREACHABLE, "the worker did not answer /run: timed out")
+
+    monkeypatch.setattr(FixtureAdapter, "run", lost)
+    return calls
+
+
+def _lost_long_ago(service: RelayService, operation_id: str) -> None:
+    with service.operations.locked(operation_id):
+        stored = service.operation(operation_id)
+        result = dict(stored.result or {})
+        at = (utc_now() - interrupted.GRACE * 2).isoformat()
+        result[interrupted.LOST_KEY] = {**result[interrupted.LOST_KEY], "at": at}
+        stored.result = result
+        service.operations.put(operation_id, stored)
+
+
+async def test_a_submit_whose_answer_is_lost_follows_the_job_it_started(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    _answer_lost(monkeypatch, lands=True)
+    record = await service.start_run("fx", ECHO)
+    assert record.state == OperationState.SUBMITTING, record
+    assert record.error is None
+    assert "lost the answer" in (record.result or {})["message"]
+    found = await service.refresh(record.operation_id)
+    assert found.state == OperationState.QUEUED, found
+    assert found.handle is not None
+    assert any("found the job" in (change.note or "") for change in found.history)
+    done = await service.wait(record.operation_id, 20, poll_s=0.1)
+    assert done.state == OperationState.COMPLETED
+    await service.close()
+
+
+async def test_a_lost_submit_with_no_job_is_submitted_again_after_the_grace(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    calls = _answer_lost(monkeypatch, lands=False)
+    record = await service.start_run("fx", ECHO)
+    waiting = await service.refresh(record.operation_id)
+    assert waiting.state == OperationState.SUBMITTING
+    assert calls == [record.operation_id]
+    _lost_long_ago(service, record.operation_id)
+    again = await service.refresh(record.operation_id)
+    assert again.state == OperationState.QUEUED, again
+    assert calls == [record.operation_id] * 2
+    await service.close()
+
+
+async def test_a_cancel_reaches_the_job_of_a_lost_submit(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    _answer_lost(monkeypatch, lands=True)
+    record = await service.start_run("fx", JobSpec(executable="sleep", arguments=["300"]))
+    assert record.state == OperationState.SUBMITTING
+    cancelled = await service.cancel(record.operation_id)
+    assert cancelled.state == OperationState.CANCELLED, cancelled
+    assert cancelled.handle is not None
+    assert (cancelled.result or {}).get("end_request", {}).get("why") == "cancel"
+
+
+async def test_a_cancelled_lost_submit_with_no_job_ends_after_the_grace(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    calls = _answer_lost(monkeypatch, lands=False)
+    record = await service.start_run("fx", ECHO)
+    waiting = await service.cancel(record.operation_id)
+    assert waiting.state == OperationState.SUBMITTING
+    assert "cancelling" in (waiting.result or {})["message"]
+    _lost_long_ago(service, record.operation_id)
+    cancelled = await service.refresh(record.operation_id)
+    assert cancelled.state == OperationState.CANCELLED, cancelled
+    assert calls == [record.operation_id]
 
 
 async def test_cancel_before_submit(relay_paths: RelayPaths) -> None:

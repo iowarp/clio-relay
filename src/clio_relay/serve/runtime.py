@@ -30,7 +30,7 @@ from clio_relay.jobs.handles import (
     utc_now,
 )
 from clio_relay.jobs.records import OperationRecord, RecordStore
-from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.jobs.refusals import Refusal, RefusalReason, answer_lost
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import light_argv
 from clio_relay.serve import binding, planning
@@ -445,6 +445,13 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             )
         plan.secret_key = new_secret() if mode == "frp" else ""
         plan.secrets = {port.secret_env: new_secret() for port in ports if port.secret_env}
+        if existing is not None and existing.final is None:
+            # A submit whose answer was lost, started again: the site keeps the first
+            # submit's job when it landed, so its secrets stay the ones it was given.
+            plan.secret_key = existing.secret_key if mode == "frp" else ""
+            plan.secrets = {
+                env: existing.secrets.get(env) or secret for env, secret in plan.secrets.items()
+            }
         if mode == "ssh":
             plan.ssh_argv = [str(part) for part in await maybe(adapter.ssh_argv())]
             riding = getattr(getattr(adapter, "transport", None), "forward_connection", None)
@@ -453,14 +460,19 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         if mode == "frp" and plan.site_serve.hop == "login":
             plan.hop = await self._start_hop(adapter, plan)
         self._save(plan)
+        sent = False
         try:
             files: FileAccess = await adapter.files()
             staged = {name: await files.stage(data) for name, data in site_files(plan).items()}
             build = package_service_job if package else wrapped_job
-            handle: JobHandle = await adapter.run(
-                build(spec, plan, staged), operation_id=operation_id
-            )
-        except BaseException:
+            job = build(spec, plan, staged)
+            sent = True
+            handle: JobHandle = await adapter.run(job, operation_id=operation_id)
+        except BaseException as exc:
+            if sent and answer_lost(exc):
+                # The job may have reached the site: the plan and its hop stay, and
+                # relay's next look finds the job by its operation (``find``).
+                raise
             await self._stop_hop(adapter, plan)
             plan.final = JobStatus(
                 state=JobState.FAILED, message="the service could not be submitted"

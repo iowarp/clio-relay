@@ -64,6 +64,17 @@ class Refusal(Exception):
         return f"Refusal({self.reason.value!r}, {self.message!r})"
 
 
+def answer_lost(exc: BaseException) -> bool:
+    """Say whether ``exc`` means a call's answer was lost, not that the call was refused.
+
+    A link that dropped or timed out while the site acted leaves the outcome
+    unknown: a submit may still have reached the scheduler.
+    """
+    if isinstance(exc, Refusal):
+        return exc.reason in (RefusalReason.UNREACHABLE, RefusalReason.TIMEOUT)
+    return isinstance(exc, (TimeoutError, ConnectionError))
+
+
 DECLINED_PREFIX = "the person declined: "
 
 

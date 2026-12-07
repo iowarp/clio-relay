@@ -530,13 +530,16 @@ def _pins_moved(
 
 
 async def _resubmit(service: RelayService, operation_id: str, note: str) -> OperationRecord:
+    """Go on once the install is done: the job's card when it waited on it, else the submit."""
+    from clio_relay.surface import confirm as confirm_card
+
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
         if record.state.final:
             return record
         record.move(OperationState.AWAITING_INPUT, note)
         service.operations.put(operation_id, record)
-    return await service.submit(operation_id)
+    return await confirm_card.proceed(service, operation_id)
 
 
 async def refresh_install(
