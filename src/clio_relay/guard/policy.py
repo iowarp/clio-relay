@@ -160,9 +160,15 @@ class Guard:
         return load_config(self.config_dir).site(site.id)
 
     def reviewed(self, site_id: str, package: PackageRef) -> Review | None:
-        """Return the review of ``package`` on ``site_id``, picking up new answers first."""
+        """Return the review of ``package`` on ``site_id``, picking up new answers first.
+
+        Another call may record the same answer between the look and the harvest,
+        so the review is looked for again after any harvest, not only one that
+        recorded something here.
+        """
         found = self.reviews.get(site_id, package)
-        if found is None and self.reviews.harvest(self.context.asks, self._held_open()):
+        if found is None:
+            self.reviews.harvest(self.context.asks, self._held_open())
             found = self.reviews.get(site_id, package)
         return found
 

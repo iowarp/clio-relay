@@ -143,17 +143,47 @@ async def operation_asks(
 
 
 async def proceed(service: RelayService, operation_id: str) -> OperationRecord:
-    """Submit an operation whose asks are all answered, or put the asks its reviews held back."""
-    record = service.operation(operation_id)
-    held_back: object = (record.result or {}).get(REVIEW_FIRST)
-    if not isinstance(held_back, list):
-        return await service.submit(operation_id)
-    action, confirm = cast(list[object], held_back)
-    return await after_reviews(service, record, str(action), bool(confirm))
+    """Submit an operation whose asks are all answered, or put the asks its reviews held back.
+
+    Several callers may advance one operation at once: every holder of a shared
+    review, the answer's own call, a poll, another relay process. Only the one
+    holding the operation's submit lease moves it, on the stored record read
+    again under that lease, so the held-back asks are put once and the job is
+    planned once. The others leave the operation to it. A caller that read the
+    record before the job's own asks were put finds them waiting and stops.
+    """
+    lease = service.operations.claim_submit(operation_id)
+    if lease is None:  # another call is moving it on
+        return service.operation(operation_id)
+    with lease:
+        record = service.operation(operation_id)
+        if record.state != OperationState.AWAITING_INPUT or _waiting(service, record):
+            return record
+        held_back: object = (record.result or {}).get(REVIEW_FIRST)
+        if not isinstance(held_back, list):
+            return await service.submit(operation_id)
+        action, confirm = cast(list[object], held_back)
+        return await after_reviews(service, record, str(action), bool(confirm))
+
+
+def _waiting(service: RelayService, record: OperationRecord) -> bool:
+    """Say whether one of the operation's own asks is still open, as ``advance`` reads them."""
+    from clio_relay.surface import queue_switch
+
+    relayed = queue_switch.ask_ids(record)
+    return any(
+        ask.state == "pending" and ask.ask_id not in relayed
+        for ask in service.operation_asks(record)
+    )
 
 
 async def after_reviews(
-    service: RelayService, record: OperationRecord, action: str, confirm: bool
+    service: RelayService,
+    record: OperationRecord,
+    action: str,
+    confirm: bool,
+    *,
+    again: bool = False,
 ) -> OperationRecord:
     """Have JARVIS check a package job once its reviews and sign-in are answered, then ask.
 
@@ -191,9 +221,26 @@ async def after_reviews(
         if current.state != OperationState.AWAITING_INPUT:
             return current
         current.result = record.result
-        current.asks = [*current.asks, *(ask.ask_id for ask in asks)]
+        current.asks = [*current.asks, *(a.ask_id for a in asks if a.ask_id not in current.asks)]
         service.operations.put(operation_id, current)
-    return current if asks else await service.submit(operation_id)
+    if any(ask.state == "pending" for ask in asks):
+        return current
+    if isinstance((current.result or {}).get(REVIEW_FIRST), list):
+        # The review was answered yes on an ask another operation holds, and the
+        # guard records that yes the next time it looks: look once more.
+        if again:
+            return service.finish(
+                operation_id,
+                OperationState.FAILED,
+                Refusal(
+                    RefusalReason.POLICY_REFUSED,
+                    "the package review was answered yes, but the guard did not record "
+                    "it; run the job again",
+                    operation_id=operation_id,
+                ),
+            )
+        return await after_reviews(service, current, action, confirm, again=True)
+    return await service.submit(operation_id)
 
 
 async def _approval(

@@ -183,6 +183,9 @@ class RecordStore[RecordT: BaseModel]:
     def submitting(self, record_id: str, timeout: float = 0.0) -> Generator[None]:
         """Hold the record's submit lease while this call submits its job.
 
+        A call that moves an answered operation on holds it from the first read
+        (:func:`clio_relay.surface.confirm.proceed`), so the asks a review held
+        back are put, and the job planned, once.
         The operating system drops the lease when the holder dies, so an
         observer can tell a submission still in hand from one a crash cut short.
         The call chain holding it takes it again (an install that then runs
