@@ -386,12 +386,15 @@ class PackageCatalog:
         return {entry.name: entry.title for entry in self.all(site) if entry.title}
 
     def store(self, site: str, listed: list[dict[str, Any]]) -> list[PackageEntry]:
-        """Record what the site listed. A package whose digest relay read before is kept."""
-        known = {(entry.name, entry.digest): entry for entry in self.all(site)}
+        """Record what the site listed, every entry described from this listing.
+
+        An earlier listing's entry is never reused: its digest covers the package's
+        files, not where the root keeps them (``repo_dir``), the clone's ``source``
+        or JARVIS's menu, and installs at two relay pins share digests.
+        """
         entries: dict[str, PackageEntry] = {}
         for item in listed:
-            key = (str(item["name"]), str(item["digest"]))
-            entries.setdefault(key[0], known.get(key) or describe_package(item))
+            entries.setdefault(str(item["name"]), describe_package(item))
         found = sorted(entries.values(), key=lambda entry: entry.name)
         self.root.mkdir(parents=True, exist_ok=True)
         partial = self._path(site).with_suffix(".part")
