@@ -94,6 +94,15 @@ def test_the_catalog_pins_what_the_site_holds_now(tmp_path: Path) -> None:
         PackageRef(name="demo.hello").pinned()
 
 
+def test_the_catalog_shows_where_the_root_holds_a_package_now(tmp_path: Path) -> None:
+    catalog = PackageCatalog(tmp_path / "packages")
+    old = listed(make_repo(tmp_path), "demo.hello")
+    catalog.store("hpc", [old])
+    moved = {**old, "repo_dir": "/installs/new/root/repos/demo"}
+    [entry] = catalog.store("hpc", [moved])
+    assert (entry.digest, entry.repo_dir) == (old["digest"], "/installs/new/root/repos/demo")
+
+
 def test_the_listing_reads_back_what_the_site_printed() -> None:
     document = {
         "schema_version": "jarvis.repos.v1",

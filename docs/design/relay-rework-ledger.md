@@ -3216,3 +3216,9 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Proof, native Windows: replayed on 30596's real record from the D:\rfm relay home: phase running, `checkpoint` null, `health` ok. The same record with an Ares-shaped `checkpoint` artifact line gave count 1 and its revision and write time; with a failed look, `unobserved` since the first failure; with a failed step, `failing` with JARVIS's words.
 
         No tests run locally; ruff and pyright only.
+      - **A site's package catalog shows where the root holds each package now (2.0.0a131).** In the OpenSEMBA multi-node xtcp take, CLIO's `relay_packages_read` on ares-2 (a129, jarvis-cd ac600098) gave `repo_dir` .../installs/abc4cf8eb5bc. That is the a128 install at pin cf35bd10, not the approved 7f7d8292aac9, so CLIO stopped and asked the person which JARVIS install to register its wrapper in.
+        - Trace: the listing itself was right; a129's `packages_command` run on ares-2 lists 7f7d8292aac9's repos. But `PackageCatalog.store` kept any entry relay had read before with the same name and digest. The digest covers a package's files only, and every install pairs with clio-jarvis 6f00b0c9. So all six clio-jarvis entries from ares-2's a128 listing kept their old `repo_dir`, and the new wrapper's entry would have kept its own too. The same reuse froze `source` and JARVIS's menu.
+        - Decision: `store` describes every entry from the listing it was given and never reuses an earlier one. The listing always carries the full description, so nothing is lost.
+        - Proof, native Windows: ares-2's real listing at a129's pin, captured over ssh, was replayed into a copy of the rig's stale `ares-2.json`. All 7 packages shared (name, digest) with the stale file. a129's installed `store` returned abc4cf8eb5bc for the clio-jarvis packages; a131's returned 7f7d8292aac9.
+
+        No tests run locally; ruff and pyright only.
