@@ -3338,3 +3338,11 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Tests: tests/relay_next/test_compute_tab.py (a live status change announces the page; an unchanged one does not).
 
         No tests run locally; ruff and pyright only.
+
+      - **A live read retires the last test it contradicts (2.0.0a138).** After the a136 to a137 update on the rig, ares-stcp replaced its worker with no sign-in (`worker-replaced.json`, 13:34Z), and Compute showed "Ready" beside "The last test found it needs a sign-in". That line came from a Test at 11:34Z, under a136, before the no-sign-in replacement existed.
+        - Origin (relay): `ComputeTab` attached the stored test result (`identity/probes.json`) to every view as it was, so the 30 s live read could change the status and leave the old finding beside it.
+        - Decision (`surface/a2ui/tab.py`, `_last_test`): a test's finding about reaching the site (ready, needs a sign-in, unreachable) is not shown once a fresh live read finds the site in the other of ready or needs a sign-in. A finding a live read cannot make, such as a missing allocation or not configured, stays. A view shown from what relay last knew, while its read is still running, keeps the test as it was.
+        - Scope: the shared Compute page, for every adapter and transport, on every OS.
+        - Tests: tests/relay_next/test_compute_tab.py (a live read retires a contradicting test, keeps a missing allocation, and keeps a test it agrees with).
+
+        No tests run locally; ruff and pyright only.

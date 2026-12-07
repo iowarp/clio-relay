@@ -383,6 +383,44 @@ def test_a_live_change_refreshes_the_page_without_test(
     asyncio.run(scenario())
 
 
+def test_a_live_read_retires_a_test_it_contradicts(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test that found a sign-in needed no longer shows once relay reaches the site."""
+    from clio_relay.identity.probe import probes_file
+    from clio_relay.jobs.records import write_json_atomic
+    from clio_relay.surface.a2ui import tab as tab_module
+    from clio_relay.surface.changes import ServerChanges
+
+    add_site(relay_paths)
+    state = {"state": "ready"}
+
+    async def status(service: RelayService, site: Any) -> dict[str, Any]:
+        return dict(state)
+
+    monkeypatch.setattr(tab_module, "site_status", status)
+
+    def tested(found: str) -> None:
+        write_json_atomic(probes_file(relay_paths), {"fx": {"site": "fx", "state": found}})
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        tab = tab_module.ComputeTab(service, ServerChanges())
+        tested("needs_sign_in")
+        [view] = await tab.views(again=True)
+        assert view.probe is None
+        tested("missing_allocation")
+        [view] = await tab.views(again=True)
+        assert view.probe is not None and view.probe["state"] == "missing_allocation"
+        state["state"] = "needs_sign_in"
+        tested("needs_sign_in")
+        [view] = await tab.views(again=True)
+        assert view.probe is not None and view.probe["state"] == "needs_sign_in"
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_connect_offers_relay_sign_in_page(relay_paths: RelayPaths) -> None:
     add_site(relay_paths, "signs", config={"sign_in": True})
 

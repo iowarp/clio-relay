@@ -106,6 +106,30 @@ def _fingerprint(site: SiteEntry) -> str:
     return hashlib.sha256(site.model_dump_json().encode()).hexdigest()[:16]
 
 
+_LIVE_STATES = frozenset({"ready", "needs_sign_in"})
+"""The states a live read and a test both report: whether relay reaches the site signed in."""
+_REACH_STATES = _LIVE_STATES | {"unreachable"}
+"""A test's findings about reaching the site, which a later live read answers."""
+
+
+def _last_test(status: dict[str, Any], probe: Any) -> dict[str, Any] | None:
+    """Return the last test's result unless a live read since then found otherwise.
+
+    A test that found the site needing a sign-in, unreachable or ready is outdated
+    once a live read finds it in another of those states: relay replaced its worker
+    without a sign-in, say. A finding a live read cannot make, such as a missing
+    allocation, stays.
+    """
+    if not isinstance(probe, dict):
+        return None
+    test = cast(dict[str, Any], probe)
+    live = str(status.get("state", ""))
+    found = str(test.get("state", ""))
+    if live in _LIVE_STATES and found in _REACH_STATES and found != live:
+        return None
+    return test
+
+
 class ComputeTab(TabActions):
     """The page's state, rendering and actions for one relay server."""
 
@@ -261,7 +285,7 @@ class ComputeTab(TabActions):
     async def view(self, site: SiteEntry, identities: Any, probes: dict[str, Any]) -> SiteView:
         """Gather what the tab shows for one site."""
         found = await self._read_site(site, identities)
-        return replace(found, probe=cast(dict[str, Any] | None, probes.get(site.id)))
+        return replace(found, probe=_last_test(found.status, probes.get(site.id)))
 
     async def _read_site(self, site: SiteEntry, identities: Any) -> SiteView:
         # Sites that share a sign-in read it in turn: two at once could each start a
@@ -380,15 +404,17 @@ class ComputeTab(TabActions):
         late: list[asyncio.Task[SiteView]] = []
         for site in sites:
             task = tasks[site.id]
+            probe: dict[str, Any] | None = probes.get(site.id)
             if task.done():
                 view = task.result()
+                probe = _last_test(view.status, probe)
             else:
                 late.append(task)
                 last = known.get(site.id)
                 view = replace(last[1], site=site) if last is not None else None
                 if view is None or last is None or last[0] != _fingerprint(site):
                     view = SiteView(site=site, status=dict(CHECKING))
-            found.append(replace(view, probe=cast(dict[str, Any] | None, probes.get(site.id))))
+            found.append(replace(view, probe=probe))
         self._shown = {view.site.id: view for view in found}
         if late:
             self._late.update(late)
