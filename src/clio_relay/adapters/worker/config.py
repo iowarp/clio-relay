@@ -218,3 +218,25 @@ class WorkerLink(BaseModel):
     @classmethod
     def _link_protocol(cls, value: Any) -> Any:
         return protocol_of(value) if isinstance(value, str) else value
+
+
+class WorkerReplacement(BaseModel):
+    """The last time relay replaced the site's worker through the old one, with no sign-in.
+
+    ``retired`` says how the old worker ends: ``stopped`` at once, ``after its
+    commands`` once the commands this relay still runs on it end, or ``idle`` by its
+    own idle exit, after the ``still_running`` commands another relay runs on it end.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    at: str
+    previous_version: str | None
+    version: str
+    previous_dir: str
+    remote_dir: str
+    previous_link_mode: LinkProtocol
+    link_mode: LinkProtocol
+    reason: str
+    retired: Literal["stopped", "after its commands", "idle"]
+    still_running: int = 0

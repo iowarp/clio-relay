@@ -48,11 +48,14 @@ def script(
     remote_dir: str,
     definition: Any,
     relay: RelayInstall,
+    also_stop: tuple[str, ...] = (),
 ) -> str:
     """Return the bash script the one ssh pass runs on the site.
 
     ``token`` and ``definition`` are the rendezvous token and the site's frp
     settings (:meth:`WorkerAdapter._site_definition`), for an frp link only.
+    ``also_stop`` names other worker directories, as shell words that may use
+    ``$D``, whose worker stops too: a sign-in leaves one worker on the site.
     """
     from clio_relay.cluster_config import ClusterRegistry
 
@@ -69,19 +72,23 @@ def script(
         'mkdir -p "$D/run" "$D/bin" "$D/dist"',
         'D="$(cd "$D" && pwd -P)"',
         # Stop a worker this directory already ran, and its proxy.
-        'if [ -f "$D/run/site.pid" ]; then',
-        '  p="$(cat "$D/run/site.pid")"',
-        '  if [ -r "/proc/$p/cmdline" ] \\',
-        '    && tr "\\0" " " < "/proc/$p/cmdline" | grep -q site-serve; then',
-        '    kill "$p" 2>/dev/null || true',
-        "    n=0",
-        '    while kill -0 "$p" 2>/dev/null && [ "$n" -lt 100 ]; do',
-        "      sleep 0.2; n=$((n+1))",
-        "    done",
-        '    kill -9 "$p" 2>/dev/null || true',
+        "stop_worker() {",
+        '  if [ -f "$1/run/site.pid" ]; then',
+        '    p="$(cat "$1/run/site.pid")"',
+        '    if [ -r "/proc/$p/cmdline" ] \\',
+        '      && tr "\\0" " " < "/proc/$p/cmdline" | grep -q site-serve; then',
+        '      kill "$p" 2>/dev/null || true',
+        "      n=0",
+        '      while kill -0 "$p" 2>/dev/null && [ "$n" -lt 100 ]; do',
+        "        sleep 0.2; n=$((n+1))",
+        "      done",
+        '      kill -9 "$p" 2>/dev/null || true',
+        "    fi",
         "  fi",
-        "fi",
-        'pkill -f -- "$D/run/frpc.toml" 2>/dev/null || true',
+        '  pkill -f -- "$1/run/frpc.toml" 2>/dev/null || true',
+        "}",
+        'stop_worker "$D"',
+        *(f"stop_worker {other}" for other in also_stop),
         'rm -f "$D/run/ready.json" "$D/run/site.pid"',
         'UV="$(command -v uv || true)"',
         '[ -n "$UV" ] || UV="$HOME/.local/bin/uv"',
@@ -156,7 +163,10 @@ def script(
         # The last worker's log says how it ended, so it is kept beside the new one.
         '[ -f "$D/run/site.log" ] && mv -f "$D/run/site.log" "$D/run/site.prev.log"',
         # In a subshell, so that clio_light's ulimit fallback limits only the worker.
-        '( umask "$U"; clio_light setsid nohup "$D/bin/clio-relay" worker site-serve '
+        # A replacement runs this as the old worker's command, which the kernel kills
+        # first when memory runs out; the worker itself goes back to the usual score.
+        '( umask "$U"; { echo 0 > /proc/self/oom_score_adj; } 2>/dev/null || :; '
+        'clio_light setsid nohup "$D/bin/clio-relay" worker site-serve '
         f'--state-dir "$D" --idle-exit-s {config.idle_exit_s} ) '
         '> "$D/run/site.log" 2>&1 < /dev/null &',
         "pid=$!",

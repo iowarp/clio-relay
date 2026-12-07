@@ -11,10 +11,12 @@ which relay minted at placement and keeps in the link file, so relay checks
 the signature itself.
 
 A worker that does not report :data:`WORKER_PROTOCOL` was placed by an older
-relay. The link refuses it with :class:`WorkerOutdated`, and the adapter asks
-for a sign-in, which places a current one in its stead. The adapter also places
-the worker again when its link was stored by other relay code
-(:func:`relay_code`), so a release never keeps a worker an earlier one placed.
+relay. The link refuses it with :class:`WorkerOutdated` for calls. The adapter
+places a current worker in its stead when its link was stored by other relay
+code (:func:`relay_code`), so a release never keeps a worker an earlier one
+placed. It does that through the old worker, which it still reaches for that
+when it speaks :data:`REPLACE_FROM_PROTOCOL` or later, so an update asks for no
+sign-in; only a worker it cannot reach any more asks for one.
 """
 
 from __future__ import annotations
@@ -55,6 +57,9 @@ link is one of ``ssh``, ``stcp`` or ``xtcp`` (:mod:`clio_relay.links`); for ``xt
 holds the ``stcp`` proxy too, so calls have a path while the punch fails. 7: it reports
 its :func:`relay_code`, and works in the ``work_dir`` relay sends, relay's directory on
 the account, which the ``ssh`` adapter shares."""
+REPLACE_FROM_PROTOCOL: Final = 7
+"""The oldest worker protocol whose worker can place its successor: it writes files,
+runs a command and stops on ``/shutdown`` as the replacement needs."""
 MAX_RESPONSE_BYTES: Final = 8 * 1024 * 1024
 _IDLE_STREAMS: Final = 4
 # The site keeps an idle stream open for 300 s; relay drops its own sooner.
@@ -106,8 +111,11 @@ class WorkerConnection:
         remote_api_port: int,
         api_token: str,
         session_owner_token: str,
+        oldest_protocol: int = WORKER_PROTOCOL,
     ) -> None:
         self._spec = spec
+        self._oldest = oldest_protocol
+        self.status: dict[str, object] = {}
         self._cluster = cluster
         self._session_id = session_id
         self._generation_id = generation_id
@@ -179,7 +187,8 @@ class WorkerConnection:
             raise RelayError(f"the worker for {self._cluster} did not prove its identity")
 
     def _check_status(self, status: dict[str, object]) -> None:
-        if status.get("worker_protocol") != WORKER_PROTOCOL:
+        protocol = status.get("worker_protocol")
+        if not isinstance(protocol, int) or not self._oldest <= protocol <= WORKER_PROTOCOL:
             raise WorkerOutdated(
                 f"the worker for {self._cluster} was placed by an older relay "
                 f"(protocol {status.get('worker_protocol')!r}, this relay speaks "
@@ -197,6 +206,7 @@ class WorkerConnection:
             raise RelayError(
                 f"the worker for {self._cluster} is not the placed session: {', '.join(wrong)}"
             )
+        self.status = status
 
     # --- streams --------------------------------------------------------
 
@@ -310,8 +320,13 @@ def connection_for(
     *,
     ssh_argv: Callable[[], list[str]],
     rendezvous: Callable[[], tuple[Rendezvous, str]],
+    oldest_protocol: int = WORKER_PROTOCOL,
 ) -> WorkerConnection:
-    """Return an unconnected connection to a placed worker over its ``link_mode``."""
+    """Return an unconnected connection to a placed worker over its ``link_mode``.
+
+    ``oldest_protocol`` lowers the protocol it accepts, for the old worker a
+    replacement goes through.
+    """
     assert link.session_owner_token is not None
     port = LinkPort(link.proxy_name, 0, link.port)
     if link.link_mode == "ssh":
@@ -340,6 +355,7 @@ def connection_for(
         remote_api_port=link.port,
         api_token=link.api_token,
         session_owner_token=link.session_owner_token,
+        oldest_protocol=oldest_protocol,
     )
 
 

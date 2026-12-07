@@ -3,7 +3,11 @@
 ``connections`` maps a link's key to its held
 :class:`~clio_relay.adapters.worker.link.WorkerConnection`; ``bring_ups`` the
 bring-up under way for a key on each event loop, which every caller that wants
-that link awaits (:class:`BringUp`). All of it is under ``lock``.
+that link awaits (:class:`BringUp`). ``replacing`` holds the replacement of a
+worker under way on each event loop, which every call that found the worker
+outdated awaits. ``pins`` counts the commands running on each link's worker, which
+keep polling that worker after a replacement; ``retiring`` the replaced workers
+that are stopped once their last command ends. All of it is under ``lock``.
 """
 
 from __future__ import annotations
@@ -47,6 +51,13 @@ class BringUp:
 bring_ups: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, BringUp]] = (
     weakref.WeakKeyDictionary()
 )
+replacing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Task[Any]]] = (
+    weakref.WeakKeyDictionary()
+)
+pins: dict[str, int] = {}
+retiring: dict[str, Callable[[], Any]] = {}
+# A replacement that failed, by the old link's key: when, and the refusal it ended in.
+replace_failed: dict[str, tuple[float, Any]] = {}
 
 
 def bring_up_done(loop: asyncio.AbstractEventLoop, key: str, task: asyncio.Task[Any]) -> None:
