@@ -52,7 +52,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
 import yaml
@@ -1209,13 +1209,28 @@ def artifact_location(item: Mapping[str, Any], execution: str | None) -> str | N
 
 
 def artifact_output(item: Mapping[str, Any], execution: str | None) -> OutputRef | None:
-    """Return one ``jarvis.artifact.v1`` as an output, with its view descriptor."""
+    """Return one ``jarvis.artifact.v1`` as an output, with its view descriptor.
+
+    ``revision`` and ``observed_at`` are the record's own: they rise when the
+    package writes the artifact again, so a checkpoint written in place counts.
+    """
     path = artifact_location(item, execution)
     if path is None:
         return None
     metadata: dict[str, Any] = {
         key: item[key] for key in ("state", "kind", "role", "format", "media_type") if item.get(key)
     }
+    revision = _int(item.get("revision"))
+    if revision is not None:
+        metadata["revision"] = revision
+    written = item.get("observed_at_epoch")
+    if (
+        not isinstance(written, bool)
+        and isinstance(written, int | float)
+        and math.isfinite(written)
+    ):
+        moment = datetime.fromtimestamp(written, UTC).isoformat(timespec="seconds")
+        metadata["observed_at"] = moment
     view = _dict(_dict(item.get("metadata")).get("clio")).get("view")
     if isinstance(view, dict):
         metadata[VIEW_METADATA] = view

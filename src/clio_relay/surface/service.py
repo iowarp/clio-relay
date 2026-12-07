@@ -41,6 +41,7 @@ from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import Endpoint, JobState, JobStatus, StallReport, utc_now
 from clio_relay.jobs.ownership import ServeLease
 from clio_relay.jobs.records import (
+    OBSERVATION_FAILING_SINCE,
     OperationKind,
     OperationRecord,
     OperationState,
@@ -837,6 +838,7 @@ class RelayService:
                 result = dict(record.result or {})
                 result["message"] = f"relay could not observe the {what}: {error}"
                 result["observation_failed_at"] = utc_now().isoformat()
+                result.setdefault(OBSERVATION_FAILING_SINCE, result["observation_failed_at"])
                 record.result = result
                 self.operations.put(operation_id, record)
             return record
@@ -885,7 +887,8 @@ class RelayService:
                 # JARVIS's records say a step failed; the job still ends the pipeline, so
                 # the op says that, not what it was waiting for (a service's ports, say).
                 status = status.model_copy(update={"message": endings.step_failed_line(step)})
-                result["failed_step"] = step
+                seen = cast(dict[str, Any], result.get("failed_step") or {}).get("at")
+                result["failed_step"] = {**step, "at": seen or status.observed_at.isoformat()}
             else:
                 result.pop("failed_step", None)
             state = _END_TO_OPERATION[end["how"]] if end else _JOB_TO_OPERATION[status.state]
@@ -896,6 +899,7 @@ class RelayService:
             result["observed_at"] = status.observed_at.isoformat()
             result["native_state"] = status.native_state
             result.pop("observation_failed_at", None)
+            result.pop(OBSERVATION_FAILING_SINCE, None)
             if status.progress is not None:
                 result["progress"] = status.progress.model_dump(mode="json")
             if status.control is not None:

@@ -294,6 +294,26 @@ accepts one later with `jarvis rg facts answer <issue_id> --value accept`
 through relay's JARVIS exec, or overrides it with `jarvis rg net set`. The
 confirm's text repeats each advisory's message.
 
+Two fields let a host follow a running job without reading its messages.
+`checkpoint` is the checkpoints the job's packages reported: JARVIS records
+each as an output with role `checkpoint`, and the card gives their `count` and
+the newest one under `latest` (`name`, `path`, `state`, `revision` and
+`written_at`). A checkpoint written again in place raises its `revision`. It is
+null when no package reported one, so a package that writes restart files
+reports them as checkpoint artifacts for a host to see them. `health` is null
+for a planned or ended job. For a live one its `state` is:
+
+| `state` | `reason` | When |
+| --- | --- | --- |
+| `ok` | null | relay's latest look worked and nothing failed |
+| `unobserved` | `observation_failed` | relay's latest looks at the job failed, so its state is not known now |
+| `failing` | `step_failed` or `component_failed` | JARVIS's records say a step or component failed while the job is still up |
+
+`message` says it in words and `since` is when relay first saw that state, so
+it holds while the state does. A host wakes its agent on a new checkpoint or a
+change of `health.state`, and only records the rest of a running job's card,
+such as its step and pace.
+
 | Where | How |
 | --- | --- |
 | The confirm form | phase `planned`, in the elicitation's `params._meta`; on a `2026-07-28` connection, in the `input_required` result's `_meta` |

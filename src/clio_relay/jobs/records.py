@@ -122,6 +122,9 @@ class OperationRecord(BaseModel):
 _LOOK_KEYS = frozenset({"observed_at", "observation_failed_at"})
 """Result keys every look rewrites; they alone are no change."""
 
+OBSERVATION_FAILING_SINCE = "observation_failing_since"
+"""Result key: the first of the failed looks in a row, cleared by the next look that works."""
+
 
 def _seen(record: OperationRecord) -> dict[str, Any]:
     seen = record.model_dump(mode="json", exclude={"updated_at", "changed_at"})
