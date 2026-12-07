@@ -55,6 +55,21 @@ def test_a_listed_package_says_what_it_runs_without_running_it(tmp_path: Path) -
     assert entry.progress == {"unit": "step", "output": "greeting"}
 
 
+def test_a_menu_entry_jarvis_requires_is_required_in_the_schema(tmp_path: Path) -> None:
+    menu = [
+        {"name": "out", "msg": "where", "type": "str", "default": "out.txt", "required": False},
+        {"name": "nprocs", "msg": "MPI ranks", "type": "int", "required": True},
+    ]
+    plain = describe_package(listed(make_repo(tmp_path / "p"), "demo.hello", menu=menu))
+    assert plain.parameters["required"] == ["nprocs"]
+    assert plain.parameters["properties"]["nprocs"] == {
+        "description": "MPI ranks",
+        "type": "integer",
+    }
+    refined = describe_package(listed(_with_contract(tmp_path / "c"), "demo.hello", menu=menu))
+    assert refined.parameters["required"] == ["nprocs", "out"]
+
+
 def test_a_version_comes_from_the_contract_the_commit_or_the_digest(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     plain = listed(repo, "demo.hello")
