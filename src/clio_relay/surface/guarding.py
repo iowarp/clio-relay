@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
@@ -204,32 +205,65 @@ def _review_title(binding: dict[str, Any], site: SiteEntry) -> str:
 async def review_asks(
     service: RelayService, site: SiteEntry, record: OperationRecord, decision: GuardDecision
 ) -> list[Ask]:
-    """Turn the guard's package reviews into approve asks.
+    """Turn the guard's package reviews into approve asks, one in flight per package digest.
 
     Each review in ``decision.data["asks"]`` has a ``message`` and a ``binding``
     (``kind: "package_review"``, ``package``, ``version``, ``package_hash`` and
-    ``source``). The ask binds it to the site and the spec the person sees, so
-    ``advance`` checks it like any approval. JARVIS is set up on the site before
-    any review: the review content comes from the site's root. Each answer says what
-    it does, as the spend ask's does.
+    ``source``, or ``packages`` for several). A yes records the digest as reviewed
+    on the site, whatever job asked, so the ask is bound to the site
+    (``scope: "site"``), not to one job: operations that need the same review at
+    once hold one ask, and its answer moves every holder
+    (:func:`~clio_relay.surface.install_share.holders`). Asking the same decision
+    again would not be a decision. JARVIS is set up on the site before any review:
+    the review content comes from the site's root. Each answer says what it does,
+    as the spend ask's does.
     """
     reviews: list[dict[str, Any]] = decision.data.get("asks", [])
     asks: list[Ask] = []
-    for review in reviews:
-        ask = await service.ask_provider.approve(
-            site=site,
-            operation_id=record.operation_id,
-            message=review["message"],
-            binding={
-                **review["binding"],
-                "site": site.id,
-                "spec_digest": record.spec_digest,
-            },
-            title=_review_title(review["binding"], site),
-            yes="Relay runs what was reviewed.",
-            no="Nothing runs and nothing is spent.",
-            plain=False,
-        )
-        service.asks.put(ask.ask_id, ask)
-        asks.append(ask)
+    with service.asks.locked(review_lock_id(site.id)):
+        for review in reviews:
+            binding = {**review["binding"], "site": site.id, "scope": "site"}
+            ask = _review_in_flight(service, binding, record.operation_id)
+            if ask is None:
+                ask = await service.ask_provider.approve(
+                    site=site,
+                    operation_id=record.operation_id,
+                    message=review["message"],
+                    binding=binding,
+                    title=_review_title(review["binding"], site),
+                    yes="Relay runs what was reviewed.",
+                    no="Nothing runs and nothing is spent.",
+                    plain=False,
+                )
+                service.asks.put(ask.ask_id, ask)
+            asks.append(ask)
     return asks
+
+
+def review_lock_id(site_id: str) -> str:
+    """The record lock relay holds while it looks for, or puts, a package review on ``site_id``."""
+    return "package-review-" + hashlib.sha256(site_id.encode()).hexdigest()[:24]
+
+
+def _review_in_flight(service: RelayService, binding: dict[str, Any], own: str) -> Ask | None:
+    """Return the unanswered review of the same packages another live operation waits on.
+
+    An ask names its operation from the moment it is made, before that
+    operation's record lists it, so two calls that arrive together find each
+    other. The caller holds :func:`review_lock_id`.
+    """
+    live = {
+        other.operation_id: other
+        for other in service.operations.all()
+        if other.operation_id != own and not other.state.final
+    }
+    held = {ask_id for other in live.values() for ask_id in other.asks}
+    for ask in service.asks.all():
+        if (
+            ask.kind == "approve"
+            and ask.state == "pending"
+            and ask.binding == binding
+            and (ask.operation_id in live or ask.ask_id in held)
+        ):
+            return ask
+    return None

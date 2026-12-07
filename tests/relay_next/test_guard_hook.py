@@ -22,6 +22,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.sites.models import SiteEntry
+from clio_relay.surface.install_share import advance_holders
 from clio_relay.surface.server import create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
@@ -123,7 +124,7 @@ async def _approve_all(service: RelayService, record: OperationRecord) -> Operat
     return await service.advance(record.operation_id)
 
 
-async def test_a_package_review_is_an_approval_bound_to_the_spec(
+async def test_a_package_review_is_an_approval_bound_to_the_site(
     relay_paths: RelayPaths, guards: list[ReviewingGuard]
 ) -> None:
     add_site(relay_paths)
@@ -133,11 +134,7 @@ async def test_a_package_review_is_an_approval_bound_to_the_spec(
     (ask,) = service.outstanding(record)
     assert ask.kind == "approve"
     assert ask.message == REVIEW["message"]
-    assert ask.binding == {
-        **REVIEW["binding"],
-        "site": "fx",
-        "spec_digest": record.spec_digest,
-    }
+    assert ask.binding == {**REVIEW["binding"], "site": "fx", "scope": "site"}
     assert guards[-1].prepared == []
     advanced = await _approve_all(service, record)
     assert advanced.state == OperationState.QUEUED
@@ -163,6 +160,43 @@ async def test_a_declined_review_never_submits(
     assert final.error is not None
     assert final.error["reason"] == RefusalReason.DECLINED.value
     assert final.handle is None
+    assert guards[-1].prepared == []
+    await service.close()
+
+
+async def test_jobs_that_need_the_same_review_at_once_hold_one_ask(
+    relay_paths: RelayPaths, guards: list[ReviewingGuard]
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    first = await service.start_run("fx", ECHO)
+    second = await service.start_run("fx", JobSpec(executable="echo", arguments=["other"]))
+    (ask,) = service.outstanding(first)
+    assert [held.ask_id for held in service.outstanding(second)] == [ask.ask_id]
+    service.answer(ask.ask_id, "accept", {"approve": True}, by="test")
+    answered = service.asks.get(ask.ask_id)
+    assert answered is not None
+    await advance_holders(service, first.operation_id, [answered])
+    for record in (first, second):
+        done = await service.wait(record.operation_id, 20, poll_s=0.1)
+        assert done.state == OperationState.COMPLETED, done
+    await service.close()
+
+
+async def test_a_declined_shared_review_cancels_every_job_that_held_it(
+    relay_paths: RelayPaths, guards: list[ReviewingGuard]
+) -> None:
+    add_site(relay_paths)
+    service = RelayService(relay_paths)
+    first = await service.start_run("fx", ECHO)
+    second = await service.start_run("fx", JobSpec(executable="echo", arguments=["other"]))
+    (ask,) = service.outstanding(first)
+    service.answer(ask.ask_id, "decline", by="test")
+    answered = service.asks.get(ask.ask_id)
+    assert answered is not None
+    await advance_holders(service, first.operation_id, [answered])
+    for record in (first, second):
+        assert service.operation(record.operation_id).state == OperationState.CANCELLED
     assert guards[-1].prepared == []
     await service.close()
 

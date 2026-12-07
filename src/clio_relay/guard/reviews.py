@@ -112,19 +112,21 @@ class ReviewStore:
                     continue
         return found
 
-    def harvest(self, asks: RecordStore[Ask], is_open: Callable[[str], bool]) -> int:
+    def harvest(self, asks: RecordStore[Ask], is_open: Callable[[Ask], bool]) -> int:
         """Record each accepted, untampered review ask of an open operation. Returns how many.
 
-        Only an operation still on its way to the site (``is_open`` of its id)
-        has its yes recorded here, which is the step between the answer and the
-        submit. A finished operation's old yes is never read again, so deleting
-        a review file withdraws it for good.
+        Only an ask an operation still on its way to the site holds (``is_open``:
+        the operation that made it, or another that shares it) has its yes
+        recorded here, which is the step between the answer and the submit. A
+        finished operation's old yes is never read again, so deleting a review
+        file withdraws it for good.
         """
         added = 0
         for ask in asks.all():
-            if ask.operation_id is None or not is_open(ask.operation_id):
+            found = _reviews_of(ask)
+            if not found or not is_open(ask):
                 continue
-            for review in _reviews_of(ask):
+            for review in found:
                 package = PackageRef(
                     name=review.package, version=review.version, sha256=review.sha256
                 )
