@@ -156,6 +156,13 @@ class ServePlan(BaseModel):
     stop_requested_at: datetime | None = None
     cancel_sent: bool = False
     forward_pid: int | None = None
+    forward_lasting: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the desktop forward outlives the relay process that started it; "
+            "False when the host holds every process relay starts (``detach.Lifetime``)"
+        ),
+    )
     rebinds: int = 0
     desktop_closed_at: datetime | None = Field(
         default=None,
@@ -188,8 +195,10 @@ class ServePlan(BaseModel):
                 )
                 for port in self.ports
             ],
-            # A forward outlives relay unless it rides relay's signed-in connection.
-            durable=self.mode == "frp" or not self.forward_in_relay,
+            # A forward outlives relay unless it rides relay's signed-in connection, or
+            # the host holds every process relay starts.
+            durable=(self.mode == "frp" or not self.forward_in_relay)
+            and self.forward_lasting is not False,
             connect_command=connect_command,
             note=note,
             link=link,

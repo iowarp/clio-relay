@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 
 def keep_forward_fields(plan: ServePlan, stored: ServePlan | None) -> None:
-    """Take the forward owner's desktop ports, rebind count and pid from ``stored``."""
+    """Take the forward owner's desktop ports, rebind count, pid and lifetime from ``stored``."""
     if stored is None:
         return
     ports = {port.name: port.local_port for port in stored.ports}
@@ -39,6 +39,7 @@ def keep_forward_fields(plan: ServePlan, stored: ServePlan | None) -> None:
         port.local_port = ports.get(port.name, port.local_port)
     plan.rebinds = stored.rebinds
     plan.forward_pid = stored.forward_pid
+    plan.forward_lasting = stored.forward_lasting
 
 
 class ForwardOwning:

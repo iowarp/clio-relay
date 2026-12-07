@@ -13,6 +13,13 @@ service, outside every job relay is in; a breakaway from relay's job is the
 fallback, and failing that the process ends with relay and the next relay
 restores it. The launcher takes the argv and environment from a file only the
 person can read, and removes it before starting anything.
+
+A host can still hold every process relay starts: a Windows job that lets none
+leave it, or a Linux sandbox whose PID namespace ends with relay's launch. Relay
+cannot get out of either, so it reads which one it got and says so
+(:class:`Lifetime`), rather than taking the process for a lasting one. Inside a
+Windows AppContainer relay does not ask WMI at all: the service refuses a
+container, and a process it started would be outside the fence.
 """
 
 from __future__ import annotations
@@ -26,8 +33,9 @@ import subprocess
 import sys
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +80,18 @@ WMI_CREATE = (
 )
 
 
+@dataclass(frozen=True)
+class Lifetime:
+    """Whether a started process outlives relay's launch, how relay started it, and why."""
+
+    lasting: bool
+    route: Literal["wmi", "breakaway", "in_job", "session", "pid_namespace"]
+    note: str
+
+
+ENDS_WITH_RELAY = "the next relay process starts it again"
+
+
 class Process(Protocol):
     """What relay needs of a forward's process: a ``Popen`` or a ``Detached``."""
 
@@ -94,10 +114,11 @@ class Detached:
     taken for it.
     """
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, lifetime: Lifetime | None = None) -> None:
         self.pid = pid
         self.returncode: int | None = None
         self._handle: int | None = _open(pid) if os.name == "nt" else None
+        self.lifetime = lifetime
 
     def poll(self) -> int | None:
         """Return the exit code once it has ended, else None."""
@@ -143,7 +164,7 @@ def spawn(argv: list[str], env: dict[str, str], cwd: Path, log: Path) -> Detache
         json.dump(spec, handle)
     launcher = [sys.executable, "-c", LAUNCHER, str(spec_path)]
     try:
-        _launch(launcher, cwd)
+        route = _launch(launcher, cwd)
         out = _result(result)
     finally:
         for path in (spec_path, result, Path(f"{result}.tmp")):
@@ -152,10 +173,12 @@ def spawn(argv: list[str], env: dict[str, str], cwd: Path, log: Path) -> Detache
     pid = out.get("pid")
     if not isinstance(pid, int):
         raise OSError(str(out.get("error") or "the launcher said nothing"))
-    return Detached(pid)
+    process = Detached(pid)
+    process.lifetime = _lifetime(route, process)
+    return process
 
 
-def _launch(launcher: list[str], cwd: Path) -> None:
+def _launch(launcher: list[str], cwd: Path) -> Literal["wmi", "breakaway", "session"]:
     quiet: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -164,16 +187,17 @@ def _launch(launcher: list[str], cwd: Path) -> None:
     }
     if os.name != "nt":
         subprocess.Popen(launcher, start_new_session=True, **quiet).wait(LAUNCH_TIMEOUT_S)
-        return
+        return "session"
     flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     # A breakaway that works can still leave the process in an outer job: jobs nest
     # (a launcher's job inside a host's), and breaking away from the inner one is
     # not leaving the outer. The WMI service starts it outside all of them.
-    try:
-        _wmi(launcher, cwd)
-        return
-    except OSError as exc:
-        logger.info("starting a lasting process through WMI failed (%s); trying a breakaway", exc)
+    if not _in_app_container():
+        try:
+            _wmi(launcher, cwd)
+            return "wmi"
+        except OSError as exc:
+            logger.info("starting a lasting process through WMI failed (%s); a breakaway", exc)
     try:
         process = subprocess.Popen(
             launcher, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, **quiet
@@ -182,6 +206,88 @@ def _launch(launcher: list[str], cwd: Path) -> None:
         # It ends with relay's job; the next relay restores it when it starts.
         process = subprocess.Popen(launcher, creationflags=flags, **quiet)
     process.wait(LAUNCH_TIMEOUT_S)
+    return "breakaway"
+
+
+def _lifetime(route: Literal["wmi", "breakaway", "session"], process: Detached) -> Lifetime:
+    """Read whether the started process is held by relay's launch, wherever it landed."""
+    if os.name == "nt":
+        if _in_job(process._handle):  # pyright: ignore[reportPrivateUsage]
+            return Lifetime(
+                False,
+                "in_job",
+                "it ends with this relay process: the host runs relay in a job that lets "
+                f"no process leave it; {ENDS_WITH_RELAY}",
+            )
+        return Lifetime(True, route, "it outlives this relay process: it is outside every job")
+    init = _sandbox_init()
+    if init is not None:
+        return Lifetime(
+            False,
+            "pid_namespace",
+            "it ends with this relay process: relay runs in a sandbox of its own "
+            f"(its first process is {init}), which ends every process in it; {ENDS_WITH_RELAY}",
+        )
+    return Lifetime(True, "session", "it outlives this relay process: it runs in its own session")
+
+
+SANDBOX_INITS = frozenset({"bwrap"})
+"""A PID namespace's first process that ends with the launch that started it."""
+
+
+def _sandbox_init() -> str | None:
+    """Return the sandbox whose PID namespace relay runs in, if it ends with relay's launch."""
+    try:
+        name = Path("/proc/1/comm").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return name if name in SANDBOX_INITS else None
+
+
+TOKEN_QUERY = 0x0008
+TOKEN_IS_APP_CONTAINER = 29
+
+
+def _in_app_container() -> bool:
+    """Return whether relay's own token is a Windows AppContainer's."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32: Any = ctypes.WinDLL("advapi32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
+    kernel32 = _kernel32()
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(
+        wintypes.HANDLE(kernel32.GetCurrentProcess()), TOKEN_QUERY, ctypes.byref(token)
+    ):
+        return False
+    try:
+        value = wintypes.DWORD()
+        size = wintypes.DWORD()
+        ok = advapi32.GetTokenInformation(
+            token,
+            TOKEN_IS_APP_CONTAINER,
+            ctypes.byref(value),
+            ctypes.sizeof(value),
+            ctypes.byref(size),
+        )
+        return bool(ok) and bool(value.value)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _in_job(handle: int | None) -> bool:
+    """Return whether the process is in any job (Windows)."""
+    if sys.platform != "win32" or not handle:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    result = wintypes.BOOL()
+    if not _kernel32().IsProcessInJob(handle, None, ctypes.byref(result)):
+        return False
+    return bool(result.value)
 
 
 def _wmi(launcher: list[str], cwd: Path) -> None:
@@ -239,6 +345,12 @@ def _kernel32() -> Any:
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.IsProcessInJob.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.BOOL),
+    ]
     return kernel32
 
 

@@ -314,9 +314,16 @@ class Forward:
             self._mark = 0
         try:
             if self.detached:
-                self.process = await asyncio.to_thread(
+                process = await asyncio.to_thread(
                     detach.spawn, program, env, self.directory, self.log_path
                 )
+                self.process = process
+                if process.lifetime is not None:
+                    self.plan.forward_lasting = process.lifetime.lasting
+                    self._log(
+                        f"started the forward (pid {process.pid}, "
+                        f"{process.lifetime.route}): {process.lifetime.note}"
+                    )
                 return
             with self.log_path.open("ab") as log:
                 self.process = subprocess.Popen(
@@ -335,8 +342,14 @@ class Forward:
             ) from exc
 
     async def start(self) -> None:
-        """Start the forward unless one already holds the ports, which it then adopts."""
+        """Start the forward unless one already holds the ports, which it then adopts.
+
+        A forward relay closed stays closed: a relay process that has not yet seen
+        the service stop must not start it again.
+        """
         if self.task is not None:
+            return
+        if self.closed():
             return
         if not self.lock.take():
             self.elsewhere = True
@@ -365,6 +378,10 @@ class Forward:
         if self.alive() and self.process is not None:
             return self.process.pid
         return self.plan.forward_pid
+
+    def closed(self) -> bool:
+        """Return whether relay closed this forward, so no process starts it again."""
+        return (self.directory / CLOSED_MARKER).exists()
 
     def _repick(self) -> None:
         """Before the first bind: move a port this desktop will not let relay bind."""
@@ -413,7 +430,7 @@ class Forward:
                 continue
             self._in_use_polls = 0
             self.adopted = False
-            if (self.directory / CLOSED_MARKER).exists():
+            if self.closed():
                 self._log("relay closed this forward; not starting it again")
                 return
             lines = self._new_lines()
