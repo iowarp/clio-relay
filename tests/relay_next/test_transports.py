@@ -161,6 +161,7 @@ def test_stdio_task(relay_paths: RelayPaths) -> None:
                 "shutdown",
                 "cancel",
                 "site_clean",
+                "site_fact",
             }
             task = await call_tool_task(client, "run", {"site": "fx", "spec": ECHO})
             result = await task.result()
@@ -261,6 +262,7 @@ def test_plain_mcp_client_over_stdio(relay_paths: RelayPaths, mode: str) -> None
                 "packages",
                 "packages_read",
                 "site_clean",
+                "site_fact",
                 "shutdown",
             }
             for site in ("open", "spend", "sso"):

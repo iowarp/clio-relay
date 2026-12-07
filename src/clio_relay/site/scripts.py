@@ -408,11 +408,13 @@ def find_script(remote_dir: str, operation_id: str, scheduler: str | None = None
 
 
 def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
-    """Print where JARVIS keeps the site's record, its net report and its graph's proposals.
+    """Print where JARVIS keeps the site's record, its net report, its graph's proposals
+    and the per-node facts the person confirmed.
 
-    ``jarvis rg net show +json`` and ``jarvis rg proposals +json`` only read, so
-    they are safe on a login host. The net report names the one graph JARVIS
-    reads (``graph_status``). They need the site's JARVIS root set up
+    ``jarvis rg net show +json``, ``jarvis rg proposals +json`` and ``jarvis rg
+    nodefacts show +json`` only read, so they are safe on a login host. The net
+    report names the one graph JARVIS reads (``graph_status``). They need the
+    site's JARVIS root set up
     (:data:`clio_relay.jarvis_installs.SETUP_SCRIPT`).
     ``jarvis`` is the site's ``jarvis`` setting; empty is relay's pin.
     ``graph`` is the site's ``jarvis_graph`` setting; empty is the graph the site
@@ -435,6 +437,9 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         'echo "@@proposals"\n'
         'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
         '$T "$JB" rg proposals +json </dev/null 2>&1\n'
+        'echo "@@node_facts"\n'
+        'JARVIS_ROOT="$R" JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH" '
+        '$T "$JB" rg nodefacts show +json </dev/null 2>&1\n'
         "fi\n"
     )
 

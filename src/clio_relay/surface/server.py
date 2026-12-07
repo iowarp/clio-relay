@@ -94,6 +94,7 @@ from clio_relay.surface.results import (
 )
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.surface.site_fact import install as install_site_fact
 from clio_relay.surface.site_tools import install as install_site_tools
 from clio_relay.surface.skills import SkillResources
 from clio_relay.wording import with_article
@@ -633,6 +634,7 @@ class RelayServer:
         relay = self
         install_read_tools(server, relay)
         install_site_tools(server, relay)
+        install_site_fact(server, relay)
         install_files_tool(server, relay)
 
         async def run(

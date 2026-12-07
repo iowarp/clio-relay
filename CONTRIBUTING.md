@@ -59,7 +59,7 @@ adapter carries it to the site.
 
 | Path | What it holds |
 | --- | --- |
-| `src/clio_relay/surface/` | The MCP server and its thirteen tools (the five verbs, `install`, the read tools `exec_read`, `files_read` and `packages_read`, `packages`, `cancel`, `site_clean`, `shutdown`), the service behind them, and the Compute tab |
+| `src/clio_relay/surface/` | The MCP server and its fourteen tools (the five verbs, `install`, the read tools `exec_read`, `files_read` and `packages_read`, `packages`, `cancel`, `site_clean`, `site_fact`, `shutdown`), the service behind them, and the Compute tab |
 | `src/clio_relay/guard/` | Open and guarded sites: package review, read-only exec, spend questions |
 | `src/clio_relay/adapters/base.py` | The adapter contract |
 | `src/clio_relay/adapters/<name>/` | One adapter each: `ssh`, `tapis`, `globus`, `iri`, `sky`, `worker` |

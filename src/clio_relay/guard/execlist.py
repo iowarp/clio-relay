@@ -63,6 +63,7 @@ _JARVIS_READS = {
 JARVIS_SITE_READS: dict[tuple[str, ...], int] = {
     ("sched", "info"): 0,
     ("rg", "facts", "show"): 0,
+    ("rg", "nodefacts", "show"): 0,
     ("rg", "skill", "list"): 0,
     ("rg", "skill", "show"): 1,
 }
