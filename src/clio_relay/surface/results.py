@@ -163,9 +163,7 @@ def _summary(view: dict[str, Any]) -> str:
             f"{view['operation_id']!r}) or its job ends; describe(job=...) follows it."
         )
         line += _computing(view)
-    tail: str | None = result.get("stdout_tail")
-    if tail:
-        line += f"\n\nstdout (tail):\n{tail}"
+    line += logs_text(result.get("logs") or {}, view["site"])
     unreachable: dict[str, Any] = result.get("service_error") or {}
     if unreachable:
         line += (
@@ -179,6 +177,36 @@ def _summary(view: dict[str, Any]) -> str:
 
 
 _APPLICATION = {"completed": "finished", "failed": "failed", "cancelled": "was cancelled"}
+
+
+def logs_text(logs: dict[str, Any], site: str) -> str:
+    """Show the end of each log a job wrote, and where the rest of it is.
+
+    ``logs`` maps a stream (stdout, stderr, the install log) to a window from
+    :func:`clio_relay.surface.outputs.window`. A window shows a file's end; a
+    longer file says its whole size, its path and the ``files_read`` call that
+    reads the rest, so nothing it holds is out of the agent's reach.
+    """
+    line = ""
+    for stream, found in logs.items():
+        shown: dict[str, Any] = found
+        path, size, start = (
+            shown.get("path"),
+            int(shown.get("size") or 0),
+            int(shown.get("from") or 0),
+        )
+        if not size:
+            line += f"\n\n{stream}: empty ({path})."
+            continue
+        if not start:
+            line += f"\n\n{stream} ({path}, {size} bytes, whole):\n{shown.get('text') or ''}"
+            continue
+        line += (
+            f"\n\n{stream}: its last {size - start} of {size} bytes. The whole file is {path}; "
+            f'files_read(site="{site}", op="read", path="{path}", offset=0, limit={start}) '
+            f"reads the part before this, up to 4 MiB a call:\n{shown.get('text') or ''}"
+        )
+    return line
 
 
 def crashed_services(outcomes: dict[str, Any]) -> str:

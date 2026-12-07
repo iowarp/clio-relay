@@ -3252,3 +3252,10 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Scope: one code path for ssh, stcp and xtcp and for every scheduler, since all submit through `SiteJobs`.
 
         No tests run locally; ruff and pyright only.
+      - **An ended job shows the end of its logs and where the rest is (2.0.0a134).** In the Wing take, n2 and n8 failed with "srun: error: ares-comp-19: task 0: Exited with exit code 213" and "PRTE has lost communication with a remote daemon" on stderr, but the agent saw only JARVIS's `{'localhost': 213}`. caee019f had dropped the stderr tail from a failed run's result, and the agent had no pointer to the rest of the run's logs.
+        - User-directed design: follow the pattern of the other tools. A tail is a window, not a cut: it says where the whole file is and how to read the rest through relay's own read verb.
+        - Decision (`surface/outputs.py`): `window(adapter, path)` returns `{path, size, from, text}`, the file's last 8 KiB with its size read by `stat` at the end. `log_windows` returns it for the job's stdout and stderr (`stdout*`/`stderr*`, else `*.out`/`*.err`). `RelayService._apply` keeps both on every final state (completed, failed, cancelled; run, serve, exec through a scheduler or none) as `result["logs"]`, which replaces `stdout_tail`. An install job's end keeps `install log`, `install stdout` and `install stderr` there too (`installing.install_windows`), failed or finished, beside the run's own. `results.logs_text` shows each one whole when it fits; when it does not, it says "its last N of M bytes. The whole file is <path>; files_read(site=..., op="read", path=..., offset=0, limit=...) reads the part before this, up to 4 MiB a call". `files_read`'s tool text says so.
+        - No new verb: `files_read` already reads any file by offset and limit through `adapter.files()`, the same on ssh, stcp and xtcp. Globus keeps its own task report (`stdout_tail`/`stderr_tail` of its result).
+        - Tests reading `result["stdout_tail"]` now read `result["logs"]["stdout"]["text"]`.
+
+        No tests run locally; ruff and pyright only.
