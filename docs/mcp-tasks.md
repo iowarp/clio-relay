@@ -229,6 +229,11 @@ the card: an install, an install choice or a check job comes first, so the
 environment the check fills in is already in the plan the yes seals. Any change
 after the yes is a new card, even one only in the input JARVIS seals and the
 card does not show; that card says so in plain words, with both input digests.
+A submit whose answer relay lost (the link to the site timed out or dropped
+while it submitted) is not failed: the task stays `working` and says so, and
+relay looks for the job by its operation. It follows a job it finds, and
+submits again only after a grace in which none appeared; the site keeps one job
+per operation. A cancel meanwhile reaches the job that submit started.
 While the job runs, each
 component's state comes
 from JARVIS's record of it (`waiting`, `starting`, `running`, `done`, `failed`,

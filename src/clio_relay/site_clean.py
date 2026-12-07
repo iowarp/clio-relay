@@ -155,11 +155,15 @@ async def leftover_cancel(service: RelayService, record: OperationRecord) -> Ope
         for handle in (record.handle, installing.install_handle(record))
         if handle is not None and handle.native_id and not handle.native_id.startswith("pid:")
     ]
-    if not handles:
-        return record
     try:
         adapter = service.adapter_named(service.site(record.site), record.adapter)
-        if not isinstance(adapter, ListsLiveJobs):
+        submitted = any(change.state == OperationState.SUBMITTING for change in record.history)
+        if not handles and submitted and record.kind != "install":
+            # Ended before its submit answered: a job that landed after is found by its operation.
+            found = await adapter.find(record.operation_id)
+            if found is not None and found.native_id and not found.native_id.startswith("pid:"):
+                handles = [found]
+        if not handles or not isinstance(adapter, ListsLiveJobs):
             return record
         listed = await adapter.live_jobs([str(handle.native_id) for handle in handles])
         live = {job.get("native_id") for job in listed}
