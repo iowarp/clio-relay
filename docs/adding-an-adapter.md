@@ -130,6 +130,12 @@ your check reaches the site, or can miss a lapsed sign-in, override it to
 return your sign-in whenever the adapter has one. Signing in again where it was
 not needed loses nothing.
 
+While a client watches the Compute tab, relay calls `sign_in_needed()` for
+every site again every 30 s and refreshes the tab when the answer changed. So
+it shows a sign-in that lapsed or a link that dropped without anyone pressing
+Test. Keep the check cheap: local state, or one light request the site answers
+at once.
+
 ### Errors
 
 Every failure the person or the agent can do something about is a `Refusal`

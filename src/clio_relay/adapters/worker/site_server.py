@@ -96,7 +96,13 @@ def _die_with_parent() -> None:
 
 
 class _Activity:
-    """Count relay's requests, so that site-serve knows how long it has been idle."""
+    """Count relay's requests, so that site-serve knows how long it has been idle.
+
+    A status probe (and a stream's identity challenge) is not work: relay's Compute
+    page checks that the worker answers, and that must not keep it from exiting idle.
+    """
+
+    _QUIET = frozenset({"/session-status", "/session-identity"})
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -104,7 +110,7 @@ class _Activity:
         self._last = time.monotonic()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope.get("path") in self._QUIET:
             await self._app(scope, receive, send)
             return
         self._running += 1

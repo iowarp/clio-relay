@@ -23,8 +23,9 @@ if TYPE_CHECKING:
 async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     """Return whether ``site`` is ready, waits for a sign-in, or cannot be used now.
 
-    It asks the adapter that serves ``describe`` whether a sign-in is needed, which
-    reads the local credential or connection state and does not run anything remote.
+    It asks the adapter that serves ``describe`` whether a sign-in is needed. Most read
+    the local credential or connection state; the worker adapter also checks that its
+    worker answers, with one status request that runs nothing on the site.
     """
     try:
         adapter = service.adapter_for(site, "describe")

@@ -346,6 +346,43 @@ def test_a_removed_site_leaves_the_page(relay_paths: RelayPaths) -> None:
     asyncio.run(scenario())
 
 
+def test_a_live_change_refreshes_the_page_without_test(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link that drops changes no file; the live re-check still announces the page."""
+    from clio_relay.surface.a2ui import tab as tab_module
+    from clio_relay.surface.changes import ServerChanges
+
+    add_site(relay_paths)
+    state = {"state": "ready"}
+
+    async def status(service: RelayService, site: Any) -> dict[str, Any]:
+        return dict(state)
+
+    monkeypatch.setattr(tab_module, "site_status", status)
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        changes = ServerChanges()
+        announced: list[str] = []
+
+        async def updated(uri: str) -> None:
+            announced.append(uri)
+
+        changes.resource_updated = updated  # type: ignore[method-assign]
+        tab = tab_module.ComputeTab(service, changes)
+        await tab.views(again=True)
+        await tab._recheck()  # pyright: ignore[reportPrivateUsage]
+        assert announced == []
+        state["state"] = "needs_sign_in"
+        await tab._recheck()  # pyright: ignore[reportPrivateUsage]
+        assert announced == [TAB_URI]
+        assert not changes.heard()
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_connect_offers_relay_sign_in_page(relay_paths: RelayPaths) -> None:
     add_site(relay_paths, "signs", config={"sign_in": True})
 
