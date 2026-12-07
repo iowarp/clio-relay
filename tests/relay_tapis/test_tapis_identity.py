@@ -126,7 +126,7 @@ def test_sign_in_is_one_url_elicitation_and_no_secret_leaks(
             transcript.extend(str(item) for item in result.content)
             view = _structured(result)
             assert view["state"] == "completed", view
-            assert "hello-tacc" in view["result"]["stdout_tail"]
+            assert "hello-tacc" in view["result"]["logs"]["stdout"]["text"]
             described = await client.call_tool("describe", {"site": SITE})
             transcript.append(json.dumps(described.structured_content, default=str))
             facts = _structured(described)["info"]["facts"]

@@ -24,6 +24,7 @@ from clio_relay.adapters.ssh.process import (
 from clio_relay.jobs.handles import StallReport
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.quoting import quoted
+from clio_relay.site import children
 
 
 class SiteShell(Protocol):
@@ -60,10 +61,16 @@ class SiteShell(Protocol):
 
 
 class LocalShell:
-    """The login node relay itself runs on: the worker's shell (:class:`SiteShell`)."""
+    """The login node relay itself runs on: the worker's shell (:class:`SiteShell`).
+
+    Its shells are the worker's children, kept from taking the worker down
+    (:mod:`clio_relay.site.children`): the kernel kills them first for memory, a
+    call so killed says so, and they queue while the memory cap has no room.
+    """
 
     def __init__(self, who: str) -> None:
         self._who = who
+        self._children = children.Children(children.memory_cap())
 
     @property
     def who(self) -> str:
@@ -84,20 +91,36 @@ class LocalShell:
     ) -> Completed:
         # As over ssh: the script on stdin, or on the command line with data on stdin.
         marker = exit_marker()
-        wrapped = ends_with_marker(script, marker)
+        wrapped = ends_with_marker(children.OOM_FIRST + script, marker)
         if data is None and not hold_stdin:
             argv, stdin = ["sh", "-s"], ("{\n" + wrapped.rstrip("\n") + "\n}\n").encode()
         else:
             argv, stdin = ["sh", "-c", wrapped], data or b""
-        result = await run_process(
-            argv,
-            timeout_s=timeout_s,
-            max_output_bytes=max_output_bytes,
-            stdin=stdin,
-            hold_stdin=hold_stdin,
-            on_stall=on_stall,
-            marker=marker,
-        )
+        cap = self._children.cap
+        async with self._children.admitted():
+            kills = children.oom_kills(cap)
+            result = await run_process(
+                argv,
+                timeout_s=timeout_s,
+                max_output_bytes=max_output_bytes,
+                stdin=stdin,
+                hold_stdin=hold_stdin,
+                on_stall=on_stall,
+                marker=marker,
+            )
+        if children.oom_kills(cap) > kills and children.killed_signature(
+            result.exit_code, result.remote_exit, result.stdout
+        ):
+            said = children.killed_for_memory(what, self.who, cap)
+            if hold_stdin:
+                result.stderr += f"\nrelay: {said}\n".encode()
+                return result
+            raise Refusal(
+                RefusalReason.LOGIN_LIMIT,
+                said,
+                memory_max_mb=children.cap_mb(cap),
+                killed_for_memory=True,
+            )
         if result.timed_out:
             if not check_timeout:
                 return result

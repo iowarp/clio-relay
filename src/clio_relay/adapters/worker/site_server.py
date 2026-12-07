@@ -53,6 +53,7 @@ READY_FILE = "ready.json"
 PID_FILE = "site.pid"
 LOCK_FILE = "site.lock"
 STOPPED_FILE = "stopped.json"
+STOPPED_PREV_FILE = "stopped.prev.json"
 FRPC_TOML = "frpc.toml"
 FRPC_LOG = "frpc.log"
 IDLE_EXIT_S = 1800
@@ -205,6 +206,27 @@ class _FrpcKeeper:
                 process.kill()
 
 
+def _keep_last_stop(run: Path) -> None:
+    """Keep how the last site-serve ended in ``run/stopped.prev.json``.
+
+    One that wrote no ``stopped.json`` was killed, by a signal or the kernel's
+    out of memory killer, before it could say why.
+    """
+    stopped, last = run / STOPPED_FILE, run / STOPPED_PREV_FILE
+    if stopped.exists():
+        with contextlib.suppress(OSError):
+            os.replace(stopped, last)
+        return
+    try:
+        pid = int((run / PID_FILE).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return
+    said = f"site-serve pid {pid} wrote no {STOPPED_FILE}: it was killed (a signal, or memory)"
+    print(said, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError):
+        _write_private(last, json.dumps({"reason": "killed", "pid": pid, "note": said}))
+
+
 def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
     """Run the site process until it is stopped or has been idle ``idle_exit_s`` seconds.
 
@@ -320,8 +342,7 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
             if keeper is not None:
                 keeper.stop()
 
-    with contextlib.suppress(OSError):
-        (run / STOPPED_FILE).unlink()
+    _keep_last_stop(run)
     _write_private(run / PID_FILE, str(os.getpid()))
     try:
         asyncio.run(main())

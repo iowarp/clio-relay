@@ -127,7 +127,11 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         limit: Annotated[int | None, Field(ge=1)] = None,
     ) -> ToolResult | InputRequiredToolResult:
         """The reads of files, on any site, with no question: list a directory, stat
-        a path, and read a file (up to 4 MiB a call, for content you need to see).
+        a path, and read a file (up to 4 MiB a call, for content you need to see;
+        offset and limit read any part of it). An ended job shows the end of its
+        stdout and stderr (and an install its log); when a file is longer, it
+        names the file's path and size and the files_read call that reads the rest,
+        so a run's logs and the other files in its run folder are all readable here.
         To copy a file to this machine, use files op download with local_path.
         Writes, deletes, stage, upload and download are in files."""
         arguments = FilesArgs(op=op, path=path, offset=offset, limit=limit)

@@ -140,7 +140,7 @@ async def test_a_package_review_is_an_approval_bound_to_the_site(
     assert advanced.state == OperationState.QUEUED
     done = await service.wait(record.operation_id, 20, poll_s=0.1)
     assert done.state == OperationState.COMPLETED, done
-    assert "from-the-package" in service.view(done)["result"]["stdout_tail"]
+    assert "from-the-package" in service.view(done)["result"]["logs"]["stdout"]["text"]
     assert done.spec == ECHO.model_dump(mode="json")
     assert done.spec_digest == record.spec_digest
     assert guards[-1].prepared == [("fx", ECHO, record.adapter, False)]

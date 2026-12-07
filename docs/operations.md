@@ -23,6 +23,7 @@ relays that both name a site `ares` place two workers, not one:
 | `run/settings.json`, `run/registry.json`, `run/frp.env` | The worker's ids, tokens and rendezvous settings (0600) |
 | `run/site.pid`, `run/ready.json` | The running worker, and its ready report |
 | `run/site.log`, `run/frpc.log` | The worker's and frpc's output |
+| `run/site.prev.log`, `run/stopped.prev.json` | The last worker's output, and how it ended (`killed` when it had no chance to say) |
 
 Jobs, staged content, JARVIS and Spack live in relay's directory on the
 account, `work_dir` (by default `~/.clio-relay`). It belongs to the account,

@@ -35,7 +35,7 @@ def test_local_ordinary_run_and_task(relay_paths: RelayPaths) -> None:
             result = await client.call_tool("run", {"site": "here", "spec": ECHO, "wait_s": 30})
             view = _structured(result)
             assert view["state"] == "completed", view
-            assert "hello-local" in view["result"]["stdout_tail"]
+            assert "hello-local" in view["result"]["logs"]["stdout"]["text"]
         async with Client(create_server(relay_paths), mode="auto") as client:
             task = await call_tool_task(client, "run", {"site": "here", "spec": ECHO})
             result = await task.result()
@@ -43,6 +43,6 @@ def test_local_ordinary_run_and_task(relay_paths: RelayPaths) -> None:
             view = _structured(result)
             assert view["operation_id"] == task.task_id
             assert view["state"] == "completed", view
-            assert "hello-local" in view["result"]["stdout_tail"]
+            assert "hello-local" in view["result"]["logs"]["stdout"]["text"]
 
     asyncio.run(scenario())

@@ -69,7 +69,20 @@ class SiteJobs(SiteLogin):
     async def submit(
         self, spec: JobSpec, operation_id: str, *, mode: jarvis_submit.SiteMode
     ) -> JobHandle | dict[str, Any] | None:
-        """``run`` (``submit``), ``install_check`` (``check``) or ``plan_job`` (``plan``)."""
+        """``run`` (``submit``), ``install_check`` (``check``) or ``plan_job`` (``plan``).
+
+        Calls for one operation go one at a time, as they share its upload and job
+        directories on the site: a retried submit then finds the first one's job.
+        """
+        lock = self.operation_locks.get(operation_id)
+        if lock is None:
+            lock = self.operation_locks[operation_id] = asyncio.Lock()
+        async with lock:
+            return await self._submit(spec, operation_id, mode=mode)
+
+    async def _submit(
+        self, spec: JobSpec, operation_id: str, *, mode: jarvis_submit.SiteMode
+    ) -> JobHandle | dict[str, Any] | None:
         if not spec.steps() and spec.executable is None:
             raise Refusal(RefusalReason.INVALID_SPEC, "give an executable or a package")
         name = job_name(operation_id)
@@ -143,8 +156,11 @@ class SiteJobs(SiteLogin):
         used = "jarvis" if jarvis_mode else scheduler or "none"
         rendered.files["scheduler"] = used + "\n"
 
-        outbox = self.outbox / operation_id
-        await asyncio.to_thread(render.write_outbox, outbox, rendered.files)
+        # Each call writes its own outbox, made here: two calls for one operation
+        # (a plan and its submit, or a retried plan) never share or remove each other's.
+        outbox = await asyncio.to_thread(
+            render.write_outbox, self.outbox, operation_id, rendered.files
+        )
         try:
             incoming = f"{root}/incoming/{operation_id}"
             sources = [outbox / file for file in sorted(rendered.files)]

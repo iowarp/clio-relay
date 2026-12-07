@@ -123,7 +123,7 @@ def test_ordinary_run_returns_the_finished_operation(relay_paths: RelayPaths, mo
             result = await client.call_tool("run", {"site": "fx", "spec": ECHO, "wait_s": 30})
             view = _structured(result)
             assert view["state"] == "completed", view
-            assert "hello-relay" in view["result"]["stdout_tail"]
+            assert "hello-relay" in view["result"]["logs"]["stdout"]["text"]
             assert result.meta is not None and result.meta[OPERATION_META] == view["operation_id"]
             observed = await client.call_tool("describe", {"job": view["operation_id"]})
             assert _structured(observed)["state"] == "completed"

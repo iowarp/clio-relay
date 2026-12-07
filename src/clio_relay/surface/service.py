@@ -82,7 +82,7 @@ from clio_relay.surface.elicit import ask_view
 from clio_relay.surface.endpoints import public_endpoint, service_ready
 from clio_relay.surface.exec_plan import ExecPlan
 from clio_relay.surface.job_card import snapshot as job_snapshot
-from clio_relay.surface.outputs import marked_status, run_provenance, stdout_tail
+from clio_relay.surface.outputs import log_windows, marked_status, run_provenance
 from clio_relay.surface.package_progress import with_package_progress
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.surface.stubs import DefaultGuard, StubAskProvider, StubServe
@@ -868,9 +868,10 @@ class RelayService:
         status: JobStatus,
         endpoint: Endpoint | None = None,
     ) -> OperationRecord:
-        tail: str | None = None
+        logs: dict[str, dict[str, Any]] = {}
         if status.state.final:
-            tail = await stdout_tail(adapter, status)
+            # MPI, srun and the app name the failing node and say why on stderr only.
+            logs = await log_windows(adapter, status)
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
             if record.state.final:
@@ -917,8 +918,9 @@ class RelayService:
                 result["endpoint"] = public_endpoint(endpoint)
                 # The first time the forward answers: a task client wakes on it.
                 result.setdefault("ready_at", status.observed_at.isoformat())
-            if status.state.final and tail is not None:
-                result["stdout_tail"] = tail
+            if logs:
+                # An install job's logs, kept before the run, stay beside the run's own.
+                result["logs"] = {**(result.get("logs") or {}), **logs}
             kept = ("issues", "site_facts", "service_error", "components", "outcomes")
             for key in (*kept, "started_at", "bound_ended_at"):
                 result.pop(key, None)

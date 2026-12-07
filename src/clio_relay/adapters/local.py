@@ -334,9 +334,10 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         if jarvis_mode:
             result = await self._site_script(spec, job_dir, operation_id, mode)
             if mode == "plan":
-                r, site = result, self.context.title
-                jarvis_submit.refused_plan(r.exit_code, f"{r.stdout}\n{r.stderr}", site=site)
-                return jarvis_plan.planned(str(r.exit_code), r.stdout)
+                r, site, w = result, self.context.title, self.config.install_walltime_s
+                return jarvis_exits.planned(
+                    r.exit_code, r.stdout, r.stderr, spec=spec, site=site, install_walltime_s=w
+                )
             found = jarvis_submit.parse_handle(result.stdout)
             if found is None:
                 raise Refusal(
@@ -398,7 +399,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             if mode == "check":
                 await asyncio.to_thread(shutil.rmtree, run_dir, True)
         if mode == "plan":
-            # No plan is not a refusal, and JARVIS's refusal of the spec is the plan's to raise.
+            # The plan's typed exits are raised where it is read (jarvis_exits.planned).
             return result
         self._refuse_jarvis_exit(result, spec)
         if result.exit_code != 0:

@@ -49,7 +49,7 @@ async def test_a_transient_input_is_dropped_when_its_job_ends(relay_paths: Relay
     assert not service.content.has(secret)
     assert service.content.has(kept)
     first_view = service.view(service.operation(first.operation_id))
-    assert "token=1" in first_view["result"]["stdout_tail"]
+    assert "token=1" in first_view["result"]["logs"]["stdout"]["text"]
     assert "secrets.env" not in {item["name"] for item in first_view["outputs"]}
     second_view = service.view(service.operation(second.operation_id))
     assert "secrets.env" in {item["name"] for item in second_view["outputs"]}

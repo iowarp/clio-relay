@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import shlex
-import shutil
+import tempfile
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
@@ -156,11 +156,17 @@ def psij(
     return rendered
 
 
-def write_outbox(outbox: Path, files: dict[str, str]) -> None:
-    shutil.rmtree(outbox, ignore_errors=True)
-    outbox.mkdir(parents=True, exist_ok=True)
+def write_outbox(base: Path, operation_id: str, files: dict[str, str]) -> Path:
+    """Write ``files`` to a new directory of this call's own under ``base``, and return it.
+
+    ``base`` and the directory are made here, so a removed or never-made base is
+    no failure, and no other call writes to or removes this one's directory.
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    outbox = Path(tempfile.mkdtemp(prefix=f"{operation_id}.", dir=base))
     for name, content in files.items():
         (outbox / name).write_bytes(content.replace("\r\n", "\n").encode("utf-8"))
+    return outbox
 
 
 def _launcher(executor: BatchSchedulerExecutor, job: Job) -> tuple[str, list[Path]]:

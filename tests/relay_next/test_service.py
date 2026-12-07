@@ -35,7 +35,7 @@ async def test_open_site_runs_without_asking(relay_paths: RelayPaths) -> None:
     assert done.state == OperationState.COMPLETED, done
     view = service.view(done)
     assert view["exit_code"] == 0
-    assert "hello-relay" in view["result"]["stdout_tail"]
+    assert "hello-relay" in view["result"]["logs"]["stdout"]["text"]
     assert view["result"]["charge"]["node_hours"] is None
     await service.close()
 

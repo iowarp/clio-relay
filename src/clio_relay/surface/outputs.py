@@ -4,9 +4,9 @@ Each output gets relay's provenance block under ``metadata["provenance"]``
 unless it brought its own. A view descriptor under ``metadata["view"]`` is
 checked against the shared schema; one that does not match is taken off the
 output, and the reasons go under ``metadata["view_problems"]`` so a client
-can tell why the output has no view. :func:`stdout_tail` is the end of a
-finished job's standard output, which relay keeps with the operation, and
-:func:`stderr_tail` the end of its standard error.
+can tell why the output has no view. :func:`log_windows` is the end of an
+ended job's stdout and stderr, each with where its whole file is, which relay
+keeps with the operation.
 """
 
 from __future__ import annotations
@@ -79,33 +79,54 @@ def marked_status(record: OperationRecord, status: JobStatus) -> JobStatus:
     return status.model_copy(update=update)
 
 
-async def stdout_tail(adapter: BaseAdapter[Any], status: JobStatus) -> str | None:
-    """Return the end of the job's standard output, if the adapter can read it."""
-    output = next((item for item in status.outputs if item.name.startswith("stdout")), None)
-    if output is None:
-        output = next((item for item in status.outputs if item.name.endswith(".out")), None)
-    return await _tail(adapter, output)
+def _stream(status: JobStatus, name: str, suffix: str) -> OutputRef | None:
+    """Return the job's own ``stdout`` or ``stderr`` output.
+
+    It is ``stdout``/``stderr`` on every adapter that writes the job's own (a PSI/J
+    job, a run with no scheduler, a JARVIS execution's artifact), else a ``.out``
+    or ``.err`` file (such as a Tapis job's).
+    """
+    found = next((item for item in status.outputs if item.name.startswith(name)), None)
+    return found or next((item for item in status.outputs if item.name.endswith(suffix)), None)
 
 
-async def stderr_tail(adapter: BaseAdapter[Any], status: JobStatus) -> str | None:
-    """Return the end of the job's standard error, if it has one the adapter can read."""
-    output = next(
-        (item for item in status.outputs if "stderr" in item.name or item.name.endswith(".err")),
-        None,
-    )
-    return await _tail(adapter, output)
+async def log_windows(adapter: BaseAdapter[Any], status: JobStatus) -> dict[str, dict[str, Any]]:
+    """Return the end of an ended job's stdout and stderr, each with where its whole file is.
+
+    Each is a :func:`window`. A stream the job did not write, or one the
+    adapter cannot read, is left out.
+    """
+    windows: dict[str, dict[str, Any]] = {}
+    for stream, suffix in (("stdout", ".out"), ("stderr", ".err")):
+        output = _stream(status, stream, suffix)
+        if output is None:
+            continue
+        found = await window(adapter, output.path, output.size)
+        if found is not None:
+            windows[stream] = found
+    return windows
 
 
-async def _tail(adapter: BaseAdapter[Any], output: OutputRef | None) -> str | None:
-    if "files" not in type(adapter).implements or output is None:
+async def window(
+    adapter: BaseAdapter[Any], path: str, size: int | None = None
+) -> dict[str, Any] | None:
+    """Return the last part of a file on the site, and where the whole file is.
+
+    ``{"path", "size", "from", "text"}``: ``text`` is the file from byte ``from``
+    to its end, at most :data:`OUTPUT_TAIL_BYTES`. Nothing is cut away: the rest
+    is the same path, read with ``files_read`` by offset. None when the adapter
+    cannot read files or the file is not there.
+    """
+    if "files" not in type(adapter).implements:
         return None
     try:
         files = await adapter.files()
-        size = output.size if output.size is not None else (await files.stat(output.path)).size
-        offset = max(0, (size or 0) - OUTPUT_TAIL_BYTES)
-        data = await files.read(output.path, offset=offset, limit=OUTPUT_TAIL_BYTES)
+        size = (await files.stat(path)).size or size
+        start = max(0, (size or 0) - OUTPUT_TAIL_BYTES)
+        data = await files.read(path, offset=start, limit=OUTPUT_TAIL_BYTES)
     except Exception:
-        # The job has ended either way; a tail it cannot read must not hold that back.
-        logger.warning("reading the output tail of %s", output.path, exc_info=True)
+        # The job has ended either way; a window it cannot read must not hold that back.
+        logger.warning("reading the end of %s", path, exc_info=True)
         return None
-    return data.decode("utf-8", errors="replace")
+    whole = max(size or 0, start + len(data))
+    return {"path": path, "size": whole, "from": start, "text": data.decode("utf-8", "replace")}

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from clio_relay import jarvis_submit
-from clio_relay.jobs.refusals import Refusal
+from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.site.graph import SIZED_KEY, sized
 
@@ -165,6 +165,23 @@ def planned(exit_code: int | str | None, output: str) -> dict[str, Any] | None:
     if str(exit_code) != str(EXIT_PLANNED):
         return None
     return parse(output)
+
+
+NO_PLAN_ASKS = (
+    "Relay asked the person nothing and submitted nothing: a yes submits the plan the "
+    "person saw, so relay raises no approval without one. Call again once JARVIS plans it"
+)
+
+
+def no_plan(why: str, *, site: str, **data: Any) -> Refusal:
+    """The refusal for a package job JARVIS made no plan of: nobody is asked about it."""
+    return Refusal(
+        RefusalReason.SUBMIT_FAILED,
+        f"JARVIS made no plan of this job on {site}: {why}. {NO_PLAN_ASKS}",
+        site=site,
+        no_plan=True,
+        **data,
+    )
 
 
 def bound(spec: JobSpec, plan: Mapping[str, Any] | None) -> JobSpec:

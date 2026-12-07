@@ -96,7 +96,7 @@ async def test_run_survives_a_restart(
     assert done.state == OperationState.COMPLETED, view
     assert view["native_id"] == uuid
     assert view["exit_code"] == 0
-    assert payload.decode() in view["result"]["stdout_tail"]
+    assert payload.decode() in view["result"]["logs"]["stdout"]["text"]
     (submit,) = [
         item
         for item in stub.state.requests_to("/v3/jobs/submit", "POST")

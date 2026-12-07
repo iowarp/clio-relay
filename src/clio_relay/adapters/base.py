@@ -587,7 +587,9 @@ class BaseAdapter[ConfigT: BaseModel]:
         :meth:`run` of a spec :func:`~clio_relay.jarvis_plan.bound` to it must
         match. It stages the job's files and runs no Spack and no job. ``None``
         means there is no plan to show (the default, and any job JARVIS does not
-        submit); the card then shows the job as relay records it.
+        submit); the card then shows the job as relay records it. When JARVIS
+        submits the job but makes no plan of it, the adapter raises why
+        (:func:`~clio_relay.jarvis_plan.no_plan`), and nobody is asked.
         """
         return None
 

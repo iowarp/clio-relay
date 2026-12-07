@@ -104,6 +104,7 @@ from clio_relay.surface.install_share import (
 from clio_relay.surface.install_share import holders as holders
 from clio_relay.surface.install_share import site_lock_id as site_lock_id
 from clio_relay.surface.install_share import withdrawable as withdrawable
+from clio_relay.surface.outputs import log_windows, window
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -596,6 +597,36 @@ async def refresh_install(
     return record
 
 
+async def install_windows(
+    adapter: BaseAdapter[Any], handle: JobHandle, status: JobStatus
+) -> dict[str, dict[str, Any]]:
+    """Return the end of an ended install job's log, stdout and stderr, each with its path.
+
+    The keys say they are the install's, so the run's own logs sit beside them.
+    """
+    windows = {
+        f"install {name}": found for name, found in (await log_windows(adapter, status)).items()
+    }
+    path = install_logs.log_path(handle)
+    found = await window(adapter, path) if path else None
+    if found is not None:
+        windows = {"install log": found, **windows}
+    return windows
+
+
+def _keep_logs(service: RelayService, operation_id: str, logs: dict[str, dict[str, Any]]) -> None:
+    if not logs:
+        return
+    with service.operations.locked(operation_id):
+        record = service.operation(operation_id)
+        if record.state.final:
+            return
+        result = dict(record.result or {})
+        result["logs"] = {**(result.get("logs") or {}), **logs}
+        record.result = result
+        service.operations.put(operation_id, record)
+
+
 async def _job_done(
     service: RelayService,
     operation_id: str,
@@ -605,6 +636,7 @@ async def _job_done(
 ) -> OperationRecord:
     """Move an ended install job on. The caller holds the submit lease."""
     tail, offset, state = seen
+    _keep_logs(service, operation_id, await install_windows(*job, status))
     if status.state != JobState.COMPLETED:
         return await _ended(service, operation_id, status, job, tail or state.get("log_tail"))
     checked = bool(state.get("recheck"))

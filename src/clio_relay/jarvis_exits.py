@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any, cast
 
-from clio_relay import install_failures, jarvis_report, jarvis_submit
+from clio_relay import install_failures, jarvis_plan, jarvis_report, jarvis_submit
 from clio_relay.jobs.handles import JobHandle
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec
@@ -56,6 +56,41 @@ def refuse(
         raise build_refused(both, site=site)
     if code == jarvis_submit.EXIT_REFUSED:
         raise jarvis_submit.jarvis_refused(both, site=site, what=what)
+
+
+def planned(
+    exit_code: int | str | None,
+    output: str,
+    error: str,
+    *,
+    spec: JobSpec,
+    site: str,
+    install_walltime_s: int | None,
+) -> dict[str, Any]:
+    """Return the plan the site script's ``plan`` mode made, or raise why JARVIS made none.
+
+    JARVIS's refusal of the spec (exit 5) and the script's other typed exits
+    raise their own refusals; any other exit without a plan raises
+    :func:`~clio_relay.jarvis_plan.no_plan`, as relay asks no approval of a job
+    without the sealed plan its yes submits.
+    """
+    jarvis_submit.refused_plan(exit_code, f"{output}\n{error}", site=site)
+    plan = jarvis_plan.planned(exit_code, output)
+    if plan is not None:
+        return plan
+    refuse(
+        exit_code,
+        output,
+        error,
+        spec=spec,
+        site=site,
+        install_walltime_s=install_walltime_s,
+        what="the job",
+    )
+    said = quoted(failure_text(output, error)) or "no output"
+    raise jarvis_plan.no_plan(
+        f"the site script's plan exited {exit_code}: {said}", site=site, exit_code=exit_code
+    )
 
 
 def failure_text(output: str, error: str) -> str:
