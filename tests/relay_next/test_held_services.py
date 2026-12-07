@@ -11,7 +11,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
-from clio_relay.surface import held_services
+from clio_relay.surface import callers, held_services
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
@@ -19,7 +19,7 @@ ECHO = JobSpec(executable="echo", arguments=["hi"])
 
 
 def _service(
-    paths: RelayPaths, *, running: bool = True, spend: str = "never"
+    paths: RelayPaths, *, running: bool = True, spend: str = "never", caller: str | None = None
 ) -> tuple[RelayService, list[str]]:
     SiteStore(paths.sites_file).add(
         SiteEntry.model_validate(
@@ -41,6 +41,7 @@ def _service(
         spec={"job": {"executable": "pvserver"}},
         spec_digest="d",
         state=OperationState.RUNNING if running else OperationState.COMPLETED,
+        caller=caller or service.caller(),
     )
     service.operations.put(pilot.operation_id, pilot)
     cancelled: list[str] = []
@@ -158,4 +159,41 @@ async def test_the_choice_asked_alone_is_titled(relay_paths: RelayPaths) -> None
     schema = ask.requested_schema
     assert schema is not None
     assert schema["properties"][held_services.FIELD]["title"] == held_services.TITLE
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_another_callers_service_is_named_never_offered(relay_paths: RelayPaths) -> None:
+    service, cancelled = _service(relay_paths, spend="always", caller="client:another")
+    record = await service.start_run("fx", ECHO)
+    (ask,) = service.outstanding(record)
+    assert ask.kind == "approve"
+    assert "op_pilot" in ask_text(ask) and "another caller" in ask_text(ask)
+    assert held_services.FIELD not in (ask.requested_schema or {}).get("properties", {})
+    service.answer(ask.ask_id, "accept", {"approve": "approve"}, by="test")
+    record = await service.advance(record.operation_id)
+    assert record.state not in (OperationState.AWAITING_INPUT, OperationState.FAILED)
+    assert cancelled == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_only_another_callers_service_asks_nothing(relay_paths: RelayPaths) -> None:
+    service, cancelled = _service(relay_paths, caller="client:another")
+    record = await service.start_run("fx", ECHO)
+    assert record.state != OperationState.AWAITING_INPUT
+    assert held_services.KEY not in (record.result or {})
+    assert cancelled == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_caller_named_in_meta_owns_its_operations(relay_paths: RelayPaths) -> None:
+    service, _ = _service(relay_paths, running=False)
+    token = callers._CURRENT.set("client:conversation-1")  # pyright: ignore[reportPrivateUsage]
+    try:
+        record = await service.start_run("fx", ECHO)
+    finally:
+        callers._CURRENT.reset(token)  # pyright: ignore[reportPrivateUsage]
+    assert service.operation(record.operation_id).caller == "client:conversation-1"
     await service.close()

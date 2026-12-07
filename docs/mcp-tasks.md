@@ -159,6 +159,22 @@ approval relay asks for it) carries the typed fact
 with `use_operation_id` naming the live one; starting another submits it. A job
 that asks the person nothing is submitted as before.
 
+### the caller's own running services
+
+Several callers can use one site on one account at once: two conversations of
+one host, say. Each operation records the caller that opened it. A client names
+its caller in a `tools/call` request's `_meta` under `io.iowarp.clio-relay/caller`,
+a stable string of up to 200 characters (a conversation id, say), so the caller
+stays the same across reconnects and relay restarts. A client that names none
+is one caller per relay process.
+
+When a run or service is opened while services run on its site, its approval
+(or an ask of its own) offers to end only the services its own caller opened,
+with a `running_services` choice: "end them when this job is submitted" or
+"keep them running" (recommended). Another caller's running services are named
+in the text as that caller's, never offered and never ended from here; when
+only those run, nothing is asked.
+
 ## the job card
 
 Each job also travels as one typed snapshot under `io.iowarp.clio-relay/job`: its

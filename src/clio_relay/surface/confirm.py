@@ -113,9 +113,10 @@ async def operation_asks(
         asks.extend(await review_asks(service, site, record, decision))
         return asks
     why = plan_card.SIGN_IN_FIRST if asks else plan_card.NOT_PLANNED
-    held = await held_services.question(service, site, kind, record.operation_id)
+    held = await held_services.question(service, site, record)
+    offers = held is not None and bool(held.own)
     approving = confirm or (spends and site.spend.needs_approval(charge.node_hours))
-    if not asks and (approving or held is not None):
+    if not asks and (approving or offers):
         # Any ask before the submit seals the plan JARVIS makes of the job, and a
         # spec JARVIS refuses comes back to the agent first, with no ask. JARVIS
         # checks the software first: an install, a choice or a check job comes
@@ -143,7 +144,7 @@ async def operation_asks(
         return [*asks, approval]
     asks.extend(await review_asks(service, site, record, decision))
     own = [a for a in asks if a.kind == "approve"]
-    if held is not None:
+    if held is not None and held.own:
         # The job's last yes-or-no ask carries the choice; one ask, not two.
         if own:
             held_services.fold(service, own[-1], record, held)
@@ -289,13 +290,14 @@ async def _approval(
     action: str,
     why: str,
     raised: tuple[bool, bool],
-    held: tuple[str, list[str]] | None,
+    held: held_services.Held | None,
 ) -> Ask:
     """The job's one approval: the sealed plan, its sizing, its script, its charge.
 
     ``raised`` is whether the job spends and whether the host left its confirm to
     relay. The host's confirm folds the package reviews into it; the choice about
-    the site's running services (``held``) and a twin run are folded in either way.
+    the caller's own running services (``held``) and a twin run are folded in either
+    way, and another caller's running services are only named.
     The binding names the plan and its batch script, so the yes submits that job.
     """
     spends, confirm = raised
@@ -334,7 +336,7 @@ async def _approval(
             message += "\n\n" + review["message"]
         binding.update(kind=REVIEW_KIND, packages=packages)
     if held is not None:
-        message += "\n\n" + held[0]
+        message += "\n\n" + held.message
     if confirm:
         message += "\n\n" + _LEFT_TO_RELAY
     title, yes, no = _meanings(action, site, charge, spends=spends)
@@ -348,7 +350,7 @@ async def _approval(
         no=no,
         plain=False,
     )
-    if held is not None:
+    if held is not None and held.own:
         held_services.fold(service, ask, record, held)
     if (other := await same_run.twin(service, record)) is not None:
         same_run.fold(service, ask, record, other)

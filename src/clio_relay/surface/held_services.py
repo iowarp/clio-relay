@@ -1,4 +1,4 @@
-"""Relay's ask to end the site's running services when a new job of the site is submitted.
+"""Relay's ask to end the caller's running services when a new job of the site is submitted.
 
 A service keeps its allocation while it runs, and one whose program has
 finished may still be up so the person can review its results (a viewer's
@@ -12,6 +12,11 @@ the approval relay asks for it), so the person answers once; only a job that
 asks nothing else asks it on its own. The person still has each service's
 review until they choose to end it.
 
+Only the services the job's own caller opened are offered
+(:mod:`~clio_relay.surface.callers`). Another caller's, another conversation's
+on the same site and account say, are named in the job's card as theirs and
+never ended from it; when there are only those, nothing is asked.
+
 The job's record keeps the choice under ``running_services_choice``: the
 services it was about (``services_asked_about``), what the person chose
 (``chosen``: ``end``, ``keep``, or null when nobody chose), and what relay did
@@ -24,7 +29,7 @@ submitted or ends, then ``ended`` or ``kept`` at submission, or ``declined``,
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from clio_relay.adapters.hooks import (
     Ask,
@@ -34,10 +39,10 @@ from clio_relay.adapters.hooks import (
     with_choice_meta,
 )
 from clio_relay.jobs import declines
-from clio_relay.jobs.records import OperationKind, OperationRecord, OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import ServiceSpec
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import job_watch
+from clio_relay.surface import callers, job_watch
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -196,6 +201,12 @@ async def running_services(service: RelayService, site_id: str) -> list[Operatio
     return sorted(found, key=lambda record: record.created_at)
 
 
+def same_caller(record: OperationRecord, other: OperationRecord) -> bool:
+    """Say whether ``other`` was opened by the caller that opened ``record``."""
+    mine = callers.of(record)
+    return mine is not None and callers.of(other) == mine
+
+
 def described(record: OperationRecord) -> str:
     """Name a service for the person: its packages, the nodes it holds and since when."""
     job = cast(dict[str, Any], record.spec.get("job") or {})
@@ -213,26 +224,56 @@ def described(record: OperationRecord) -> str:
     return f"{record.operation_id} ({what}{held}, up since {record.created_at:%H:%M} UTC)"
 
 
-async def question(
-    service: RelayService, site: SiteEntry, kind: OperationKind, operation_id: str
-) -> tuple[str, list[str]] | None:
-    """Return the question for a new run or service while others of the site run, and those."""
-    if kind == "install":
+class Held(NamedTuple):
+    """What a new job's ask says of the site's running services.
+
+    ``own`` are the services its caller opened, which the ask offers to end;
+    when there are none, ``message`` only names another caller's, and nothing is asked.
+    """
+
+    message: str
+    own: list[str]
+
+
+def _listed(records: list[OperationRecord]) -> str:
+    return "; ".join(described(record) for record in records)
+
+
+async def question(service: RelayService, site: SiteEntry, record: OperationRecord) -> Held | None:
+    """Return what to ask of a new run or service while others of the site run.
+
+    Only the services the job's own caller opened are offered to end. Another
+    caller's (another conversation on the same site and account, say) are named
+    as theirs, never offered: ending them would stop that caller's work and view.
+    """
+    if record.kind == "install":
         return None
     running = await running_services(service, site.id)
-    running = [r for r in running if r.operation_id != operation_id]
+    running = [r for r in running if r.operation_id != record.operation_id]
     if not running:
         return None
-    named = "; ".join(described(record) for record in running)
-    one = len(running) == 1
+    own = [r for r in running if same_caller(record, r)]
+    others = [r for r in running if not same_caller(record, r)]
+    theirs = ""
+    if others:
+        many = len(others) > 1
+        theirs = (
+            f"{'Services' if many else 'A service'} another caller of relay's started "
+            f"(another conversation, say) {'run' if many else 'runs'} on {site.title} too: "
+            f"{_listed(others)}. {'They are' if many else 'It is'} that caller's to end, "
+            f"so relay leaves {'them' if many else 'it'} running."
+        )
+    if not own:
+        return Held(theirs, [])
+    one = len(own) == 1
     message = (
-        f"{'A service' if one else 'Services'} of relay's still "
-        f"{'runs' if one else 'run'} on {site.title}: {named}. "
+        f"{'A service' if one else 'Services'} started from here still "
+        f"{'runs' if one else 'run'} on {site.title}: {_listed(own)}. "
         f"{'It keeps its' if one else 'They keep their'} nodes while up, beside this job's. "
         f"End the running {'service' if one else 'services'} when this job is submitted, "
         f"or keep {'it' if one else 'them'} running, for example to review the results?"
     )
-    return message, [r.operation_id for r in running]
+    return Held(f"{message} {theirs}".rstrip(), [r.operation_id for r in own])
 
 
 TITLE = "The site's running services"
@@ -264,7 +305,7 @@ def fold(
     service: RelayService,
     into: Ask,
     record: OperationRecord,
-    held: tuple[str, list[str]],
+    held: Held,
 ) -> None:
     """Put the choice in the job's own ask, so the person answers both at once.
 
@@ -285,7 +326,7 @@ async def ask(
     service: RelayService,
     site: SiteEntry,
     record: OperationRecord,
-    held: tuple[str, list[str]],
+    held: Held,
 ) -> Ask:
     """Ask the choice on its own, for a job that asks nothing else of the person."""
     message, operations = held
@@ -302,7 +343,11 @@ async def ask(
 
 
 async def end_chosen(service: RelayService, operation_id: str) -> None:
-    """End the services the person chose to end, as this operation is submitted."""
+    """End the services the person chose to end, as this operation is submitted.
+
+    Only the operation's own caller's are ended, even from a choice an older
+    relay asked about every running service of the site.
+    """
     record = service.operation(operation_id)
     state = state_of(record)
     if not state or state.get("outcome") is not None or state.get("ended") is not None:
@@ -310,6 +355,10 @@ async def end_chosen(service: RelayService, operation_id: str) -> None:
     chosen = _chosen(service, state)
     ended: list[str] = []
     for other in cast(list[str], state.get(ABOUT) or []) if chosen == "end" else []:
+        found = service.operations.get(other)
+        if found is None or not same_caller(record, found):
+            logger.info("not ending %s: another caller started it", other)
+            continue
         try:
             if not (await service.cancel(other)).state.final:
                 logger.info("ending %s as the person chose: still stopping", other)
