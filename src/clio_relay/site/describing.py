@@ -110,6 +110,7 @@ def site_info(
     )
     if proposals is not None:
         graph["proposals"] = proposals
+    graph["node_facts"] = _node_facts(sections)
     if source == "site":
         graph["note"] = (
             "The site publishes this resource graph ($JARVIS_RESOURCE_GRAPH) and every "
@@ -176,6 +177,33 @@ def site_info(
     return Described(info=info, compute_cores=compute_cores, partitions=partitions)
 
 
+def _node_facts(sections: dict[str, list[str]]) -> dict[str, Any] | None:
+    """The per-node facts the person confirmed into the graph, as JARVIS reports them.
+
+    None before relay has set up JARVIS on the site. A JARVIS that cannot report
+    them yet gives a ``note`` and the output it printed.
+    """
+    if "node_facts" not in sections:
+        return None
+    printed = "\n".join(sections["node_facts"])
+    report = jarvis_submit.graph_report(printed)
+    if report is None or not isinstance(report.get("nodes"), dict):
+        return {
+            "nodes": None,
+            "note": "JARVIS gave no node facts report",
+            "detail": quoted(printed),
+        }
+    return {
+        "nodes": report["nodes"],
+        "count": report.get("count"),
+        "unknown": report.get("unknown"),
+        "note": (
+            "Facts the person confirmed about single nodes, each with who measured it, how, "
+            "when and the evidence. Relay acts on none of them; propose one with site_fact"
+        ),
+    }
+
+
 def _sched_facts(
     sched: dict[str, Any] | None,
     sections: dict[str, list[str]],
@@ -207,7 +235,8 @@ def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str,
         "root": jarvis_submit.site_root(home),
         "spack_root": posixpath.join(home, jarvis_submit.SPACK_DIR),
         "note": (
-            "exec_read + sched info|rg facts show|rg skill list|show NAME +json: no plan. "
+            "exec_read + sched info|rg facts show|rg nodefacts show|rg skill list|show NAME "
+            "+json: no plan. "
             "exec_read + spack find|info|spec, named bare: relay's Spack at spack_root. "
             "exec + rg facts answer|rg skill set|rg net set|spack prepare --root <spack_root> "
             "--site_spack <root> +json, once the person agrees; a guarded site asks a plan"

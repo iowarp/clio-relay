@@ -1,8 +1,8 @@
 # Architecture
 
-Relay is an MCP server with thirteen tools (the five verbs, `install`, the read tools
-`exec_read`, `files_read` and `packages_read`, `packages`, `cancel`, `site_clean` and
-`shutdown`), a command line, and a
+Relay is an MCP server with fourteen tools (the five verbs, `install`, the read tools
+`exec_read`, `files_read` and `packages_read`, `packages`, `cancel`, `site_clean`,
+`site_fact` and `shutdown`), a command line, and a
 set of adapters
 that each know one way into a site. This page follows a call from the agent to
 the site and back.
@@ -33,7 +33,14 @@ flowchart LR
    job or stops a service, and `site_clean` removes relay's deployment from a
    site after the person's yes, keeping the Spack store and JARVIS's recorded
    install answers as `clio-relay site clean` does (`forget_decisions` drops
-   the answers). The tools that only read, `describe`, `exec_read`
+   the answers). `site_fact` (`surface/site_fact.py`) proposes a fact about
+   one node of a site, such as a measured clock or a slow node, with who
+   measured it, how, when and the evidence. Relay shows the person that
+   evidence verbatim in one ask, and after the yes JARVIS records the fact in
+   the site's resource graph (`jarvis rg nodefacts set`); `describe(site=...)`
+   then returns it under `resource_graph.node_facts`. The fact changes no
+   placement: reading it and choosing an exclusion stays the agent's call.
+   The tools that only read, `describe`, `exec_read`
    (the read-only command list of [guarded sites](guarded-sites.md#read-only-exec))
    and `files_read` (list, stat and read), live in `surface/read_tools.py`;
    the result rendering and the annotations are in `surface/results.py`.

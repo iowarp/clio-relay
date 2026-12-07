@@ -98,6 +98,7 @@ def test_tools_are_the_verbs_and_operations(relay_paths: RelayPaths) -> None:
                     "shutdown",
                     "cancel",
                     "site_clean",
+                    "site_fact",
                 }
                 for tool in tools.values():
                     listed = tool.model_dump(by_alias=True, mode="json", exclude_none=True)

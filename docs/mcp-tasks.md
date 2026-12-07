@@ -100,7 +100,7 @@ answered, and `clio-relay asks` answers it from a terminal.
 
 ## tools that confirm themselves
 
-`run`, `serve`, `exec`, `cancel` and `site_clean` confirm their own side effects. Each
+`run`, `serve`, `exec`, `cancel`, `site_clean` and `site_fact` confirm their own side effects. Each
 declares it in its tool `_meta` as `io.iowarp/confirm: {"version": 1}`. A host
 can then skip its own permission prompt for such a call and say so in the
 request's `params._meta` with `io.iowarp/confirm: "server"`. For that call
@@ -119,6 +119,9 @@ relay asks the person exactly once, with a typed form:
   pilot the same way. `exec` asks for that command on a site with no guard.
   `exec_read` never asks.
 - `site_clean` always asks, flagged or not, naming what goes and what stays.
+- `site_fact` always asks, flagged or not, showing the proposed node fact and
+  its evidence verbatim; while one such ask is open, the same proposal waits
+  on it rather than asking again.
 
 A declined form stops the job before anything is submitted. A client
 without form elicitation gets a `needs_approval` refusal and nothing runs.
@@ -134,7 +137,7 @@ error, with `structuredContent.declined`:
 
 | Field | What it is |
 | --- | --- |
-| `operation_id` | The operation the question belonged to, or null for a call that has none (`exec`, `files`, `site_clean`) |
+| `operation_id` | The operation the question belonged to, or null for a call that has none (`exec`, `files`, `site_clean`, `site_fact`) |
 | `ask_id` | The question the person declined |
 | `question` | The question, as one sentence |
 | `not_done` | What relay therefore did not do, such as "Relay submitted nothing, so the job did not run." |
