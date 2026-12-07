@@ -109,6 +109,7 @@ ADAPTER_ROUTE_PREFIX = "/adapter"
 _MAX_EXEC_OUTPUT_BYTES = 2 * 1024 * 1024
 _CONNECT_ATTEMPTS = 20
 _CALL_S = 120.0
+_PROBE_S = 15.0
 # How long one exec poll waits on the site for output news before answering.
 _EXEC_POLL_WAIT_S = 20.0
 # A replacement places the new worker in the other of two directories, the site's
@@ -1331,12 +1332,30 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         reason: str | None = None
         if self.load_link() is not None:
             try:
-                await self._connection()
+                await self._answering()
             except Refusal as refusal:
                 reason = _why(refusal)
             else:
                 return None
         return self._placement_sign_in(reason)
+
+    async def _answering(self) -> None:
+        """Check that the worker answers now, not only that relay's end of its link runs.
+
+        A held link outlives a worker that exited idle or was stopped. One that does
+        not answer is brought up again, which places nothing and refuses with why.
+        """
+        connection = await self._connection()
+        try:
+            await asyncio.to_thread(
+                connection.request_json,
+                method="GET",
+                path="/session-status",
+                response_timeout_seconds=_PROBE_S,
+            )
+        except Exception:  # noqa: BLE001 - the bring-up says why
+            self._drop_connection()
+            await self._connection()
 
     async def sign_in_offer(self) -> SignInNeed | None:
         # The placement sign-in, always: a worker that exited idle, a link that

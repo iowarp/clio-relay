@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import weakref
+from collections.abc import Callable
 from typing import Any
 
 import mcp_types
@@ -42,9 +43,13 @@ class ServerChanges:
     """
 
     def __init__(self) -> None:
-        self.bus = InMemorySubscriptionBus()
+        self.bus = _CountingBus()
         self.listen = ListenHandler(self.bus)
         self._legacy: weakref.WeakSet[Connection] = weakref.WeakSet()
+
+    def heard(self) -> bool:
+        """Return whether a client hears changes now: a listen stream, or a legacy connection."""
+        return self.bus.listeners > 0 or len(self._legacy) > 0
 
     def install(self, server: FastMCP[Any]) -> None:
         """Serve ``subscriptions/listen`` on ``server`` and remember legacy connections."""
@@ -87,6 +92,28 @@ class ServerChanges:
             except Exception:  # a closed connection must not stop the others hearing it
                 logger.debug("dropping a connection that could not take a change notification")
                 self._legacy.discard(connection)
+
+
+class _CountingBus(InMemorySubscriptionBus):
+    """The SDK's bus, counting its open listen streams."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listeners = 0
+
+    def subscribe(self, listener: Callable[[ServerEvent], None]) -> Callable[[], None]:
+        unsubscribe = super().subscribe(listener)
+        self.listeners += 1
+        stopped = False
+
+        def stop() -> None:
+            nonlocal stopped
+            if not stopped:
+                stopped = True
+                self.listeners -= 1
+            unsubscribe()
+
+        return stop
 
 
 class _SessionRecorder(Middleware):

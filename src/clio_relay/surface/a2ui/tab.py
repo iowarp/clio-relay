@@ -19,6 +19,7 @@ import inspect
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
@@ -76,6 +77,8 @@ logger = logging.getLogger(__name__)
 
 TAB_URI = "a2ui://clio-relay/compute"
 WATCH_INTERVAL_S = 2.0
+LIVE_INTERVAL_S = 30.0
+"""How often the page reads its sites' live state again while a client hears changes."""
 READ_BUDGET_S = 0.25
 """How long a read waits for the sites' live state before showing what it last knew."""
 
@@ -481,8 +484,18 @@ class ComputeTab(TabActions):
         if self._watching is None or self._watching.done():
             self._watching = asyncio.get_running_loop().create_task(self.watch())
 
-    async def watch(self, interval_s: float = WATCH_INTERVAL_S) -> None:
-        """Refresh the tab when the CLI, a sign-in probe or another relay changes a site."""
+    async def watch(
+        self, interval_s: float = WATCH_INTERVAL_S, live_s: float = LIVE_INTERVAL_S
+    ) -> None:
+        """Refresh the tab when a site's entry or its live state changes.
+
+        The CLI, a sign-in probe or another relay changes the files the page reads.
+        A link that drops, a worker that exits or is replaced, a sign-in that lapses
+        change only what a read of the site finds, so while a client hears changes
+        the sites are read again every ``live_s``.
+        """
+        live: asyncio.Task[None] | None = None
+        live_at = time.monotonic()
         while True:
             await asyncio.sleep(interval_s)
             try:
@@ -492,6 +505,24 @@ class ComputeTab(TabActions):
             if now != self._seen:
                 self._seen = now
                 await self.changes.resource_updated(TAB_URI)
+            if (
+                (live is None or live.done())
+                and time.monotonic() - live_at >= live_s
+                and self.changes.heard()
+            ):
+                live_at = time.monotonic()
+                live = asyncio.get_running_loop().create_task(self._recheck())
+
+    async def _recheck(self) -> None:
+        """Read every site's live state again; announce the page when a status changed."""
+        before = {site_id: view.status for site_id, view in self._shown.items()}
+        try:
+            views = await self.views(again=True)
+        except Exception:  # the next round reads them again
+            logger.debug("re-reading the sites for the Compute page", exc_info=True)
+            return
+        if any(before.get(view.site.id) != view.status for view in views):
+            await self.changes.resource_updated(TAB_URI)
 
     # Actions
 

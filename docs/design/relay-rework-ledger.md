@@ -3328,3 +3328,13 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Tests: tests/worker/test_worker_link.py (an outdated worker is replaced through itself with no sign-in; one that does not answer asks for the sign-in with its reason).
 
         No tests run locally; ruff and pyright only.
+
+      - **Compute shows the live link state without Test (2.0.0a137).** In the Wing 2 take, Compute showed "Ready" for ares-stcp while the stored worker was a mismatched version, and the sign-in card appeared only when a call reached it (task_84a32775).
+        - Origin (relay, two places): the Compute tab's watcher announced the page only when a file it reads changed (sites, defaults, probes, tab state). A link that drops, a worker that exits or a sign-in that lapses changes no file, so the open page kept its last read. And the worker adapter's `sign_in_needed` answered ready whenever the held connection's local link process was alive, without asking the worker.
+        - clio-agent needed no change: `gact/plugin_tabs.py` reads an open tab again on every `notifications/resources/updated` and on open, so a relay that announces is enough.
+        - Decision: while a client hears changes (`ServerChanges.heard()`: a listen stream or a legacy subscriber), `ComputeTab.watch` reads every site's live state again every 30 s (`LIVE_INTERVAL_S`), one round at a time, and announces the page when a site's status changed. The worker adapter's `sign_in_needed` asks its worker with one `GET /session-status` (15 s); a worker that does not answer drops the connection and connects again, which replaces an outdated worker through itself or names the sign-in it needs. So the no-sign-in replacement also runs after an update with no Test press. `/session-status` and `/session-identity` do not count as activity, so the page's checks never keep an idle worker running.
+        - Also: an ssh site's askpass program that failed to sign in is not run again for 300 s, so the 30 s re-check never repeats failed sign-ins that could lock the account.
+        - Scope: the shared Compute page, for every adapter's `sign_in_needed` (ssh, worker over ssh, frp stcp and frp xtcp, tapis, globus, IRI, sky), on every OS. docs/adding-an-adapter.md says to keep the check cheap.
+        - Tests: tests/relay_next/test_compute_tab.py (a live status change announces the page; an unchanged one does not).
+
+        No tests run locally; ruff and pyright only.

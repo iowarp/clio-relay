@@ -10,6 +10,7 @@ node. No ``ssh`` process is kept between calls unless the site needs a sign-in.
 from __future__ import annotations
 
 import importlib
+import time
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel
@@ -48,6 +49,10 @@ from clio_relay.site_prune import (
     prune_script,
     site_keeps,
 )
+
+_ASKPASS_RETRY_S = 300.0
+# When each site's askpass program last failed to sign in, and why, by site and program.
+_askpass_failed: dict[tuple[str, str], tuple[float, str]] = {}
 
 
 def site_settings(config: SshConfig) -> SiteSettings:
@@ -236,10 +241,20 @@ class SshAdapter(BaseAdapter[SshConfig]):
         failed: str | None = None
         if self.config.askpass:
             # A configured program answers the prompts, so try it before asking anyone.
-            try:
-                await self.transport.starter()(self.transport.environment() or {})
-            except RuntimeError as exc:
-                failed = f"the askpass program could not sign in: {exc}"
+            # One that failed is not tried again for a while: the Compute page asks
+            # every 30 s, and repeated failed sign-ins can lock the account.
+            key = (self.context.site_id, str(self.config.askpass))
+            last = _askpass_failed.get(key)
+            if last is not None and time.monotonic() - last[0] < _ASKPASS_RETRY_S:
+                failed = last[1]
+            else:
+                try:
+                    await self.transport.starter()(self.transport.environment() or {})
+                except RuntimeError as exc:
+                    failed = f"the askpass program could not sign in: {exc}"
+                    _askpass_failed[key] = (time.monotonic(), failed)
+                else:
+                    _askpass_failed.pop(key, None)
             if not failed and self.transport.signed_in():
                 return None
         self.transport.register_sign_in()
