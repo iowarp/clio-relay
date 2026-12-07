@@ -3307,3 +3307,12 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Scope: serve's desktop forward, the same on ssh, frp stcp and frp xtcp.
 
         No tests run locally; ruff and pyright only.
+
+      - **A job's card offers to end only its own caller's running services (2.0.0a137).** In the openEMS takes, Wing 2's renderer card (task_2520f451, op_8d76f139) offered "End them when this job is submitted" for op_70f2700b (Wing's own renderer, Slurm 30689) and op_a1e2659d, Copper's viewer of its run 30691, which another conversation had started and was watching. Picking End would have stopped Copper's live view.
+        - Origin: `held_services.running_services` lists every running service of the site, and an operation recorded only its `owner`, the relay process's lease, which changes with a restart or a takeover. Each CLIO conversation runs its own relay process (Copper's serve_05f1, Wing's serve_0325), but nothing recorded which caller opened an operation, so the question could not tell them apart.
+        - Decision: an operation records its `caller` when it is opened (`surface/callers.py`). A client names its caller in a `tools/call` request's `_meta` under `io.iowarp.clio-relay/caller` (a stable id, such as a conversation id, that outlives reconnects and relay restarts); a client that names none is one caller per relay process (`serve:<lease token>`). A record that predates callers counts as its owner process's. A middleware holds the named caller for the call, so `open_operation` and the install op record it.
+        - `held_services.question` splits the running services by the job's own record's caller, so an ask rebuilt later from a poll still reads the opener's caller. The caller's own are offered to end, as before. Another caller's are named in the text as that caller's and left running; when only those run, nothing is asked and no choice is folded. `end_chosen` ends only the operation's own caller's services, even from a choice an older relay asked about every service of the site.
+        - Scope: the shared surface, so every adapter and transport (ssh, stcp, xtcp, local, tapis, globus), and two conversations on one site and account. The host's side (clio-agent naming the conversation in `_meta`) is CLIO's.
+        - Tests: tests/relay_next/test_held_services.py (another caller's service is named, never offered or ended; only another caller's asks nothing; a caller named in `_meta` owns its operations).
+
+        No tests run locally; ruff and pyright only.

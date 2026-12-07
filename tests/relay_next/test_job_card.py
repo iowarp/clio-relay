@@ -350,6 +350,7 @@ def test_the_card_folds_the_running_services_choice(relay_paths: RelayPaths) -> 
             spec={"job": {"executable": "pvserver"}},
             spec_digest="d",
             state=OperationState.RUNNING,
+            caller=service.caller(),
         )
         service.operations.put(pilot.operation_id, pilot)
         cancelled: list[str] = []

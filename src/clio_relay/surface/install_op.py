@@ -105,6 +105,7 @@ async def set_up(
         task=task,
         result={installing.SETUP_KEY: True},
         owner=service.lease.owner(),
+        caller=service.caller(),
     )
     service.operations.put(record.operation_id, record)
     return await installing.ask_install(service, record.operation_id, site, refusal)

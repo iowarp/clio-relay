@@ -49,7 +49,15 @@ from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
-from clio_relay.surface import confirm, install_op, instructions, job_card, job_watch, step_wait
+from clio_relay.surface import (
+    callers,
+    confirm,
+    install_op,
+    instructions,
+    job_card,
+    job_watch,
+    step_wait,
+)
 from clio_relay.surface.a2ui import install as install_compute_tab
 from clio_relay.surface.bearer import RelayBearer
 from clio_relay.surface.changes import ServerChanges
@@ -787,6 +795,7 @@ class RelayServer:
         server.add_extension(self.tasks)
         server.add_provider(self.skills)
         self.changes.install(server)
+        server.add_middleware(callers.CallerScope())
         self.service.serve_hook.attach(server, self.changes)
         install_compute_tab(server, self.service, self.changes)
         job_watch.install(server, self.service, self.changes)

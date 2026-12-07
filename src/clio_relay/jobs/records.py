@@ -81,6 +81,8 @@ class OperationRecord(BaseModel):
     error: dict[str, Any] | None = None
     task: bool = False
     owner: Owner | None = None
+    caller: str | None = None
+    """Who opened it (:mod:`clio_relay.surface.callers`); None on a record that predates callers."""
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     """When the state last moved. The submit grace and cut-short checks time from it."""

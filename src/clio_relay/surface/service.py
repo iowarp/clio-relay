@@ -66,8 +66,8 @@ from clio_relay.packages import (
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
-from clio_relay.surface import confirm as confirm_card
 from clio_relay.surface import (
+    callers,
     exec_plan,
     held_services,
     install_op,
@@ -77,6 +77,7 @@ from clio_relay.surface import (
     same_run,
     steps_view,
 )
+from clio_relay.surface import confirm as confirm_card
 from clio_relay.surface import plan_card as job_plan
 from clio_relay.surface.describing import relay_report, site_report
 from clio_relay.surface.elicit import ask_view
@@ -403,6 +404,7 @@ class RelayService:
             task=task,
             result=result,
             owner=self.lease.owner(),
+            caller=self.caller(),
         )
         asks = await confirm_card.operation_asks(
             self,
@@ -422,6 +424,10 @@ class RelayService:
                 return software
             return await self.submit(operation_id)
         return record
+
+    def caller(self) -> str:
+        """Return the caller of the call being served: the one it names, or this process."""
+        return callers.current() or callers.of_process(self.lease.token)
 
     def operation(self, operation_id: str) -> OperationRecord:
         """Return an operation or refuse with ``operation_not_found``."""
