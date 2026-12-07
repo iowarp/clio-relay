@@ -186,6 +186,15 @@ state follows `how`: `stopped` and `cancelled` end it `cancelled`, even when
 the job exits 0 after the request; `time_limit` and `failed` end it `failed`;
 `completed` ends it `completed`. The state's history notes the sentence.
 
+A requested stop counts as `stopped` only when it was clean. When JARVIS's
+`ppl stop` timed out or failed, or the job was cancelled before JARVIS
+recorded the stop's end at all (relay's cancel had to cut it short), `how` is
+`failed`, `headline` is "did not stop cleanly", `result.end.stop_fault` says
+why, and the sentence leads with it: for example "JARVIS's ppl stop did not
+finish within 60 s (exit 124)". It also says how late the job saw the stop
+request when that took 10 s or more, and which packages' `stop()` had
+finished, so an agent sees the cause rather than a stop that reads clean.
+
 When a pipeline step fails, JARVIS's own records say so: the step's progress
 record (state `failed`, in its words, such as "semba_apps.fdtd exited with
 status 78") and the execution's `outcomes.application.failed_package`. While
