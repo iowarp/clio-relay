@@ -83,9 +83,16 @@ def _json(value: Any) -> Any:
 
 
 def _parameters(menu: list[dict[str, Any]] | None, contract: dict[str, Any]) -> dict[str, Any]:
-    """Return a JSON Schema of the parameters: the menu, refined by the contract."""
+    """Return a JSON Schema of the parameters: the menu, refined by the contract.
+
+    A parameter is required when its menu entry says JARVIS requires it
+    (``required: true`` in ``jarvis repo list +json``: an explicit ``required``,
+    else no ``default``), the declaration JARVIS refuses a run by, plus any
+    the contract's ``parameters.required`` names.
+    """
     refinement = cast(dict[str, Any], contract.get("parameters") or {})
     properties: dict[str, Any] = {}
+    required: list[str] = []
     for entry in menu or []:
         prop: dict[str, Any] = {}
         if entry.get("msg"):
@@ -97,14 +104,19 @@ def _parameters(menu: list[dict[str, Any]] | None, contract: dict[str, Any]) -> 
         if entry.get("choices"):
             prop["enum"] = _json(list(entry["choices"]))
         properties[str(entry["name"])] = prop
+        if entry.get("required") is True:
+            required.append(str(entry["name"]))
     for name, extra in cast(dict[str, Any], refinement.get("properties") or {}).items():
         if isinstance(extra, dict):
             properties[name] = {**properties.get(name, {}), **_json(extra)}
     if not properties:
         return {}
     schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if refinement.get("required"):
-        schema["required"] = [str(item) for item in refinement["required"]]
+    for item in cast(list[Any], refinement.get("required") or []):
+        if str(item) not in required:
+            required.append(str(item))
+    if required:
+        schema["required"] = required
     return schema
 
 
