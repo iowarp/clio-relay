@@ -146,6 +146,7 @@ fits:
 | `path_not_found`, `path_exists` | Files; see [files](files.md) |
 | `input_missing` | A job input names a digest relay does not hold |
 | `submit_failed` | The facility rejected a job, or submitting it failed |
+| `login_limit` | A call relay ran on a login node was killed by the limits relay keeps there (its memory cap). Call again |
 | `install_failed` | Setting up, checking or building the job's software failed, in an install job or on the host that checked it (often the login host, with no job submitted) |
 
 Put what helps in the refusal's data: `Refusal(reason, message, url=...)`.

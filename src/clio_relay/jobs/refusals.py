@@ -41,6 +41,7 @@ class RefusalReason(StrEnum):
     PUNCH_FAILED = "punch_failed"
     HOST_KEY_UNVERIFIED = "host_key_unverified"
     TIMEOUT = "timeout"
+    LOGIN_LIMIT = "login_limit"
 
 
 class Refusal(Exception):

@@ -153,6 +153,8 @@ def script(
         'sed "s#__FRPC__#$FRPC_PATH#" "$D/run/settings.tmpl" > "$D/run/settings.json"',
         'rm -f "$D/run/settings.tmpl"',
         light_function(config.login_limits).rstrip("\n"),
+        # The last worker's log says how it ended, so it is kept beside the new one.
+        '[ -f "$D/run/site.log" ] && mv -f "$D/run/site.log" "$D/run/site.prev.log"',
         # In a subshell, so that clio_light's ulimit fallback limits only the worker.
         '( umask "$U"; clio_light setsid nohup "$D/bin/clio-relay" worker site-serve '
         f'--state-dir "$D" --idle-exit-s {config.idle_exit_s} ) '

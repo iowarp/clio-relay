@@ -216,8 +216,13 @@ It runs on the login node, so it stays light:
   JARVIS submitted them, not the worker.
 
 What the worker runs for a call, such as `jarvis ppl submit` or `spack spec`,
-runs under the same limits. A site whose Spack concretization needs more
-memory raises `login_limits.memory_mb`.
+runs under the same limits. None of it may take the worker down. The kernel
+kills those calls first when memory runs out, never the worker or its frpc, and
+a call it killed is refused with `login_limit`: "… was killed for memory on the
+login node (cap 512M, …)". Where the cap is shared (the systemd scope), a call
+waits while the memory left can't hold one more of the largest call measured
+so far, so calls at once queue instead of failing. A site whose Spack
+concretization needs more memory raises `login_limits.memory_mb`.
 
 `scheduler: auto` refuses to run jobs on the login node when it finds no
 scheduler but the host shows a batch system, as on
