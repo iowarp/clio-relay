@@ -18,7 +18,10 @@ its own. The `ssh -L` forward outlives relay restarting: a new relay adopts it,
 or starts it again at once when it has died. A site that signs in
 interactively is the exception, since its forward rides the sign-in
 connection, which ends with relay, so `describe` marks that endpoint as not
-durable.
+durable. So is a forward whose host app ends every process relay starts along
+with relay, for example a Linux sandbox with its own process namespace; the
+serving note says so, and the next relay starts it again. A forward relay
+closed on a stop or cancel stays closed: no relay process starts it again.
 
 ## What you need
 

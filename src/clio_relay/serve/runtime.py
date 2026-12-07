@@ -710,6 +710,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             notes.append(mount_note)
         if plan.rebinds:
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
+        if plan.forward_lasting is False:
+            notes.append(
+                "the desktop forward ends with this relay process, because the host holds "
+                "every process relay starts; the next relay process starts it again"
+            )
         link = forward.path()
         shown = link.requested == "xtcp" or (link.event is not None and link.state == "down")
         notes += [redact(plan, link.note)] if shown else []
