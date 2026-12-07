@@ -7,6 +7,8 @@ adapter.
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -60,6 +62,10 @@ class SiteLogin:
         self.content = content
         self.render_dir = render_dir
         self.outbox = outbox
+        self.operation_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        """One lock per operation a call is submitting, planning or checking now."""
 
     async def sh(self, script: str, what: str, *, data: bytes | None = None) -> str:
         """Run ``script`` on the login node within the command timeout; return its output."""

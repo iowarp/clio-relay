@@ -3246,3 +3246,9 @@ Live from this Windows desktop to Ares (ssh profile `ares`), worker placed from 
         - Scope: every adapter and scheduler, because the rule sits where the plan is read and where the card asks, not in one adapter.
 
         No tests run locally; ruff and pyright only.
+      - **A site call writes its own outbox (2.0.0a134).** After the worker was placed again, Wing's n4 submit failed with the outbox directory missing on the desktop.
+        - Trace: `SiteJobs.submit` wrote the rendered files to `outbox/<operation_id>` with `write_outbox`, which removed that directory and made it again, and its `finally` removed it after the upload. A plan and its submit (or a retried plan) for one operation ran at once in one worker: one call's `rmtree` removed the directory the other was writing or uploading from.
+        - Decision: `render.write_outbox(base, operation_id, files)` makes `base` if it is missing and a new directory of the call's own under it (`mkdtemp`, prefix `<operation_id>.`), and returns it; the call removes only its own. `SiteJobs.submit` also holds a per-operation lock (`SiteLogin.operation_locks`, a `WeakValueDictionary`), so calls for one operation, which share its upload and job directories on the site, go one at a time, and a retried submit finds the first one's job. The worker creates everything it writes.
+        - Scope: one code path for ssh, stcp and xtcp and for every scheduler, since all submit through `SiteJobs`.
+
+        No tests run locally; ruff and pyright only.
