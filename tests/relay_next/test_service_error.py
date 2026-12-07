@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Generator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,14 +39,34 @@ class _Provider:
 
     async def approve(self, **kwargs: Any) -> Any:
         self.asked.append(kwargs)
-        return kwargs
+        return SimpleNamespace(ask_id=f"ask_{len(self.asked)}", **kwargs)
+
+
+class _Asks:
+    def __init__(self) -> None:
+        self.kept: dict[str, Any] = {}
+
+    @contextmanager
+    def locked(self, _record_id: str) -> Generator[None]:
+        yield
+
+    def all(self) -> list[Any]:
+        return list(self.kept.values())
+
+    def put(self, ask_id: str, ask: Any) -> None:
+        self.kept[ask_id] = ask
 
 
 def _service(adapter: Any) -> Any:
     def named(_site: Any, _adapter: str) -> Any:
         return adapter
 
-    return SimpleNamespace(ask_provider=_Provider(), adapter_named=named)
+    return SimpleNamespace(
+        ask_provider=_Provider(),
+        adapter_named=named,
+        asks=_Asks(),
+        operations=SimpleNamespace(all=list),
+    )
 
 
 def _reviews(service: Any) -> list[Any]:
@@ -59,5 +81,5 @@ def _reviews(service: Any) -> list[Any]:
 def test_a_package_review_asks_about_the_package_alone() -> None:
     # The site's JARVIS root is set up before any review, so no review carries its install.
     (asked,) = _reviews(_service(None))
-    assert "jarvis" not in asked["binding"]
-    assert asked["message"] == "Review pvserver."
+    assert "jarvis" not in asked.binding
+    assert asked.message == "Review pvserver."

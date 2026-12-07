@@ -34,7 +34,7 @@ from typing import Any, cast
 
 from clio_relay.adapters import registry
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo
-from clio_relay.adapters.hooks import Charge, GuardDecision, HookContext
+from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, HookContext
 from clio_relay.guard import execlist, limits
 from clio_relay.guard.config import SiteGuard, load_config
 from clio_relay.guard.reviews import REVIEW_KIND, Review, ReviewStore
@@ -162,13 +162,16 @@ class Guard:
     def reviewed(self, site_id: str, package: PackageRef) -> Review | None:
         """Return the review of ``package`` on ``site_id``, picking up new answers first."""
         found = self.reviews.get(site_id, package)
-        if found is None and self.reviews.harvest(self.context.asks, self._open):
+        if found is None and self.reviews.harvest(self.context.asks, self._held_open()):
             found = self.reviews.get(site_id, package)
         return found
 
-    def _open(self, operation_id: str) -> bool:
-        record = self.operations.get(operation_id)
-        return record is not None and not record.state.final
+    def _held_open(self) -> Callable[[Ask], bool]:
+        """Say of an ask whether an open operation made it or shares it."""
+        open_records = [record for record in self.operations.all() if not record.state.final]
+        made = {record.operation_id for record in open_records}
+        shared = {ask_id for record in open_records for ask_id in record.asks}
+        return lambda ask: ask.operation_id in made or ask.ask_id in shared
 
     # check_run
 
