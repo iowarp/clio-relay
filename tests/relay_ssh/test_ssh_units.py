@@ -376,7 +376,9 @@ async def test_a_bare_spack_is_relays_spack_and_a_light_program_still_finds_the_
     through the light wrapper and an ``env`` prefix alike."""
     spack = tmp_path / ".clio-relay" / "spack" / "bin" / "spack"
     spack.parent.mkdir(parents=True)
-    spack.write_text('#!/bin/sh\nprintf "relay-spack[%s]|" "$SPACK_DISABLE_LOCAL_CONFIG" "$@"\n')
+    spack.write_text(
+        '#!/bin/sh\nprintf "relay-spack[%s]|" "$SPACK_DISABLE_LOCAL_CONFIG"\nprintf "%s|" "$@"\n'
+    )
     spack.chmod(0o755)
     (tmp_path / ".bash_profile").write_text('relayfn() { printf "fn|%s|" "$@"; }\n')
     env = {**os.environ, "HOME": str(tmp_path)}

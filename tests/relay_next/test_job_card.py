@@ -110,7 +110,7 @@ def test_the_confirming_tools_say_so(relay_paths: RelayPaths) -> None:
             declared = (tool.meta or {}).get(job_card.CONFIRM_META)
             expected = (
                 job_card.CONFIRM_TOOL
-                if name in ("run", "serve", "exec", "site_clean", "cancel")
+                if name in ("run", "serve", "exec", "site_clean", "site_fact", "cancel")
                 else None
             )
             assert declared == expected, name

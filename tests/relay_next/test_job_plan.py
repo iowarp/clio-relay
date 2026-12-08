@@ -162,7 +162,7 @@ def test_a_plan_keeps_how_the_site_script_sized_slurm_cpus_from_the_graph() -> N
     assert f"one per core: the threads per core are unknown ({why})" in told
     reports = {"confirmed": False, "partitions": [{"partition": "compute", "threads_per_core": 2}]}
     evidence = jarvis_plan.sized({jarvis_plan.SIZED_KEY: {**unknown, "scheduler_reports": reports}})
-    assert evidence is not None and "reports 2 on compute threads per core (unconfirmed" in evidence
+    assert evidence is not None and "reports 2 threads per core on compute (unconfirmed" in evidence
     # Before a plan exists the ask still says the sizing is not known, and why.
     unplanned = {**unknown, "cpus_per_task": None, "unknown": "not known yet: relay signs in"}
     assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: unplanned}) == (
@@ -389,7 +389,7 @@ def test_a_spend_ask_seals_the_plan_and_says_its_sizing_as_the_card_does(
         assert ask.binding["kind"] == confirm.CARD_KIND
         assert (ask.binding["plan_sha256"], ask.binding["script_sha256"]) == ("5eed", "5c")
         text = ask_text(ask)
-        assert "1 rank per node (3 in all), 20 cores per rank" in text
+        assert "- Nodes: 3, 1 rank per node, 20 cores per rank" in text
         assert "whole nodes (exclusive)" in text
         assert "Slurm CPUs per rank: 20 cores x 2 threads per core = 40" in text
         assert (
@@ -617,9 +617,11 @@ def test_over_mcp_a_changed_plan_is_a_second_card_and_one_submit(
     assert submitted.environment[jarvis_plan.BIND_ENV] == "sha256:beef"
 
 
-def test_a_site_jarvis_cannot_plan_for_shows_relay_card(
+def test_a_site_jarvis_cannot_plan_for_is_refused_with_no_ask(
     relay_paths: RelayPaths, jarvis: _Jarvis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A yes submits the plan the person saw, so a job JARVIS cannot plan raises no ask."""
+
     async def no_plan(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
         raise RuntimeError("no JARVIS here")
 
@@ -627,14 +629,10 @@ def test_a_site_jarvis_cannot_plan_for_shows_relay_card(
 
     async def scenario() -> None:
         service = RelayService(relay_paths)
-        record = await service.start_run("fx", SPEC, confirm=True)
-        ask = _card(service, record)
-        assert "plan_sha256" not in ask.binding
-        assert ((ask.meta or {})[job_card.JOB_META])["source"] == "relay"
-        service.answer(ask.ask_id, "accept", {"approve": "approve"}, by="test")
-        await service.advance(record.operation_id)
-        (submitted,) = jarvis.submitted
-        assert jarvis_plan.BIND_ENV not in submitted.environment
+        with pytest.raises(Refusal, match="JARVIS made no plan of this job on fx") as refused:
+            await service.start_run("fx", SPEC, confirm=True)
+        assert "no JARVIS here" in refused.value.message
+        assert jarvis.submitted == []
         await service.close()
 
     asyncio.run(scenario())

@@ -97,7 +97,7 @@ async def test_a_diverged_run_reaches_the_operation_with_its_message(
     jarvis_record = {"state": "failed", "return_code": 1, "error": DIVERGED}
     done = await _failed_run(relay_paths, jarvis_record)
     assert done["exit_code"] == 1
-    assert done["result"]["message"] == DIVERGED
+    assert done["result"]["message"] == f"It failed with exit code 1. {DIVERGED}"
     assert "clio-run-result.json" in done["view"]["result"]["message"]
 
 

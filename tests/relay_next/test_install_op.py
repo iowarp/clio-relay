@@ -18,7 +18,7 @@ from fastmcp import Client
 
 from clio_relay import install_failures, install_wording, jarvis_exits, jarvis_report, jarvis_submit
 from clio_relay.adapters.hooks import ask_text
-from clio_relay.jarvis_site import site_pin
+from clio_relay.jarvis_site import pin_words, site_pin
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -219,7 +219,7 @@ def test_a_site_without_jarvis_gets_it_first(relay_paths: RelayPaths, site: _Sit
         record = await install_op.start(service, "fx", SPEC)
         (ask,) = service.outstanding(service.operation(record.operation_id))
         assert ask.binding["jarvis"] == site_pin()
-        assert ask.message == "Set up JARVIS on fx?"
+        assert ask.message == f"Set up JARVIS at {pin_words(site_pin())} on fx?"
         await _approve(service, record.operation_id)
         done = service.operation(record.operation_id)
         assert done.state == OperationState.COMPLETED, done
@@ -250,7 +250,7 @@ def test_an_update_that_changes_a_pinned_package_ends_the_operation(
         assert done.state == OperationState.COMPLETED, done
         assert site.calls == ["check", "install_jarvis"]
         assert (
-            "changed what this job pinned: demo.hello (digest aaaaaaaaaaaa, now digest "
+            "differ from what this job pinned: demo.hello (digest aaaaaaaaaaaa, now digest "
             "bbbbbbbbbbbb). Install or run the job again"
         ) in (done.result or {})["message"]
         await service.close()
