@@ -121,15 +121,12 @@ PROTOCOLS = {
 }
 # Security is the site's policy; the stored values stay guarded and open.
 SECURITY = {
-    "guarded": ("Secure", "Runs only reviewed packages"),
-    "open": ("Open", "Runs what the agent writes"),
+    "guarded": ("Secure", "Allows only reviewed packages"),
+    "open": ("Open", "Allows any code the agent writes"),
 }
-SECURITY_HELP = "Secure runs only reviewed packages. Open runs what the agent writes."
+SECURITY_HELP = "Secure allows only reviewed packages. Open allows any code the agent writes."
 # When relay asks before it submits a job. A threshold is a number of node-hours.
-SPEND_HELP = (
-    "When relay asks you before it submits a job. A job's node-hours are its nodes "
-    "times its walltime: 8 nodes for 2 hours is 16."
-)
+SPEND_HELP = "When to check with you before a job is submitted."
 SPEND_ALWAYS = ("Ask every time", "Asks before it submits any job")
 SPEND_NEVER = (
     "Always allow",
@@ -161,8 +158,9 @@ SPEND_LIMIT_FIELD = Field(
     SPEND_LIMIT,
     "Limit (node-hours)",
     "number",
-    help="With Ask above a limit, relay asks when a job may use more than this, "
-    "or when it sets no walltime.",
+    help="Asks when a job could use more than this many node-hours (nodes × hours), "
+    "or sets no time limit.",
+    enabled_when=("spend", SPEND_ABOVE),
 )
 SKILL = Field("skill", "Skill", "text", help="A skill name, or the path of your own Markdown skill")
 NAME = Field("name", "Name", "text")

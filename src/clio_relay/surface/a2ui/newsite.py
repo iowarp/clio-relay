@@ -113,6 +113,14 @@ class SavedItem:
     adapter: str
     host: saved.SshHost | None = None
     removed: dict[str, Any] | None = None
+    # When a removed endpoint was removed, in words ("removed today").
+    status: str | None = None
+
+
+# The Saved tab's groups, in order: what CLIO saved, the person's own file, removed endpoints.
+CLIO_GROUP = "Saved in CLIO"
+CONFIG_GROUP = "From ~/.ssh/config"
+REMOVED_GROUP = "Removed from relay"
 
 
 def _when(at: str, now: datetime) -> str:
@@ -144,8 +152,8 @@ def saved_items(
     mine, others = saved.known_hosts(environ)
     items: list[SavedItem] = []
     for prefix, group, hosts in (
-        (CLIO_HOST, _("Saved SSH hosts"), mine),
-        (SAVED_HOST, _("From ~/.ssh/config"), others),
+        (CLIO_HOST, _(CLIO_GROUP), mine),
+        (SAVED_HOST, _(CONFIG_GROUP), others),
     ):
         for host in hosts:
             if host.alias in used:
@@ -162,15 +170,17 @@ def saved_items(
             continue
         adapter = str(entry.get("adapter") or "")
         title = str(entry.get("name") or site_id)
-        subtitle = f"{protocol_name(adapter)}, {_when(str(item.get('at') or ''), moment)}"
+        when = _when(str(item.get("at") or ""), moment)
+        subtitle = f"{protocol_name(adapter)}, {when}"
         items.append(
             SavedItem(
                 f"{REMOVED}{index}",
                 title,
                 subtitle,
-                _("Removed from relay"),
+                _(REMOVED_GROUP),
                 adapter,
                 removed=entry,
+                status=when,
             )
         )
     return items

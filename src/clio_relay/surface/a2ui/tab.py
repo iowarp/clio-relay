@@ -49,6 +49,7 @@ from clio_relay.surface.a2ui.forms import Form, form
 from clio_relay.surface.a2ui.protocol import (
     MIME_TYPE,
     RELAY_CATALOG_ID,
+    TABLE_PICKER,
     A2UIClient,
     Message,
     a2ui_client,
@@ -460,6 +461,7 @@ class ComputeTab(TabActions):
         self.state.links = await asyncio.to_thread(self.sign_in_links)
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
+            inputs.rich = client.knows(TABLE_PICKER)
             page = table.endpoints_surface(views, self.state, forms, self.tokens, inputs)
             return {SITES_SURFACE: page}
         return {
