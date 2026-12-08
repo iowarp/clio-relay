@@ -26,6 +26,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, PackageRef
 from clio_relay.surface.describing import site_report
+from clio_relay.surface.last_known import when
 from clio_relay.surface.package_progress import with_package_progress
 from clio_relay.surface.progress import pace_note, progress_message
 from clio_relay.surface.results import operation_result
@@ -373,7 +374,17 @@ async def test_each_look_says_when_and_what_and_a_failed_look_says_so(
         "relay could not observe the job: RuntimeError: ssh: connection reset"
     )
     assert (failed.result or {})["observation_failed_at"]
-    assert "could not observe" in str((await tasks.task_result(failed)).status_message)
+    status = str((await tasks.task_result(failed)).status_message)
+    assert status.startswith(f"last known: running, as relay last saw it at {when(looked)}")
+    assert "relay can't reach it now" in status
+    assert "RuntimeError: ssh: connection reset" in status
+    unseen = service.view(failed)["last_known"]
+    assert unseen["current"] is False
+    assert unseen["seen_at"] == looked
+    text = getattr(operation_result(service.view(failed)).content[0], "text", "")
+    assert "is running." not in text
+    assert f"was running when relay last saw it at {when(looked)}" in text
+    assert "last known, not current" in text
 
     answer[0] = JobStatus(state=JobState.RUNNING, native_state="RUNNING")
     quiet = await service.refresh(record.operation_id)

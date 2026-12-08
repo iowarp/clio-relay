@@ -372,7 +372,9 @@ for a planned or ended job. For a live one its `state` is:
 | `failing` | `step_failed` or `component_failed` | JARVIS's records say a step or component failed while the job is still up |
 
 `message` says it in words and `since` is when relay first saw that state, so
-it holds while the state does. A host wakes its agent on a new checkpoint or a
+it holds while the state does. An `unobserved` health also carries `seen_at`,
+relay's last look that worked: the card's phase, steps and endpoint are as of
+then, not current. A host wakes its agent on a new checkpoint or a
 change of `health.state`, and only records the rest of a running job's card,
 such as its step and pace.
 

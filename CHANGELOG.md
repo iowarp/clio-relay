@@ -10,6 +10,20 @@
   plugin's manifest, launch, skills and server project live only in the CLIO
   agent marketplace, so relay no longer carries stale copies of them.
 
+### Fixed
+
+- When relay can't reach a site, what it says about an operation there is last
+  known, never current. describe, the task's status line, the job card's health
+  and the wait message say "was running when relay last saw it at T", give
+  the plain reason relay can't reach the site now and since when, and say that
+  the state, progress and endpoint are last known. The structured view carries
+  a `last_known` block (`seen_at`, `unseen_since`, `reason`, `why`). The words
+  are the same on every adapter and transport.
+- The Compute page no longer shows a site's stored state as current while its
+  live read is still running: it shows "Checking. Last known: ready, as relay
+  saw it at T". A site read that hangs ends after 90 s as unavailable instead
+  of holding the page.
+
 ## 2.0.1 (2026-12-08)
 
 ### What an agent can do through relay

@@ -57,9 +57,10 @@ from pydantic import Field
 from clio_relay import jarvis_graph, jarvis_plan, jarvis_submit
 from clio_relay.adapters.hooks import Charge
 from clio_relay.jobs import declines, endings
-from clio_relay.jobs.records import OBSERVATION_FAILING_SINCE, OperationRecord, OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name
+from clio_relay.surface import last_known
 from clio_relay.surface.endpoints import service_ready
 
 if TYPE_CHECKING:
@@ -554,16 +555,14 @@ def _health(
             + (f": {said}" if said else ""),
             "since": (lines.get(str(first.get("id"))) or {}).get("at"),
         }
-    since = result.get(OBSERVATION_FAILING_SINCE)
-    if since and str(result.get("observation_failed_at") or "") > str(
-        result.get("observed_at") or ""
-    ):
-        message = result.get("message")
+    block = last_known.last_known(result)
+    if block is not None:
         return {
             "state": "unobserved",
             "reason": "observation_failed",
-            "message": message if isinstance(message, str) else None,
-            "since": since,
+            "message": last_known.status_line(record.state.value, block, record.updated_at),
+            "since": block["unseen_since"],
+            "seen_at": block["seen_at"],
         }
     return {"state": "ok", "reason": None, "message": None, "since": None}
 

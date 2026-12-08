@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -82,6 +83,10 @@ LIVE_INTERVAL_S = 30.0
 """How often the page reads its sites' live state again while a client hears changes."""
 READ_BUDGET_S = 0.25
 """How long a read waits for the sites' live state before showing what it last knew."""
+STALE_S = 2 * LIVE_INTERVAL_S
+"""Past this age a site's stored view shows as last known, not as its state now."""
+SITE_READ_S = 90.0
+"""How long one live read of a site may take before the page says relay could not read it."""
 
 CHECKING = {"state": "checking"}
 """The status of a site relay has never read and is reading now."""
@@ -95,6 +100,7 @@ _KNOWN_FIELDS = (
     "system_id",
     "has_system_id",
     "host_sign_in",
+    "seen_at",
 )
 
 
@@ -111,6 +117,27 @@ _LIVE_STATES = frozenset({"ready", "needs_sign_in"})
 """The states a live read and a test both report: whether relay reaches the site signed in."""
 _REACH_STATES = _LIVE_STATES | {"unreachable"}
 """A test's findings about reaching the site, which a later live read answers."""
+
+
+def _stale(view: SiteView) -> bool:
+    """Whether a stored view is too old to show as the site's state now."""
+    if view.status.get("state") == CHECKING["state"]:
+        return False
+    try:
+        seen = datetime.fromisoformat(str(view.seen_at))
+    except ValueError:  # a view stored before relay kept when it saw it
+        return True
+    return (datetime.now(UTC) - seen).total_seconds() > STALE_S
+
+
+def _last_known_status(view: SiteView) -> dict[str, Any]:
+    """Show an old stored status as last known while relay reads the site again."""
+    status: dict[str, Any] = {"state": CHECKING["state"], "last_state": view.status.get("state")}
+    if view.seen_at:
+        status["seen_at"] = view.seen_at
+    if view.status.get("provider"):
+        status["provider"] = view.status["provider"]
+    return status
 
 
 def _last_test(status: dict[str, Any], probe: Any) -> dict[str, Any] | None:
@@ -289,6 +316,19 @@ class ComputeTab(TabActions):
         return replace(found, probe=_last_test(found.status, probes.get(site.id)))
 
     async def _read_site(self, site: SiteEntry, identities: Any) -> SiteView:
+        try:
+            async with asyncio.timeout(SITE_READ_S):
+                return await self._read_site_now(site, identities)
+        except TimeoutError:
+            logger.warning("reading site %s for the tab took over %gs", site.id, SITE_READ_S)
+            detail = f"Relay could not read this endpoint's state within {SITE_READ_S:g} s"
+            return SiteView(
+                site=site,
+                status={"state": "unavailable", "detail": detail},
+                seen_at=datetime.now(UTC).isoformat(),
+            )
+
+    async def _read_site_now(self, site: SiteEntry, identities: Any) -> SiteView:
         # Sites that share a sign-in read it in turn: two at once could each start a
         # device code, or spend the same refresh token.
         lock = self._identity_locks.setdefault(site.identity or f"site:{site.id}", asyncio.Lock())
@@ -303,7 +343,11 @@ class ComputeTab(TabActions):
             except Exception as exc:  # one site that cannot be read must not hide the others
                 logger.warning("reading site %s for the tab", site.id, exc_info=True)
                 detail = f"Relay could not read this endpoint's state ({type(exc).__name__})"
-                return SiteView(site=site, status={"state": "unavailable", "detail": detail})
+                return SiteView(
+                    site=site,
+                    status={"state": "unavailable", "detail": detail},
+                    seen_at=datetime.now(UTC).isoformat(),
+                )
         provider = str(status.get("provider") or site.identity or "").lower()
         host = provider if provider and provider in self.service.paths.grant_files else None
         return SiteView(
@@ -315,6 +359,7 @@ class ComputeTab(TabActions):
             system_id=system_id,
             has_system_id=has_system_id,
             host_sign_in=host,
+            seen_at=datetime.now(UTC).isoformat(),
         )
 
     def _start(self, site: SiteEntry, identities: Any, *, again: bool) -> asyncio.Task[SiteView]:
@@ -361,6 +406,7 @@ class ComputeTab(TabActions):
                     system_id=item.get("system_id"),
                     has_system_id=bool(item.get("has_system_id")),
                     host_sign_in=item.get("host_sign_in"),
+                    seen_at=item.get("seen_at"),
                 )
                 self._known[site.id] = (str(item.get("fingerprint", "")), view)
         return self._known
@@ -415,6 +461,8 @@ class ComputeTab(TabActions):
                 view = replace(last[1], site=site) if last is not None else None
                 if view is None or last is None or last[0] != _fingerprint(site):
                     view = SiteView(site=site, status=dict(CHECKING))
+                elif _stale(view):
+                    view = replace(view, status=_last_known_status(view))
             found.append(replace(view, probe=probe))
         self._shown = {view.site.id: view for view in found}
         if late:
@@ -440,7 +488,7 @@ class ComputeTab(TabActions):
                     continue
                 fresh = task.result()
                 shown = self._shown.get(fresh.site.id)
-                if shown is None or replace(shown, probe=None) != fresh:
+                if shown is None or replace(shown, probe=None, seen_at=fresh.seen_at) != fresh:
                     changed = True
             await asyncio.to_thread(self._store_known)
             if changed:

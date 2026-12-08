@@ -88,11 +88,11 @@ from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
 from clio_relay.jarvis_site import Unset, pin_words, root_sentence
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
-from clio_relay.jobs.records import OBSERVATION_FAILING_SINCE, OperationRecord, OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import install_logs, queue_switch
+from clio_relay.surface import install_logs, last_known, queue_switch
 from clio_relay.surface.install_share import CHOICE_FIELD as CHOICE_FIELD
 from clio_relay.surface.install_share import JARVIS_KIND as JARVIS_KIND
 from clio_relay.surface.install_share import (
@@ -550,8 +550,7 @@ async def refresh_install(
         status = await adapter.status(handle)
     except Exception as exc:
         logger.warning("observing the install of %s", operation_id, exc_info=True)
-        reason = exc.message if isinstance(exc, Refusal) else f"{type(exc).__name__}: {exc}"
-        return service.observation_failed(operation_id, reason, "install")
+        return service.observation_failed(operation_id, exc, "install")
     state = state_of(service.operation(operation_id))
     tail, offset = await install_logs.log_tail(adapter, handle, int(state.get("log_offset") or 0))
     if status.state.final:
@@ -586,8 +585,8 @@ async def refresh_install(
             result["progress"] = status.progress.model_dump(mode="json")
         result["native_state"] = status.native_state
         result["observed_at"] = status.observed_at.isoformat()
-        result.pop("observation_failed_at", None)
-        result.pop(OBSERVATION_FAILING_SINCE, None)
+        for key in last_known.KEYS:
+            result.pop(key, None)
         record.result = result
         if status.state == JobState.RUNNING:
             running = "the install job is running"
