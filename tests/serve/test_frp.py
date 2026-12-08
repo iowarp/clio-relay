@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from clio_relay.links import LinkPath
 from clio_relay.serve import frp
 from clio_relay.serve.config import DEFAULT_STUN_SERVER, SiteServe
 from clio_relay.serve.forward import Forward, port_bound, ssh_command, visitor_command
@@ -129,6 +130,33 @@ def test_forward_reports_the_direct_path_only_when_direct(tmp_path: Path) -> Non
     assert path.carrying == "stcp"
     assert path.fallback is not None
     assert path.fallback.to == "stcp"
+
+
+def test_a_forward_pushes_its_link_once_each_time_its_state_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[LinkPath] = []
+    forward = Forward(
+        frp_plan(tmp_path), tmp_path / "fwd", lambda _c, _p: None, on_link=seen.append
+    )
+    monkeypatch.setattr(forward, "serving", lambda: True)
+    (tmp_path / "fwd").mkdir()
+
+    def logs(line: str) -> None:
+        with forward.log_path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        forward._push()  # pyright: ignore[reportPrivateUsage]
+
+    forward._push()  # pyright: ignore[reportPrivateUsage]
+    forward._push()  # pyright: ignore[reportPrivateUsage]
+    logs("2026-01-01 00:00:20.000 [W] [relay/visitor] lost the rendezvous host: reset")
+    logs("2026-01-01 00:00:21.000 [W] [relay/visitor] connect to server error: timeout")
+    logs("2026-01-01 00:00:22.000 [I] [relay/visitor] login to server success, get run id [x]")
+    assert [path.state for path in seen] == ["up", "reconnecting", "up"]
+    assert seen[1].event is not None
+    assert seen[1].since == seen[1].event.at
+    assert seen[2].since is not None
+    assert seen[2].since != seen[1].since
 
 
 def test_wss_always_verifies_the_server() -> None:

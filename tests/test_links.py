@@ -94,15 +94,37 @@ def test_a_connection_that_cannot_reach_the_site_holds_the_link_down_until_one_d
         assert cleared.event.cleared_at is not None
 
 
-def test_losing_the_rendezvous_host_is_a_gap_until_the_visitor_logs_in_again() -> None:
+def test_losing_the_desktops_own_hop_reads_reconnecting_until_it_is_back() -> None:
     lost = (
         "2026-01-01 00:00:20.000 [W] [relay/visitor] lost the rendezvous host: reset; "
         "logging in again"
     )
     back = "2026-01-01 00:00:22.000 [I] [relay/visitor] login to server success, get run id [x]"
-    assert read_path("stcp", [START, lost]).state == "down"
+    gap = read_path("stcp", [START, lost])
+    assert gap.state == "reconnecting"
+    assert gap.event is not None
+    assert gap.since == gap.event.at
+    assert "connecting again on the same desktop port" in gap.note
     assert read_path("stcp", [START, lost, back]).state == "up"
     assert read_path("stcp", [START, GONE, back]).state == "down"
+
+
+def test_the_ssh_forwarders_drops_read_as_the_frp_visitors_do() -> None:
+    lost = (
+        "2026-01-01 00:00:20.000 [W] [relay/forward] lost the ssh connection to h; connecting again"
+    )
+    back = "2026-01-01 00:00:25.000 [I] [relay/forward] the ssh connection is back to h"
+    refused = (
+        "2026-01-01 00:00:30.000 [W] [relay/forward] could not open the site's port 9: refused"
+    )
+    answers = "2026-01-01 00:00:35.000 [I] [relay/forward] the site's port answers again (9)"
+    assert read_path("ssh", [lost]).state == "reconnecting"
+    assert read_path("ssh", [lost, back]).state == "up"
+    down = read_path("ssh", [lost, back, refused])
+    assert down.state == "down"
+    assert down.event is not None
+    assert down.event.error == "could not open the site's port 9: refused"
+    assert read_path("ssh", [lost, back, refused, answers]).state == "up"
 
 
 def test_a_link_spec_names_what_its_protocol_needs() -> None:

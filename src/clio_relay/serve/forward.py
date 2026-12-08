@@ -27,16 +27,12 @@ from typing import Any
 from clio_relay import programs
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.links import (
-    DEFAULT_WAIT_S,
     FrpRoute,
     LinkPath,
     LinkPort,
-    LinkProtocol,
     LinkSpec,
-    LinkState,
     SshRoute,
     launch,
-    read_path,
 )
 from clio_relay.serve import detach, frp
 from clio_relay.serve.forward_exit import (
@@ -45,6 +41,7 @@ from clio_relay.serve.forward_exit import (
     port_state,
     port_unusable,
 )
+from clio_relay.serve.forward_link import LinkLog, reader_for
 from clio_relay.serve.forward_lock import ForwardLock
 from clio_relay.serve.forward_pid import is_ours as _is_ours
 from clio_relay.serve.plan import ServePlan, free_loopback_port
@@ -178,11 +175,14 @@ class Forward:
         *,
         detached: bool = True,
         on_failure: Callable[[Refusal], None] | None = None,
+        on_link: Callable[[LinkPath], None] | None = None,
     ) -> None:
         self.plan = plan
         self.directory = directory
         self.on_restart = on_restart
         self.on_failure = on_failure
+        self.on_link = on_link
+        """Called from the watcher the moment the link's state, its start or its gap changes."""
         self.detached = detached
         self.process: detach.Process | None = None
         self.task: asyncio.Task[None] | None = None
@@ -202,6 +202,7 @@ class Forward:
         self.lock = ForwardLock(directory)
         self.elsewhere = False
         """Another live relay process runs this forward; this one leaves it be."""
+        self.link_log = LinkLog(directory / "forward.log", lambda: reader_for(self.plan))
 
     def alive(self) -> bool:
         """Return whether this relay process started the forward and it still runs."""
@@ -245,19 +246,14 @@ class Forward:
         return lines[-1] if lines else None
 
     def path(self) -> LinkPath:
-        """Return which protocol carries the forward's connections, read from its log."""
-        rendezvous = self.plan.rendezvous
-        if self.plan.mode == "ssh":
-            protocol: LinkProtocol = "ssh"
-        else:
-            protocol = "xtcp" if rendezvous is not None and rendezvous.direct else "stcp"
-        try:
-            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            lines = []
-        wait_s = rendezvous.direct_wait_s if rendezvous is not None else DEFAULT_WAIT_S
-        state: LinkState = "up" if self.serving() else ("down" if self.failure else "starting")
-        return read_path(protocol, lines, wait_s=wait_s, state=state)
+        """Return which protocol carries the forward's connections and whether it is up."""
+        failed, held = self.failure is not None, self.held
+        return self.link_log.path(failed=failed, serving=self.serving(), held=held)
+
+    def _push(self) -> None:
+        """Tell ``on_link`` the link's path when its state, start or gap has changed."""
+        if self.on_link is not None and not self.closing:
+            self.link_log.push(self.path(), self.on_link, self._log)
 
     def direct_note(self) -> str | None:
         """Return which path an XTCP forward is on, or None when it is not direct."""
@@ -397,6 +393,7 @@ class Forward:
         self._log(f"not starting the forward again: {refusal.message}")
         if self.on_failure is not None:
             self.on_failure(refusal)
+        self._push()
 
     async def _watch(self) -> None:
         backoff = 1.0
@@ -404,6 +401,7 @@ class Forward:
             await asyncio.sleep(POLL_S)
             if self.closing:
                 return
+            self._push()
             alive = self.alive()
             bound = self.bound()
             if alive or bound:
@@ -444,6 +442,7 @@ class Forward:
             self._log(
                 f"forward ended, starting it again on the same port (restart {self.restarts})"
             )
+            self._push()
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, MAX_BACKOFF_S)
             if self.closing:

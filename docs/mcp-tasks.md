@@ -189,6 +189,33 @@ snapshot each time, and `revision` rises with each change, so a host keeps the
 newest one per `operation_id`. The text of every message stays as it is, so a
 host that ignores the snapshot loses nothing.
 
+### a service's link
+
+A live service's card carries `link`: whether its desktop port reaches the
+service now, the same record as its endpoint's `link`. `state` is `up`,
+`reconnecting` (the desktop's own hop, its session with the rendezvous host or
+its ssh connection, dropped, and relay is connecting again on the same desktop
+port), `down` (a connection cannot reach the site's end; `event` says since when
+and in the link's own words) or `starting`, and `since` is when that state
+began. Relay writes it the moment the forward sees the change and announces
+`relay://jobs/{operation_id}`, so the person and the agent see a drop at once,
+not at the next look. Any other job's `link` is null.
+
+A viewer follows that resource and keeps its tab:
+
+- On `reconnecting` or `down`, it marks the view stale and says so, keeping the
+  last frame.
+- When `state` is `up` again with a newer `since`, it connects its existing tab
+  to the same desktop port again. The port does not change across a drop.
+- Its own connection can also close while the card stays `up`, when the site's
+  end dropped (the site's hop to the rendezvous host) or the service restarted.
+  It connects again in place on the same port, retrying for a short while,
+  rather than opening a new tab.
+
+Relay does not keep a dropped connection itself open. A service that exits when
+its client goes, as ParaView's `pvserver` does, is started again by its job on
+the same port, and the viewer's reconnect reaches it there.
+
 Once the job has ended, `end` says how, from facts rather than log text:
 `how` is `stopped` (a request ended it), `time_limit` (the scheduler says it
 ran out of time), `cancelled` (the scheduler cancelled it with no request on
