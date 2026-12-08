@@ -1657,6 +1657,7 @@ Done after the cutover decision:
 
 Kept. This corrects the inventory, which said dropped. `jarvis-packages/clio_relay/clio_relay/remote_agent/runner.py:16` imports `ArtifactKind`, `ArtifactVersion`, `Custody`, `IdentityEvidence` and `Mechanism` from it, and `remote_agent` stays on the worker. Nothing in `src/` imports it. The schema-equality fixtures and their tests (`test_clio_schemas_convergence.py`, `test_schema_equality.py`) are deleted, because they compared relay's records with CLIO's schema package. So `clio-schemas==0.2.1` stays in `pyproject.toml`, and the earlier request to W1 to remove it is withdrawn. Dropping it needs `remote_agent` to stop using those five types.
 
+Dropped for 2.0.2. `remote_agent` has since left the tree, and nothing in it imports `clio_schemas`. The A2UI relay emits is plain JSON, and `surface/a2ui/protocol.py` names the reader's clio-schemas release only to choose what to send. Relay never validates with the package. Moving the pin to 0.9.1 would only couple relay to CLIO's schema releases; LQ31a's audit wants none. `pydantic` was its only dependency and is a direct one.
 ### The process-containment tests
 
 **Superseded in the polish wave (5510c98).** The coordinator decided to delete `bounded_command`, `remote_agent` and `process_containment*`, since nothing runs them once the old bootstrap stopped registering relay's JARVIS repository. The systemd-dependent tests went with them, so this item is closed. The decision below is the earlier one.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Relay no longer depends on `clio-schemas`. Nothing imported it; the A2UI it
+  sends is plain JSON.
+
 ## 2.0.1 (2026-12-08)
 
 ### What an agent can do through relay

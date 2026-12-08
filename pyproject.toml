@@ -9,7 +9,6 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "aioquic>=1.9.1,<1.10",
     "asyncssh>=2.24,<3",
-    "clio-schemas==0.2.1",
     "cryptography>=50.0.0",
     "fastapi>=0.115",
     "fastmcp==4.2.1",
