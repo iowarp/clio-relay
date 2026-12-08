@@ -46,6 +46,7 @@ from clio_relay.surface.a2ui.surfaces import (
     TabState,
     protocol_label,
     protocol_order,
+    reach_declaration,
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
 from clio_relay.surface.a2ui.values import as_dict
@@ -354,9 +355,9 @@ def add_dialog(
         {
             "token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT),
             "values": bound(ADD),
-            # Where the Test connects: the person's click approves exactly these.
-            "reaches": list(state.add.get("reaches") or []),
-        },
+        }
+        # Where the Test connects, for what is typed when it is pressed: the click approves it.
+        | reach_declaration(),
     )
     props: dict[str, Any] = {
         "description": _("Pick a site, then how relay reaches it. Test it, then save it."),

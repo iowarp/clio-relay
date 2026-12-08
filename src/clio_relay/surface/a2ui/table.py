@@ -57,6 +57,7 @@ from clio_relay.surface.a2ui.surfaces import (
     probe_text,
     protocol_label,
     protocol_order,
+    reach_declaration,
     site_label,
     spend_options,
 )
@@ -180,7 +181,10 @@ def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
         {
             "id": "test",
             "label": _("Test"),
-            "action": event(PROBE_SITE, {"token": tokens.mint(PROBE_SITE, site.id)}),
+            "action": event(
+                PROBE_SITE,
+                {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+            ),
         },
         {
             "id": "edit",

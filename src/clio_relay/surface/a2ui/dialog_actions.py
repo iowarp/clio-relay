@@ -183,16 +183,20 @@ class DialogActions:
             self._prefill_alias(draft)
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
-        self._note_reaches(draft)
         return _outcome(True)
 
-    def _note_reaches(self, draft: dict[str, Any]) -> None:
-        """Note where the Test button connects for this draft, so its click approves them."""
+    def where_tested(self, values: dict[str, Any], row: str = "") -> list[dict[str, Any]]:
+        """Return where Test connects for the draft in ``values``, or a probe of ``row``.
+
+        CLIO asks this when the person presses the button (:data:`REACHES`), so a host
+        typed just before is covered. It reads ``ssh -G`` and connects nowhere.
+        """
         try:
-            entry = self._build(draft).entry
+            if row:
+                return reaches(self.service.sites.get(row))
+            return reaches(self._build(clean_draft(values)).entry)
         except (Refusal, ValueError, OSError):
-            entry = None
-        self.state.add["reaches"] = reaches(entry)
+            return []
 
     def _prefill_alias(self, draft: dict[str, Any]) -> None:
         """Fill the chosen protocol's ssh host with the person's own alias for the site."""
@@ -208,10 +212,9 @@ class DialogActions:
             draft["config"] = configs | {protocol: current | {"ssh_profile": alias}}
 
     async def back(self, _subject: str, values: dict[str, Any]) -> Outcome:
-        draft = self._set_draft(values)
+        self._set_draft(values)
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
-        self._note_reaches(draft)
         return _outcome(True)
 
     def _build(self, draft: dict[str, Any], final: bool = False) -> Built:
@@ -234,7 +237,6 @@ class DialogActions:
             return _outcome(False)
         self.state.errors.pop(ADD_DIALOG, None)
         entry = built.entry
-        self.state.add["reaches"] = reaches(entry)
         started = time.monotonic()
         try:
             state, detail, info = await asyncio.wait_for(

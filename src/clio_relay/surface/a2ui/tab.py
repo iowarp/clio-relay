@@ -63,7 +63,7 @@ from clio_relay.surface.a2ui.surfaces import (
 )
 from clio_relay.surface.a2ui.surfaces import defaults_state as _defaults_state
 from clio_relay.surface.a2ui.tokens import ActionTokens
-from clio_relay.surface.a2ui.tool_meta import ANNOTATIONS, TITLES
+from clio_relay.surface.a2ui.tool_meta import ANNOTATIONS, PAGE_ONLY, TITLES
 from clio_relay.surface.a2ui.values import as_dict, pointer
 from clio_relay.surface.changes import ServerChanges
 from clio_relay.surface.describing import site_status
@@ -668,7 +668,7 @@ class _HideFromPlainClients(Middleware):
         tools: Sequence[Any] = await call_next(context)
         if a2ui_client(context.fastmcp_context) is not None:
             return tools
-        return [tool for tool in tools if getattr(tool, "name", None) not in surfaces.ACTIONS]
+        return [tool for tool in tools if getattr(tool, "name", None) not in _PAGE_TOOLS]
 
     async def on_list_resources(
         self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]
@@ -692,7 +692,7 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         column: Annotated[str, PydanticField(description="The table column picked in")] = "",
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
         reaches: Annotated[
-            list[dict[str, Any]] | None,
+            Any,
             PydanticField(description="Where the button connects; CLIO reads it, relay does not"),
         ] = None,
     ) -> ToolResult:
@@ -708,6 +708,36 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         app=AppConfig(visibility=["app"]),
         annotations=ANNOTATIONS[action],
     )(act)
+
+
+_PAGE_TOOLS = (*surfaces.ACTIONS, surfaces.REACHES)
+
+
+def _reaches_tool(server: FastMCP[Any], tab: ComputeTab) -> None:
+    async def where(
+        token: Annotated[str, PydanticField(description="The button's token; not spent")] = "",
+        values: Annotated[
+            dict[str, Any] | None, PydanticField(description="The form the button submits")
+        ] = None,
+        row: Annotated[str, PydanticField(description="The endpoint a probe is for")] = "",
+    ) -> ToolResult:
+        del token
+        async with tab._lock:  # pyright: ignore[reportPrivateUsage]
+            await asyncio.to_thread(tab._load_state)  # pyright: ignore[reportPrivateUsage]
+        found = await asyncio.to_thread(tab.where_tested, as_dict(values), row)
+        text = ", ".join(f"{item['host']}:{item['port']}" for item in found) or "nowhere known"
+        return ToolResult(
+            content=[mcp_types.TextContent(type="text", text=text)],
+            structured_content={"reaches": found},
+        )
+
+    server.tool(
+        name=surfaces.REACHES,
+        title="Say where a test connects",
+        description="Where a Compute page button's test or probe connects. Only CLIO calls this.",
+        app=AppConfig(visibility=["app"]),
+        annotations=PAGE_ONLY,
+    )(where)
 
 
 def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges) -> ComputeTab:
@@ -729,5 +759,6 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
 
     for action in surfaces.ACTIONS:
         _action_tool(server, tab, action)
+    _reaches_tool(server, tab)
     server.add_middleware(_HideFromPlainClients())
     return tab

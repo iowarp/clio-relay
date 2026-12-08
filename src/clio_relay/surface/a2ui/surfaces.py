@@ -70,6 +70,18 @@ ACTIONS = (
     CLOSE_DIALOG,
     UNDO,
 )
+REACHES = "compute_reaches"
+"""The page's read-only tool that says where a button's test or probe connects."""
+
+
+def reach_declaration(row: str = "") -> dict[str, Any]:
+    """Return a Test or probe's ``reaches``: the name of :data:`REACHES`, asked at the click.
+
+    CLIO calls it with the button's context and lets exactly those connections through
+    without asking, since the person pressed the button. ``row`` names a saved endpoint.
+    """
+    return {"reaches": REACHES} | ({"row": row} if row else {})
+
 
 # Subjects that are not endpoints. An endpoint id never starts with "@".
 ADD_SUBJECT = "@add"
