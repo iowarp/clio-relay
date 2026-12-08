@@ -160,6 +160,17 @@ def request_reads_ask_meta(rc: Any) -> bool:
 def elicit_request(ask: Ask, pages: Pages, *, reads_meta: bool) -> mcp_types.ElicitRequest:
     """Return the elicitation for one ask, worded for whether the client reads its ``_meta``."""
     if ask.kind == "url":
+        prompt_builder = getattr(pages, "ssh_prompt_schema", None)
+        if callable(prompt_builder):
+            prompt_form = cast("tuple[str, dict[str, Any]] | None", prompt_builder(ask))
+            if prompt_form is not None:
+                prompt_message, prompt_schema = prompt_form
+                return mcp_types.ElicitRequest(
+                    params=mcp_types.ElicitRequestFormParams(
+                        message=prompt_message,
+                        requested_schema=prompt_schema,
+                    )
+                )
         return mcp_types.ElicitRequest(
             params=mcp_types.ElicitRequestURLParams(
                 message=short_ask(ask, reads_meta=reads_meta).message,

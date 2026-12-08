@@ -31,10 +31,10 @@ name to ssh.
 
 ## Signing in
 
-While no worker link is up, the site shows as needing sign-in. You start the
-sign-in from relay's page. Relay runs ssh once, and each prompt ssh shows, such
-as a password or a one-time code, appears on that page as an ask. Nothing you
-type reaches relay's logs.
+While no worker link is up, the site shows as needing sign-in. Choose **Connect**
+on the Compute page to start the sign-in inside CLIO's dialog. Relay runs ssh
+once, and if ssh needs a password, passphrase, or one-time code, the same dialog
+asks for it. Nothing you type reaches relay's logs.
 
 In that one ssh pass relay:
 
@@ -71,9 +71,13 @@ the worker is gone, sign in again.
 
 | `link_mode` | How calls travel |
 | --- | --- |
-| `stcp` (default) | Through the rendezvous host. Works wherever both ends reach frps |
+| `ssh` (default when no rendezvous is set) | Over an ssh port forward to the login node. Needs no rendezvous host |
+| `stcp` (default when a rendezvous is set) | Through the rendezvous host. Works wherever both ends reach frps |
 | `xtcp` | Straight to the cluster through a UDP hole punched via the rendezvous host, and through the rendezvous host while there is none |
-| `ssh` | Over an ssh port forward to the login node. Needs no rendezvous host |
+
+For `stcp` and `xtcp`, set the rendezvous `address` and either paste the frps
+`token` in the Compute dialog (relay stores it in its own secret state) or set
+`token_file` / `token_env`.
 
 The older names `brokered_tcp`, `udp_rendezvous` and `ssh_forward` still work
 and mean `stcp`, `xtcp` and `ssh`.

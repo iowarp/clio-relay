@@ -14,4 +14,4 @@ alternatives:
 protocols:
   ssh: Your own ssh and key, from the IIT network or VPN
   tapis: Through TACC's Tapis, with your TACC account
-  worker: A relay worker on Ares, over an frp tunnel
+  worker: A relay worker on Ares

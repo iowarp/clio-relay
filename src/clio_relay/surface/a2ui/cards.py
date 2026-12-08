@@ -31,8 +31,8 @@ from clio_relay.surface.a2ui.surfaces import (
     SWITCH_ADAPTER,
     SiteView,
     TabState,
+    can_connect,
     last_known_note,
-    needs_sign_in,
     probe_text,
     protocol_name,
     protocol_order,
@@ -85,8 +85,7 @@ def _switch_rows(tree: Tree, base: str, view: SiteView, tokens: ActionTokens) ->
 
 def _connect_button(tree: Tree, base: str, view: SiteView, tokens: ActionTokens) -> str | None:
     site = view.site
-    signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
-    if not needs_sign_in(view) and not signed_out:
+    if not can_connect(view):
         return None
     if view.host_sign_in:
         action = event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})

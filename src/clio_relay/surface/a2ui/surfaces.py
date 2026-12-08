@@ -42,6 +42,7 @@ CONFIRM_REMOVE = "compute_confirm_remove"
 PROBE_SITE = "compute_probe_site"
 SWITCH_ADAPTER = "compute_switch_adapter"
 CONNECT_SITE = "compute_connect_site"
+SIGN_IN_ANSWER = "compute_sign_in_answer"
 SET_VALUE = "compute_set_value"
 OPEN_DIALOG = "compute_open_dialog"
 PICK = "compute_pick"
@@ -63,6 +64,7 @@ ACTIONS = (
     SWITCH_ADAPTER,
     SET_VALUE,
     CONNECT_SITE,
+    SIGN_IN_ANSWER,
     OPEN_DIALOG,
     PICK,
     TEST_ENDPOINT,
@@ -103,6 +105,7 @@ HOST_SIGN_IN = "data_source/login/"
 
 # Where each form keeps its ``valid`` map, and the error keys that live in it.
 ADD_PATH = "/drafts/add"
+SIGN_IN_PATH = "/signin"
 ADD_ERROR_PREFIXES = ("site.", "config.")
 EDIT_ERROR_PREFIXES = ("site.", "adapters.")
 CATALOG_PATH = "/catalog"
@@ -282,6 +285,8 @@ class TabState:
     links: dict[str, str] = field(default_factory=dict[str, str])
     """Each offered sign-in's page while its ask is still open, from the page's current
     address (:meth:~clio_relay.surface.a2ui.tab.ComputeTab.sign_in_links); never saved."""
+    sign_in_status: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    """Live in-process SSH sign-in state and prompt, by endpoint; never saved."""
     adding: bool = False
     defaults: dict[str, str] = field(default_factory=dict[str, str])
     """The site store's defaults for new endpoints, read on each load and never saved here."""
@@ -311,7 +316,7 @@ class TabState:
             "adding": self.adding,
             "pending": self.pending,
             "dialog": self.dialog,
-            "add": self.add,
+            "add": _scrub_add_secrets(self.add),
             "undo": self.undo,
             "removed": self.removed,
         }
@@ -361,9 +366,31 @@ class TabState:
         self.errors.pop(site_id, None)
         self.sign_ins.pop(site_id, None)
         self.links.pop(site_id, None)
+        self.sign_in_status.pop(site_id, None)
         self.pending.pop(site_id, None)
         if self.dialog in (EDIT_DIALOG + site_id, SIGN_IN_DIALOG + site_id):
             self.dialog = ""
+
+
+def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of the add-dialog state without write-only secrets such as frps tokens."""
+    draft = add.get("draft")
+    if not isinstance(draft, dict):
+        return add
+    config = cast(dict[str, Any], draft).get("config")
+    if not isinstance(config, dict):
+        return add
+    worker = cast(dict[str, Any], config).get("worker")
+    if not isinstance(worker, dict):
+        return add
+    rendezvous = cast(dict[str, Any], worker).get("rendezvous")
+    if not isinstance(rendezvous, dict) or "token" not in rendezvous:
+        return add
+    clean_rendezvous = {k: v for k, v in cast(dict[str, Any], rendezvous).items() if k != "token"}
+    clean_worker = {**cast(dict[str, Any], worker), "rendezvous": clean_rendezvous}
+    clean_config = {**cast(dict[str, Any], config), "worker": clean_worker}
+    clean_draft = {**cast(dict[str, Any], draft), "config": clean_config}
+    return {**add, "draft": clean_draft}
 
 
 # Text
@@ -483,6 +510,16 @@ def last_known_note(view: SiteView) -> str | None:
 def needs_sign_in(view: SiteView) -> bool:
     """Whether the site needs a sign-in, now or as relay last knew it."""
     return "needs_sign_in" in (view.status.get("state"), view.status.get("last_state"))
+
+
+def can_connect(view: SiteView) -> bool:
+    """Whether the site offers a Connect action without requiring a failed test first."""
+    signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
+    if needs_sign_in(view) or signed_out:
+        return True
+    if view.site.adapter in ("worker", "globus", "tapis", "iri", "sky"):
+        return True
+    return view.site.adapter == "ssh" and bool(view.site.config.get("interactive_sign_in"))
 
 
 def sign_in_text(provider: str) -> str:

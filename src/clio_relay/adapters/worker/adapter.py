@@ -72,6 +72,8 @@ from clio_relay.adapters.worker.config import (
     WorkerConfig,
     WorkerLink,
     WorkerReplacement,
+    read_rendezvous_token,
+    rendezvous_token_path,
 )
 from clio_relay.adapters.worker.files import WorkerFileAccess
 from clio_relay.adapters.worker.own_wheel import RelayInstall, relay_install
@@ -251,8 +253,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             if not host or not port.isdigit():
                 raise Refusal(
                     RefusalReason.INVALID_CONFIG,
-                    "the worker needs a rendezvous: set it in the site's config, or set "
-                    "CLIO_RELAY_FRPS_ADDR to host:port",
+                    "this link mode needs a rendezvous server in the site's settings, or switch "
+                    "Link mode to ssh",
                 )
             rendezvous = Rendezvous(address=host, port=int(port))
         return rendezvous
@@ -260,16 +262,20 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     def _rendezvous(self) -> tuple[Rendezvous, str]:
         rendezvous = self._link_rendezvous()
         token: str | None = None
-        if rendezvous.token_file:
+        if rendezvous.token:
+            token = rendezvous.token.strip()
+        if not token:
+            token = read_rendezvous_token(self.context.state_dir)
+        if not token and rendezvous.token_file:
             token = Path(rendezvous.token_file).expanduser().read_text(encoding="utf-8").strip()
-        elif rendezvous.token_env:
+        if not token and rendezvous.token_env:
             token = os.environ.get(rendezvous.token_env)
-        else:
+        if not token:
             token = os.environ.get("CLIO_RELAY_FRP_TOKEN")
         if not token:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "the rendezvous token is not set (token_file, token_env or CLIO_RELAY_FRP_TOKEN)",
+                "the rendezvous server needs an authentication token in the site's settings",
             )
         return rendezvous, token
 
@@ -360,15 +366,20 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             rendezvous = self._link_rendezvous()
         except Refusal:
             return None
+        token_file = rendezvous.token_file
         token_env = rendezvous.token_env
-        if rendezvous.token_file is None and token_env is None:
-            token_env = "CLIO_RELAY_FRP_TOKEN"
+        if token_file is None and token_env is None:
+            stored = rendezvous_token_path(self.context.state_dir)
+            if stored.exists():
+                token_file = str(stored)
+            else:
+                token_env = "CLIO_RELAY_FRP_TOKEN"
         return ServeLink(
             rendezvous=ServeRendezvous(
                 address=rendezvous.address,
                 port=rendezvous.port,
                 protocol=rendezvous.protocol,
-                token_file=rendezvous.token_file,
+                token_file=token_file,
                 token_env=token_env,
                 direct=link.link_mode == "xtcp",
                 stun_server=rendezvous.stun_server,

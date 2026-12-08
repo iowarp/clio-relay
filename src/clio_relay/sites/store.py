@@ -289,8 +289,17 @@ class SiteStore:
                 site=site_id,
                 alternatives=sorted(entry.alternatives),
             )
-        alternatives = {name: config for name, config in entry.alternatives.items()}
+        alternatives = {name: dict(config) for name, config in entry.alternatives.items()}
         config = alternatives.pop(adapter)
+        # Switching between SSH-reached protocols on the same site keeps the working SSH host.
+        if entry.adapter in ("ssh", "worker") and adapter in ("ssh", "worker"):
+            working_host = entry.config.get("ssh_profile")
+            if isinstance(working_host, str) and working_host.strip():
+                config["ssh_profile"] = working_host
+            src_cfg = "ssh_config" if entry.adapter == "ssh" else "ssh_config_file"
+            dst_cfg = "ssh_config" if adapter == "ssh" else "ssh_config_file"
+            if entry.config.get(src_cfg) and not config.get(dst_cfg):
+                config[dst_cfg] = entry.config[src_cfg]
         alternatives = {entry.adapter: entry.config} | alternatives
         return self.edit(
             site_id, {"adapter": adapter, "config": config, "alternatives": alternatives}

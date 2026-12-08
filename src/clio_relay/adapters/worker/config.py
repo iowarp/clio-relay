@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import secrets
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -16,6 +20,36 @@ from clio_relay.serve.config import DEFAULT_STUN_SERVER
 from clio_relay.site.settings import SchedulerChoice
 
 _REMOTE_DIR_PATTERN = re.compile(r"^(~/)?[A-Za-z0-9_./-]+$")
+RENDEZVOUS_TOKEN_FILE = "rendezvous.token"
+
+
+def rendezvous_token_path(adapter_state_dir: Path) -> Path:
+    """Return where relay keeps one worker site's pasted frps token."""
+    return adapter_state_dir / RENDEZVOUS_TOKEN_FILE
+
+
+def save_rendezvous_token(adapter_state_dir: Path, token: str) -> Path:
+    """Store a worker site's frps token in relay's own state with owner-only permissions."""
+    target = rendezvous_token_path(adapter_state_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}")
+    tmp.write_text(token.strip(), encoding="utf-8")
+    with contextlib.suppress(OSError):
+        os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+    with contextlib.suppress(OSError):
+        os.chmod(target, 0o600)
+    return target
+
+
+def read_rendezvous_token(adapter_state_dir: Path) -> str | None:
+    """Read a worker site's stored frps token from relay's state, if any."""
+    path = rendezvous_token_path(adapter_state_dir)
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
 
 
 class Rendezvous(BaseModel):
@@ -26,6 +60,14 @@ class Rendezvous(BaseModel):
     address: str = Field(min_length=1, description="frps address as relay reaches it")
     port: int = Field(ge=1, le=65_535, description="frps port as relay reaches it")
     protocol: Literal["tcp", "websocket", "wss"] = "wss"
+    token: str | None = Field(
+        default=None,
+        description=(
+            "frps authentication token (stored by relay in its state as a secret; "
+            "leave blank to keep a saved token)"
+        ),
+        json_schema_extra={"format": "password", "writeOnly": True},
+    )
     site_address: str | None = Field(
         default=None, description="frps address as the site reaches it, when it differs"
     )
@@ -80,7 +122,9 @@ class WorkerConfig(BaseModel):
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     rendezvous: Rendezvous | None = Field(
         default=None,
-        description="Defaults to relay's CLIO_RELAY_FRPS_ADDR and CLIO_RELAY_FRP_TOKEN",
+        description=(
+            "Optional frp rendezvous server for stcp or xtcp links; leave unset for ssh links"
+        ),
         json_schema_extra=ASK_WHEN_ADDED,
     )
     remote_dir: str | None = Field(
@@ -135,12 +179,12 @@ class WorkerConfig(BaseModel):
         description="What the worker may use on the site's login node",
     )
     link_mode: LinkProtocol = Field(
-        default="stcp",
+        default="ssh",
         description=(
-            "How relay reaches the worker. stcp carries every call through the rendezvous "
-            "host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no "
-            "hole, carries calls through the rendezvous host and says so. ssh forwards the "
-            "worker's port over ssh and needs no rendezvous host"
+            "How relay reaches the worker. ssh forwards the worker's port over ssh and needs no "
+            "rendezvous host. stcp carries every call through the rendezvous host (frp). xtcp "
+            "punches a UDP hole to the site (frp) and, while there is no hole, carries calls "
+            "through the rendezvous host and says so"
         ),
         json_schema_extra=ASK_WHEN_ADDED,
     )
@@ -158,6 +202,8 @@ class WorkerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _outputs_outside(self) -> WorkerConfig:
+        if self.rendezvous is not None and "link_mode" not in self.model_fields_set:
+            self.link_mode = "stcp"
         site_outputs.check_outputs_dir(self.outputs_dir, self.work_dir)
         return self
 
