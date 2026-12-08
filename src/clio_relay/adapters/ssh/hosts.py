@@ -285,10 +285,12 @@ def _as_read(host: SshHost, config_file: str | None) -> SshHost:
         return host
     named = (os.path.basename(key.replace("\\", "/")) for key in found.keys)
     key = host.key or next((name for name in named if name not in _DEFAULT_KEYS), None)
+    # ssh -G always names a user; the local login is its default, not something the config set.
+    user = found.user if found.user != getpass.getuser() or host.user == found.user else None
     return SshHost(
         alias=host.alias,
         hostname=found.host,
-        user=found.user,
+        user=user or None,
         port=found.port,
         key=key,
         jump=", ".join(found.jump) or None,
