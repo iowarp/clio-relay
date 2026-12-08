@@ -381,8 +381,13 @@ def test_a_reader_on_schemas_0_9_1_gets_the_saved_table_and_a_shaded_limit(
 
     asyncio.run(scenario())
 
+    # Its own relay home: the scenario above leaves this one's dialog on its Test step.
+    fresh = RelayPaths(
+        config_dir=tmp_path / "older" / "config", state_dir=tmp_path / "older" / "state"
+    )
+
     async def older() -> None:
-        async with a2ui_client(relay_paths) as client:
+        async with a2ui_client(fresh) as client:
             host = Host(client)
             await host.open()
             await host.add()

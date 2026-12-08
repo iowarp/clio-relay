@@ -16,15 +16,13 @@ from typing import Any, cast
 
 from clio_relay.catalog import CatalogSite
 from clio_relay.surface.a2ui.components import DIALOG, PICKER, Tree, bound, event, open_url
+from clio_relay.surface.a2ui.dialog_saved import saved_tab
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_rows, valid_map
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
     CATALOG_TAB,
-    CLIO_GROUP,
-    CONFIG_GROUP,
     OWN_FIELDS,
     OWN_TAB,
-    REMOVED_GROUP,
     SAVE_FIELDS,
     SAVED_TAB,
     SavedItem,
@@ -205,99 +203,6 @@ def _catalog_tab(
     return tree.column(CATALOG_TAB, children)
 
 
-def _saved_cells(item: SavedItem) -> dict[str, str]:
-    """Return one Saved row's cells: user, address (port and jump), protocol, key file, status."""
-    cells = {"protocol": protocol_label(item.adapter)}
-    host = item.host
-    if host is not None:
-        where = host.hostname or host.alias
-        if host.port and host.port != 22:
-            where = f"{where}:{host.port}"
-        if host.jump:
-            where = _("{host} via {jump}", host=where, jump=host.jump)
-        elif host.proxy:
-            where = _("{host} through a proxy command", host=where)
-        cells["address"] = where
-        if host.user:
-            cells["user"] = host.user
-        if host.key:
-            cells["key"] = host.key
-    elif item.removed is not None and item.removed.get("address"):
-        cells["address"] = str(item.removed["address"])
-    if item.status:
-        cells["status"] = item.status
-    return cells
-
-
-# Where each group's computers are changed; CLIO never writes ~/.ssh/config.
-_GROUP_NOTES = {
-    CLIO_GROUP: "Change these on the CLIO hosts page",
-    CONFIG_GROUP: "Change these in ~/.ssh/config",
-}
-
-
-def _saved_table(inputs: DialogInputs) -> dict[str, Any]:
-    """Return the Saved picker's table props: columns, grouped rows, filters."""
-    columns: list[dict[str, Any]] = [
-        {"id": "user", "title": _("User"), "filter": True},
-        {"id": "address", "title": _("Address")},
-        {"id": "protocol", "title": _("Protocol"), "filter": True},
-        {"id": "key", "title": _("Key"), "filter": True},
-    ]
-    if any(item.status for item in inputs.saved):
-        columns.append({"id": "status", "title": _("Status")})
-    present = {item.group for item in inputs.saved}
-    groups: list[dict[str, Any]] = []
-    for name in (CLIO_GROUP, REMOVED_GROUP, CONFIG_GROUP):
-        title = _(name)
-        if title not in present:
-            continue
-        group: dict[str, Any] = {"title": title}
-        if name in _GROUP_NOTES:
-            group["note"] = _(_GROUP_NOTES[name])
-        if name == CONFIG_GROUP:
-            group["collapsed"] = True
-        groups.append(group)
-    items = [
-        {"value": item.key, "title": item.title, "group": item.group, "cells": _saved_cells(item)}
-        for item in inputs.saved
-    ]
-    return {"variant": "table", "columns": columns, "groups": groups, "items": items}
-
-
-def _saved_tab(tree: Tree, state: TabState, tokens: ActionTokens, inputs: DialogInputs) -> str:
-    errors = state.errors.get(ADD_DIALOG, {})
-    shown: dict[str, Any] = {
-        "items": [
-            {
-                "value": item.key,
-                "title": item.title,
-                **({"subtitle": item.subtitle} if item.subtitle else {}),
-                "chips": [protocol_label(item.adapter)],
-                "group": item.group,
-            }
-            for item in inputs.saved
-        ]
-    }
-    if inputs.rich:
-        shown = _saved_table(inputs)
-    picker = tree.add(
-        "add-saved-list",
-        PICKER,
-        label=_("Computer"),
-        search=_("Search computers"),
-        value=bound(f"{ADD}/saved"),
-        onPick=_pick_action(tokens, "saved"),
-        empty=_(
-            "Nothing saved yet. SSH hosts you save in CLIO, hosts in ~/.ssh/config "
-            "and endpoints you remove show here."
-        ),
-        error=errors.get("add.saved"),
-        **shown,
-    )
-    return tree.column(SAVED_TAB, [picker])
-
-
 def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: ActionTokens) -> str:
     current = _draft(state)
     errors = state.errors.get(ADD_DIALOG, {})
@@ -472,7 +377,14 @@ def add_dialog(
                 "id": SAVED_TAB,
                 "title": _("Saved"),
                 "icon": _TAB_ICONS[SAVED_TAB],
-                "child": _saved_tab(tree, state, tokens, inputs),
+                "child": saved_tab(
+                    tree,
+                    inputs.saved,
+                    rich=inputs.rich,
+                    value=bound(f"{ADD}/saved"),
+                    on_pick=_pick_action(tokens, "saved"),
+                    error=state.errors.get(ADD_DIALOG, {}).get("add.saved"),
+                ),
             },
             {
                 "id": OWN_TAB,
