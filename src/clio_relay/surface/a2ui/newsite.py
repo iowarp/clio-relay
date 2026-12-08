@@ -289,6 +289,8 @@ def _reach(found: ssh_hosts.Destination) -> str:
         where = _("{where}, port {port}", where=where, port=found.port)
     if found.jump:
         where = _("{where}, through {jump}", where=where, jump=", ".join(found.jump))
+    elif found.proxy:
+        where = _("{where}, through a proxy command", where=where)
     return where
 
 

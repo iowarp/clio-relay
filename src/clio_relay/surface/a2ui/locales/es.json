@@ -282,6 +282,7 @@
   "removed yesterday": "quitado ayer",
   "ssh ConnectTimeout": "ConnectTimeout de ssh",
   "{host} via {jump}": "{host} a través de {jump}",
+  "{host} through a proxy command": "{host} a través de un comando proxy",
   "{label} (default)": "{label} (predeterminado)",
   "{label} (required)": "{label} (obligatorio)",
   "{names} or {last}": "{names} o {last}",
@@ -292,5 +293,6 @@
   "{protocol}, {tenant} tenant": "{protocol}, tenant {tenant}",
   "{seconds} s": "{seconds} s",
   "{where}, port {port}": "{where}, puerto {port}",
-  "{where}, through {jump}": "{where}, a trav?s de {jump}"
+  "{where}, through a proxy command": "{where}, a través de un comando proxy",
+  "{where}, through {jump}": "{where}, a través de {jump}"
 }
