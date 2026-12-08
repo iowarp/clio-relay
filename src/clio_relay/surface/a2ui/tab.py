@@ -691,10 +691,14 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         row: Annotated[str, PydanticField(description="The table row the action came from")] = "",
         column: Annotated[str, PydanticField(description="The table column picked in")] = "",
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
+        reaches: Annotated[
+            list[dict[str, Any]] | None,
+            PydanticField(description="Where the button connects; CLIO reads it, relay does not"),
+        ] = None,
     ) -> ToolResult:
         # A table row adds row, column and value; the token alone names the endpoint.
         choice = {"column": column, "value": value} if column else None
-        del row
+        del row, reaches
         return await tab.act(ctx, action, token, values, choice)
 
     server.tool(

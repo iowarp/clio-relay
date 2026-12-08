@@ -204,3 +204,37 @@ def destination(
     """Return the host and user ``ssh <profile>`` connects to (see :func:`resolve`)."""
     found = resolve(profile, config_file, ssh_command=ssh_command, options=options)
     return found.host, found.user
+
+
+def reaches(
+    profile: str,
+    config_file: str | None = None,
+    *,
+    ssh_command: str = "ssh",
+    options: Sequence[str] = (),
+) -> list[tuple[str, int]]:
+    """Return every host and port ``ssh <profile>`` connects to: each jump host, then the host.
+
+    A jump is ``[user@]host[:port]`` or ``ssh://[user@]host[:port]``; its host may itself be
+    an alias, which is resolved the same way.
+    """
+    found = resolve(profile, config_file, ssh_command=ssh_command, options=options)
+    out: list[tuple[str, int]] = []
+    for hop in found.jump:
+        text = hop.removeprefix("ssh://").rpartition("@")[2]
+        if text.startswith("["):
+            name, _close, rest = text[1:].partition("]")
+            port = rest.removeprefix(":")
+        else:
+            name, colon, port = text.rpartition(":")
+            if not colon:
+                name, port = text, ""
+        if not name or (port and not port.isdigit()):
+            continue
+        via = resolve(name, config_file, ssh_command=ssh_command, options=options)
+        pair = (via.host, int(port) if port else via.port)
+        if pair not in out:
+            out.append(pair)
+    if (found.host, found.port) not in out:
+        out.append((found.host, found.port))
+    return out

@@ -350,7 +350,13 @@ def add_dialog(
     duplicate = as_dict(state.add.get("duplicate"))
     steps = [_(step) for step in _STEPS]
     test_action = event(
-        TEST_ENDPOINT, {"token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)}
+        TEST_ENDPOINT,
+        {
+            "token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT),
+            "values": bound(ADD),
+            # Where the Test connects: the person's click approves exactly these.
+            "reaches": list(state.add.get("reaches") or []),
+        },
     )
     props: dict[str, Any] = {
         "description": _("Pick a site, then how relay reaches it. Test it, then save it."),

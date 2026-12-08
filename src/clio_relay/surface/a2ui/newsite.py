@@ -246,6 +246,32 @@ def with_alias(adapter: str, config: dict[str, Any], alias: str | None) -> dict[
     return config
 
 
+def reaches(entry: SiteEntry | None) -> list[dict[str, Any]]:
+    """Return where testing ``entry`` connects, for its button's ``reaches`` (``host``, ``port``).
+
+    CLIO lets these connections through without asking, because the person picked this
+    computer and pressed the button. Only a site reached through the person's ssh host
+    declares them; any other site's connections still ask.
+    """
+    if entry is None:
+        return []
+    adapter, config = entry.adapter, as_dict(entry.config)
+    while adapter not in SSH_REACHED:
+        start = as_dict(config.get("start"))
+        if not start:
+            return []
+        adapter, config = str(start.get("adapter") or ""), as_dict(start.get("config"))
+    alias = str(config.get("ssh_profile") or "").strip()
+    if not alias:
+        return []
+    file = config.get("ssh_config")
+    try:
+        found = ssh_hosts.reaches(alias, str(file) if file else None)
+    except (OSError, ValueError):
+        return []
+    return [{"host": host, "port": port} for host, port in found]
+
+
 def _reach(found: ssh_hosts.Destination) -> str:
     """Return where a saved host connects, as ssh reads the config: ``me@lab, port 2222``."""
     where = f"{found.user}@{found.host}"
