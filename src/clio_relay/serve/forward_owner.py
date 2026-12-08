@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from clio_relay.jobs.refusals import Refusal
+    from clio_relay.links import LinkPath
     from clio_relay.serve.store import PlanStore
 
 
@@ -49,6 +50,9 @@ class ForwardOwning:
     store: PlanStore
     plans: dict[str, ServePlan]
     forwards: dict[str, Forward]
+    link_changed: Callable[[str, LinkPath], None] | None = None
+    """Told each service's link the moment it changes (its operation id and path), so a
+    viewer and the agent see a dropped link at once rather than at the next look."""
 
     if TYPE_CHECKING:
 
@@ -85,7 +89,13 @@ class ForwardOwning:
 
             directory = self.state_dir / "serve" / "forwards" / plan.operation_id
             failed = self._failure_callback(plan.operation_id)
-            forward = Forward(plan, directory, restarted, on_failure=failed)
+            operation_id = plan.operation_id
+
+            def linked(path: LinkPath) -> None:
+                if self.link_changed is not None:
+                    self.link_changed(operation_id, path)
+
+            forward = Forward(plan, directory, restarted, on_failure=failed, on_link=linked)
             self.forwards[plan.operation_id] = forward
         if forward.task is None:
             keep_forward_fields(plan, self.store.get(plan.operation_id))

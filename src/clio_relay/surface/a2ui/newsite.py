@@ -113,6 +113,14 @@ class SavedItem:
     adapter: str
     host: saved.SshHost | None = None
     removed: dict[str, Any] | None = None
+    # When a removed endpoint was removed, in words ("removed today").
+    status: str | None = None
+
+
+# The Saved tab's groups, in order: what CLIO saved, the person's own file, removed endpoints.
+CLIO_GROUP = "Saved in CLIO"
+CONFIG_GROUP = "From ~/.ssh/config"
+REMOVED_GROUP = "Removed from relay"
 
 
 def _when(at: str, now: datetime) -> str:
@@ -144,8 +152,8 @@ def saved_items(
     mine, others = saved.known_hosts(environ)
     items: list[SavedItem] = []
     for prefix, group, hosts in (
-        (CLIO_HOST, _("Saved SSH hosts"), mine),
-        (SAVED_HOST, _("From ~/.ssh/config"), others),
+        (CLIO_HOST, _(CLIO_GROUP), mine),
+        (SAVED_HOST, _(CONFIG_GROUP), others),
     ):
         for host in hosts:
             if host.alias in used:
@@ -162,15 +170,17 @@ def saved_items(
             continue
         adapter = str(entry.get("adapter") or "")
         title = str(entry.get("name") or site_id)
-        subtitle = f"{protocol_name(adapter)}, {_when(str(item.get('at') or ''), moment)}"
+        when = _when(str(item.get("at") or ""), moment)
+        subtitle = f"{protocol_name(adapter)}, {when}"
         items.append(
             SavedItem(
                 f"{REMOVED}{index}",
                 title,
                 subtitle,
-                _("Removed from relay"),
+                _(REMOVED_GROUP),
                 adapter,
                 removed=entry,
+                status=when,
             )
         )
     return items
@@ -246,6 +256,32 @@ def with_alias(adapter: str, config: dict[str, Any], alias: str | None) -> dict[
     return config
 
 
+def reaches(entry: SiteEntry | None) -> list[dict[str, Any]]:
+    """Return where testing ``entry`` connects, for its button's ``reaches`` (``host``, ``port``).
+
+    CLIO lets these connections through without asking, because the person picked this
+    computer and pressed the button. Only a site reached through the person's ssh host
+    declares them; any other site's connections still ask.
+    """
+    if entry is None:
+        return []
+    adapter, config = entry.adapter, as_dict(entry.config)
+    while adapter not in SSH_REACHED:
+        start = as_dict(config.get("start"))
+        if not start:
+            return []
+        adapter, config = str(start.get("adapter") or ""), as_dict(start.get("config"))
+    alias = str(config.get("ssh_profile") or "").strip()
+    if not alias:
+        return []
+    file = config.get("ssh_config")
+    try:
+        found = ssh_hosts.reaches(alias, str(file) if file else None)
+    except (OSError, ValueError):
+        return []
+    return [{"host": host, "port": port} for host, port in found]
+
+
 def _reach(found: ssh_hosts.Destination) -> str:
     """Return where a saved host connects, as ssh reads the config: ``me@lab, port 2222``."""
     where = f"{found.user}@{found.host}"
@@ -253,6 +289,8 @@ def _reach(found: ssh_hosts.Destination) -> str:
         where = _("{where}, port {port}", where=where, port=found.port)
     if found.jump:
         where = _("{where}, through {jump}", where=where, jump=", ".join(found.jump))
+    elif found.proxy:
+        where = _("{where}, through a proxy command", where=where)
     return where
 
 

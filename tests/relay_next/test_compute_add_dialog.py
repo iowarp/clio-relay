@@ -24,13 +24,13 @@ from clio_relay.adapters.ssh.config import SshConfig
 from clio_relay.adapters.worker.config import WorkerConfig
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
-from clio_relay.surface.a2ui import dialog_actions, i18n, saved
+from clio_relay.surface.a2ui import dialog_actions, i18n, saved, surfaces
 from clio_relay.surface.a2ui.forms import form
 from clio_relay.surface.a2ui.newsite import build, removed_record, saved_items, shown_fields
 from clio_relay.surface.a2ui.surfaces import ADD_TABS
 from clio_relay.surface.settings import RelayPaths
 
-from .a2ui_host import Host, a2ui_client, said, toast
+from .a2ui_host import AD, Host, a2ui_client, said, toast
 
 CATALOG_TAB, SAVED_TAB, OWN_TAB = ADD_TABS
 
@@ -287,7 +287,7 @@ def test_the_saved_tab_lists_known_hosts_and_removed_endpoints(
             await host.add()
             items = host.items("add-saved-list")
             assert [item["value"] for item in items] == ["clio:mine", "host:lab"]
-            assert [item["group"] for item in items] == ["Saved SSH hosts", "From ~/.ssh/config"]
+            assert [item["group"] for item in items] == ["Saved in CLIO", "From ~/.ssh/config"]
             assert items[0]["subtitle"] == "mine.example.org"
             assert items[1]["subtitle"] == "me@lab.example.org"
             assert all(item["chips"] == ["SSH"] for item in items)
@@ -323,6 +323,78 @@ def test_the_saved_tab_lists_known_hosts_and_removed_endpoints(
             ]
 
     asyncio.run(scenario())
+
+
+def test_a_reader_on_schemas_0_9_1_gets_the_saved_table_and_a_shaded_limit(
+    relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host lab\n  HostName lab.example.org\n  User me\n  Port 2222\n"
+        "  IdentityFile C:\\Users\\me\\.ssh\\id_lab\n  ProxyJump gate\n",
+        encoding="utf-8",
+    )
+    kept = tmp_path / "clio-hosts"
+    kept.write_text("Host mine\n  HostName mine.example.org\n", encoding="utf-8")
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    monkeypatch.setenv(saved.SAVED_ENV, str(kept))
+    ad = {**AD, "clioSchemas": "0.9.1"}
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths, ad) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            picker = host.component("add-saved-list")
+            assert picker["variant"] == "table"
+            assert [column["id"] for column in picker["columns"]] == [
+                "user",
+                "address",
+                "protocol",
+                "key",
+            ]
+            assert picker["groups"] == [
+                {"title": "Saved in CLIO", "note": "Change these on the CLIO hosts page"},
+                {
+                    "title": "From ~/.ssh/config",
+                    "note": "Change these in ~/.ssh/config",
+                    "collapsed": True,
+                },
+            ]
+            lab = next(item for item in picker["items"] if item["value"] == "host:lab")
+            assert lab["cells"] == {
+                "protocol": "SSH",
+                "address": "lab.example.org:2222 via gate",
+                "user": "me",
+                "key": "id_lab",
+            }, "the key is its file name only, from a Windows path too"
+
+            await host.pick("add-site", "local")
+            await host.dialog("add-dialog", "test")
+            limit = host.component("add-s-f-spend_limit")
+            assert limit["enabled"]["call"] == "includes"
+            assert limit["enabled"]["args"] == {
+                "value": {"path": "/add/save/spend"},
+                "item": "above",
+            }
+
+    asyncio.run(scenario())
+
+    # Its own relay home: the scenario above leaves this one's dialog on its Test step.
+    fresh = RelayPaths(
+        config_dir=tmp_path / "older" / "config", state_dir=tmp_path / "older" / "state"
+    )
+
+    async def older() -> None:
+        async with a2ui_client(fresh) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            picker = host.component("add-saved-list")
+            assert "variant" not in picker and "cells" not in picker["items"][0]
+
+    asyncio.run(older())
 
 
 def test_the_add_dialog_asks_how_a_worker_is_reached(relay_paths: RelayPaths) -> None:
@@ -428,6 +500,79 @@ def test_a_saved_host_is_where_ssh_connects(
     assert built.entry is not None
     assert built.entry.address == "inner.example.org", "the token and the defaults are read"
     assert ("Connects to", "me@inner.example.org, port 2200, through gate") in built.facts
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
+def test_the_saved_rows_show_each_host_as_ssh_connects_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wildcard blocks, tokens and ProxyCommand reach the row, as they reach ssh."""
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host node-0?\n  HostName %h.example.org\n  User me\n  IdentityFile ~/.ssh/id_node\n"
+        "Host node-01\n  Port 2200\n"
+        "Host vpn\n  HostName vpn.example.org\n  ProxyCommand nc %h %p\n"
+        "Host plain\n  HostName plain.example.org\n  User me\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    monkeypatch.delenv(saved.SAVED_ENV, raising=False)
+
+    rows = {host.alias: host for host in saved.known_hosts({})[1]}
+    node = rows["node-01"]
+    assert (node.hostname, node.port, node.user, node.key) == (
+        "node-01.example.org",
+        2200,
+        "me",
+        "id_node",
+    ), "the wildcard block's HostName, User and key apply, as ssh applies them"
+    assert rows["vpn"].proxy and rows["vpn"].jump is None
+    assert rows["plain"].key is None, "OpenSSH's default identities are not a chosen key"
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
+def test_test_and_probe_say_where_they_connect_as_typed_when_pressed(
+    relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLIO asks where a pressed Test or probe connects; a host typed just before counts."""
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host inner\n  HostName inner.example.org\n  Port 2200\n  ProxyJump gate\n"
+        "Host gate\n  HostName gate.example.org\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    SiteStore(relay_paths.sites_file).add(
+        SiteEntry(id="lab", name="Lab", adapter="ssh", config={"ssh_profile": "inner"})
+    )
+    where = [{"host": "gate.example.org", "port": 22}, {"host": "inner.example.org", "port": 2200}]
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            host.set("relay-sites", "/add/tab", OWN_TAB)
+            host.set("relay-sites", "/add/own/name", "Lab box")
+            await host.pick("add-own-protocol", "ssh")
+            # Typed after the last render: the button names a tool, not a stale list.
+            host.set("relay-sites", "/add/config/ssh/ssh_profile", "inner")
+            event = host.component("add-dialog")["test"]["action"]["event"]
+            assert event["context"]["reaches"] == surfaces.REACHES
+            token = event["context"]["token"]
+            values = host.get("relay-sites", "/add")
+            found = await client.call_tool(surfaces.REACHES, {"token": token, "values": values})
+            assert found.structured_content == {"reaches": where}
+
+            _name, context = host.menu_item("lab", "test")
+            assert context["reaches"] == surfaces.REACHES
+            asked = {key: value for key, value in context.items() if key != "reaches"}
+            found = await client.call_tool(surfaces.REACHES, asked)
+            assert found.structured_content == {"reaches": where}
+
+    asyncio.run(scenario())
 
 
 CATALOG_FILE = (

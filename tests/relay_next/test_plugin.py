@@ -28,7 +28,8 @@ def test_the_shipped_catalog_is_the_components_the_page_draws_with() -> None:
     assert set(catalog["components"]) == set(COMPONENTS)
     assert set(clio["implements"]) == set(COMPONENTS)
     assert all(row["kernel"] == name for name, row in clio["implements"].items())
-    assert "openUrl" in catalog["functions"]
+    assert {"openUrl", "includes"} <= set(catalog["functions"])
+    assert {"$ref": "#/functions/includes"} in catalog["$defs"]["anyFunction"]["oneOf"]
     refs = set(re.findall(r"#/components/([\w.-]+)", json.dumps(catalog)))
     assert refs == set(COMPONENTS)
     assert (CATALOG / clio["instructions"]).is_file()

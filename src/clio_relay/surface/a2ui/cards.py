@@ -34,6 +34,7 @@ from clio_relay.surface.a2ui.surfaces import (
     probe_text,
     protocol_name,
     protocol_order,
+    reach_declaration,
     spend_options,
     status_text,
 )
@@ -178,7 +179,10 @@ def site_card(
         tree.button(
             f"{base}-probe-button",
             "Probe",
-            event(PROBE_SITE, {"token": tokens.mint(PROBE_SITE, site.id)}),
+            event(
+                PROBE_SITE,
+                {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+            ),
         )
     )
     if site.id not in state.editing:

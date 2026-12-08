@@ -71,6 +71,7 @@ def edit_form(
     pending: str = "",
     facts: Sequence[str] = (),
     in_dialog: bool = False,
+    rich: bool = False,
 ) -> str:
     """Add one endpoint's edit form and return its id; ``facts`` go under its heading.
 
@@ -81,7 +82,9 @@ def edit_form(
     children = [] if in_dialog else [tree.text(f"{base}-title", f"Edit {site.title}", "h4")]
     children += facts
     children += form_error(tree, base, errors)
-    children += field_rows(tree, f"{base}-s", EDIT_FIELDS, f"{path}/site", errors, "site.", path)
+    children += field_rows(
+        tree, f"{base}-s", EDIT_FIELDS, f"{path}/site", errors, "site.", path, rich
+    )
     children.append(tree.text(f"{base}-ways", _("Protocols"), "h5"))
     tabs: list[dict[str, str]] = []
     for name in _edit_order(site, forms, pending):

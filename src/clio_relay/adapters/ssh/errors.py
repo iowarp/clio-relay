@@ -55,6 +55,7 @@ _BEFORE_SESSION = re.compile(
 )
 _METHODS = re.compile(r"permission denied \(([^)]*)\)")
 _FINGERPRINT = re.compile(r"(SHA256:[A-Za-z0-9+/=]+)")
+_UNRESOLVED = re.compile(r"could not resolve hostname (\S+?):", re.IGNORECASE)
 _UNREADABLE_KEY = re.compile(
     r"(?:no such identity: |identity file )(\S+?)(?::| not accessible)", re.IGNORECASE
 )
@@ -209,11 +210,26 @@ def refusal(
             cause=found,
         )
     if found == "unknown_host":
+        said = next((line for line in lines if _UNRESOLVED.search(line)), last)
+        name = _UNRESOLVED.search(said)
+        missing = name.group(1).rstrip(".") if name else ""
+        alias = profile.rpartition("@")[2]
+        if missing and missing.lower() != alias.lower():
+            return Refusal(
+                RefusalReason.UNREACHABLE,
+                (
+                    f"your ssh config sends {alias} to {missing}, a name this computer can't "
+                    f"find, so ssh {alias} fails here too. If {missing} is reached through "
+                    f"another machine, add a ProxyJump line under Host {alias} in your ssh "
+                    f"config. ssh said: {said}"
+                ),
+                cause=found,
+            )
         return Refusal(
             RefusalReason.UNREACHABLE,
             (
                 f"ssh does not know the host {profile}: it is neither a Host in your ssh "
-                f"config nor a name DNS can find. ssh said: {last}"
+                f"config nor a name DNS can find. ssh said: {said}"
             ),
             cause=found,
         )

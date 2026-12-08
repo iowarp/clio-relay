@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1 (2026-12-08)
+
+### What an agent can do through relay
+
+- See a service's link drop the moment it happens. A live service's job card
+  carries `link` (`up`, `reconnecting`, `down` or `starting`, with `since`),
+  and relay announces the job's resource when it changes, for ssh, stcp and
+  xtcp alike. A drop of the desktop's own hop reads `reconnecting`.
+- Keep a view in its tab across a drop. The desktop port does not change, and
+  docs/mcp-tasks.md says how a viewer shows it stale and connects again in
+  place.
+
+### Fixed
+
+- The ssh forwarder connects again by itself when its ssh connection drops,
+  keeping its desktop ports bound, instead of ending the forward.
+
 ## 2.0.0
 
 Relay 2.0 is a rewrite. It is a standard MCP server that any agent can use,

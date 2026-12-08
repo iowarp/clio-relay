@@ -124,6 +124,28 @@ def test_an_unknown_host_key_asks_for_one_manual_connection() -> None:
     assert "ssh fx" in refused.message
 
 
+def test_a_host_whose_address_has_no_name_says_so_and_quotes_ssh() -> None:
+    """A Host whose HostName DNS can't find is not an unknown Host."""
+    stderr = (
+        "ssh: Could not resolve hostname inner: No such host is known.\n"
+        "relay's proxy http://127.0.0.1:1 did not open inner:22, so relay dialed directly\n"
+    )
+    refused = errors.refusal(
+        stderr, 255, profile="lab-node", who="lab-node", what="describe", sign_in=False
+    )
+    assert refused is not None and refused.data["cause"] == "unknown_host"
+    assert "neither a Host" not in refused.message
+    assert "your ssh config sends lab-node to inner" in refused.message
+    assert "ProxyJump" in refused.message
+    assert refused.message.endswith(
+        "ssh said: ssh: Could not resolve hostname inner: No such host is known."
+    )
+    assert (
+        "neither a Host"
+        in _refuse("ssh: Could not resolve hostname fx: Name or service not known\n").message
+    )
+
+
 def test_a_code_site_needs_sign_in_only_when_relay_can_ask() -> None:
     refused = _refuse(CODE_SITE)
     assert refused.reason == RefusalReason.INTERACTIVE_AUTH_REQUIRED

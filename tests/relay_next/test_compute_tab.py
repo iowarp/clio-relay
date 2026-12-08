@@ -18,6 +18,7 @@ from clio_relay.sites.store import SiteStore
 from clio_relay.surface.a2ui import ACTIONS, BASIC_CATALOG_ID, RELAY_CATALOG_ID, TAB_URI
 from clio_relay.surface.a2ui.components import COMPONENTS
 from clio_relay.surface.a2ui.forms import form
+from clio_relay.surface.a2ui.surfaces import REACHES
 from clio_relay.surface.a2ui.values import sentence
 from clio_relay.surface.server import create_server
 from clio_relay.surface.service import RelayService
@@ -51,8 +52,8 @@ def test_a2ui_clients_see_app_only_tools_that_refuse_without_a_token(
     async def scenario() -> None:
         async with basic_client(relay_paths) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
-            assert set(tools) == TOOLS | set(ACTIONS)
-            for name in ACTIONS:
+            assert set(tools) == TOOLS | set(ACTIONS) | {REACHES}
+            for name in (*ACTIONS, REACHES):
                 assert (tools[name].meta or {}).get("ui", {}).get("visibility") == ["app"]
             for name in TOOLS:
                 assert "visibility" not in (tools[name].meta or {}).get("ui", {})

@@ -31,6 +31,7 @@ from clio_relay.surface.a2ui.newsite import (
     build,
     draft_key,
     own_alias,
+    reaches,
     ready_line,
     removed_record,
     saved_items,
@@ -183,6 +184,19 @@ class DialogActions:
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
         return _outcome(True)
+
+    def where_tested(self, values: dict[str, Any], row: str = "") -> list[dict[str, Any]]:
+        """Return where Test connects for the draft in ``values``, or a probe of ``row``.
+
+        CLIO asks this when the person presses the button (:data:`REACHES`), so a host
+        typed just before is covered. It reads ``ssh -G`` and connects nowhere.
+        """
+        try:
+            if row:
+                return reaches(self.service.sites.get(row))
+            return reaches(self._build(clean_draft(values)).entry)
+        except (Refusal, ValueError, OSError):
+            return []
 
     def _prefill_alias(self, draft: dict[str, Any]) -> None:
         """Fill the chosen protocol's ssh host with the person's own alias for the site."""

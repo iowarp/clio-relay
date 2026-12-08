@@ -19,7 +19,8 @@ from clio_relay.adapters.hooks import ASK_META, CHOICE_META, ask_text
 from clio_relay.jobs.handles import JobHandle
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
-from clio_relay.surface import confirm, held_services, job_card
+from clio_relay.links import LinkEvent, LinkPath
+from clio_relay.surface import confirm, held_services, job_card, job_watch
 from clio_relay.surface.server import RelayServer, create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
@@ -480,6 +481,51 @@ def test_the_revision_rises_with_a_change_that_keeps_the_state(relay_paths: Rela
         meta = status.model_dump(by_alias=True, mode="json", exclude_none=True)["_meta"]
         assert meta[job_card.JOB_META]["revision"] == card["revision"]
         await service.cancel(operation_id)
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_services_link_reaches_its_card_the_moment_it_changes(relay_paths: RelayPaths) -> None:
+    add_site(relay_paths)
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        record = OperationRecord(
+            operation_id="op_view",
+            kind="serve",
+            site="fx",
+            adapter="fixture",
+            spec={"job": {"executable": "pvserver"}},
+            spec_digest="d",
+            state=OperationState.RUNNING,
+            caller=service.caller(),
+            result={"endpoint": {"local_port": 11111}},
+        )
+        service.operations.put(record.operation_id, record)
+        first = job_card.snapshot(service, service.operation("op_view"))
+        assert first is not None and first["link"] is None
+
+        lost = LinkPath(
+            requested="stcp",
+            carrying="stcp",
+            state="reconnecting",
+            since="2030-01-01T00:00:00.000Z",
+            event=LinkEvent(at="2030-01-01T00:00:00.000Z", error="lost the rendezvous host"),
+        )
+        job_watch.link_changed(service, "op_view", lost)
+        card = job_card.snapshot(service, service.operation("op_view"))
+        assert card is not None and card["revision"] > first["revision"]
+        assert card["link"]["state"] == "reconnecting"
+        assert card["link"]["since"] == "2030-01-01T00:00:00.000Z"
+        assert "connecting again on the same desktop port" in card["link"]["note"]
+
+        back = lost.model_copy(update={"state": "up", "since": "2030-01-01T00:00:09.000Z"})
+        job_watch.link_changed(service, "op_view", back)
+        again = job_card.snapshot(service, service.operation("op_view"))
+        assert again is not None and again["link"]["state"] == "up"
+        endpoint = (service.operation("op_view").result or {})["endpoint"]
+        assert endpoint["local_port"] == 11111
         await service.close()
 
     asyncio.run(scenario())

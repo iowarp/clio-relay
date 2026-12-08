@@ -57,6 +57,7 @@ from clio_relay.surface.a2ui.surfaces import (
     probe_text,
     protocol_label,
     protocol_order,
+    reach_declaration,
     site_label,
     spend_options,
 )
@@ -180,7 +181,10 @@ def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
         {
             "id": "test",
             "label": _("Test"),
-            "action": event(PROBE_SITE, {"token": tokens.mint(PROBE_SITE, site.id)}),
+            "action": event(
+                PROBE_SITE,
+                {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+            ),
         },
         {
             "id": "edit",
@@ -281,7 +285,7 @@ def endpoints_surface(
     }
     editing = _open_view(views, state, EDIT_DIALOG)
     if editing is not None:
-        children.append(edit_dialog(tree, editing, state, forms, tokens))
+        children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
         data["drafts"][editing.site.id] = edit_data(editing, state, forms)
     signing = _open_view(views, state, SIGN_IN_DIALOG)
     link = state.links.get(signing.site.id) if signing is not None else None

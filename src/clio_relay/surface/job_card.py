@@ -568,6 +568,21 @@ def _health(
     return {"state": "ok", "reason": None, "message": None, "since": None}
 
 
+def _link(record: OperationRecord) -> dict[str, Any] | None:
+    """A live service's link, as its forward last saw it: whether its desktop port
+    reaches the service now (``up``, ``reconnecting``, ``down``) and since when."""
+    if record.kind != "serve" or record.state.final:
+        return None
+    endpoint = (record.result or {}).get("endpoint")
+    if not isinstance(endpoint, dict):
+        return None
+    link = cast(dict[str, Any], endpoint).get("link")
+    if not isinstance(link, dict):
+        return None
+    keys = ("requested", "carrying", "state", "since", "note", "event")
+    return {key: cast(dict[str, Any], link).get(key) for key in keys}
+
+
 def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:
     """Return the operation's job card, or ``None`` for an operation that is not a job."""
     if record.kind not in ("run", "serve", "install"):
@@ -619,6 +634,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "bound_ended_at": (record.result or {}).get("bound_ended_at")
         if record.kind == "serve"
         else None,
+        "link": _link(record),
         "queue": (
             {
                 "reason": queue.get("reason"),
@@ -718,6 +734,7 @@ def command_snapshot(
         "started_at": None,
         "ended_at": None,
         "bound_ended_at": None,
+        "link": None,
         "queue": None,
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,
