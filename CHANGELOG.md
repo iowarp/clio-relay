@@ -1,0 +1,59 @@
+# Changelog
+
+## 2.0.0
+
+Relay 2.0 is a rewrite. It is a standard MCP server that any agent can use,
+and a command line for people. Sites replace 1.x's clusters, and adapters
+replace its fixed desktop, worker and relay-host roles.
+
+### What an agent can do through relay
+
+- Work on any site through the same verbs: `describe`, `run`, `exec`,
+  `files` and `serve`, plus `install`, `cancel` and `packages`. Read-only
+  variants (`exec_read`, `files_read`, `packages_read`) let a client allow
+  reads without allowing changes.
+- Reach a site its own way: this machine, ssh (with or without a batch
+  scheduler), a relay worker on the cluster behind a rendezvous host (frp
+  `stcp`, or a direct `xtcp` path that falls back to `stcp`), Tapis, Globus
+  Compute, the IRI Facility API, or SkyPilot. One link factory picks and
+  holds the link.
+- Run and follow jobs as MCP tasks: progress, leave and come back, and answer
+  a site's questions (a one-time code, a sign-in, a spend approval) inside the
+  task. Clients without tasks follow an operation id with `describe`.
+- Install and run JARVIS packages. Relay sets up a site's JARVIS root
+  (jarvis-cd and clio-jarvis at a pinned version), plans each run, and shows
+  the sealed plan before anything spends an allocation. A yes submits exactly
+  that plan.
+- Size runs from the site's own facts. `describe` reads the scheduler's
+  partitions and the site's resource graph through one shared path, and
+  `site_fact` records a fact the person confirms about a node.
+- Move files the same way on every site, with resumable chunks for large ones.
+- Start a long-running service and forward its ports with `clio-relay connect`.
+- Follow a job's checkpoints, health, logs and end in typed fields on its
+  card, and cancel a job or stop a service cleanly.
+
+### For people
+
+- Sites live in `sites.yaml`. Add one from the catalog
+  (`clio-relay site add-from-catalog`) or describe your own.
+- Guarded sites run only reviewed packages and ask before they spend an
+  allocation. One review in flight per package and site.
+- `clio-relay asks` lists and answers what a site asks, from a terminal.
+- CLIO's Compute page manages sites, sign-ins and defaults through relay's
+  A2UI surface, in English, Greek, Spanish and Japanese.
+
+### For adapter authors
+
+- An adapter is one Python class in your own package, registered by an entry
+  point. The adapter template and conformance kit prove it works without
+  changing relay. See [adding a machine or an adapter](docs/adding-an-adapter.md).
+
+### Removed
+
+- The 1.x commands and roles: `cluster`, `session`, `remote-mcp`, the
+  filesystem queue and `clio-core` boundary, gateway sessions, the release
+  gate and the bootstrap scripts. Re-add each 1.x cluster as a site.
+
+## 1.6.8
+
+The last 1.x release. See its tag for details.
