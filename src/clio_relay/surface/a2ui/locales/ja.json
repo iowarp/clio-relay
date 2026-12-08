@@ -282,6 +282,7 @@
   "removed yesterday": "昨日削除",
   "ssh ConnectTimeout": "ssh の ConnectTimeout",
   "{host} via {jump}": "{jump} 経由で {host}",
+  "{host} through a proxy command": "プロキシコマンド経由で {host}",
   "{label} (default)": "{label} (既定)",
   "{label} (required)": "{label} (必須)",
   "{names} or {last}": "{names} または {last}",
@@ -292,5 +293,6 @@
   "{protocol}, {tenant} tenant": "{protocol}、{tenant} テナント",
   "{seconds} s": "{seconds} 秒",
   "{where}, port {port}": "{where}、ポート {port}",
+  "{where}, through a proxy command": "{where}、プロキシコマンド経由",
   "{where}, through {jump}": "{where}、{jump} 経由"
 }

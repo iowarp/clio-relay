@@ -215,6 +215,8 @@ def _saved_cells(item: SavedItem) -> dict[str, str]:
             where = f"{where}:{host.port}"
         if host.jump:
             where = _("{host} via {jump}", host=where, jump=host.jump)
+        elif host.proxy:
+            where = _("{host} through a proxy command", host=where)
         cells["address"] = where
         if host.user:
             cells["user"] = host.user

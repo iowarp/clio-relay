@@ -3,7 +3,8 @@
 :func:`hosts` lists the config and every file it ``Include``s; it runs nothing.
 Patterns (``*``, ``?``, ``!``) are not hosts, so they are left out. Where one
 profile goes (:func:`resolve`) is what the person's ``ssh -G`` says, so a site's
-address is the one its connection reaches.
+address is the one its connection reaches; :func:`as_ssh_reads` gives a whole
+list that way.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ import os
 import subprocess
 import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from clio_relay import programs
@@ -36,6 +39,8 @@ class SshHost:
     port: int | None = None
     key: str | None = None
     jump: str | None = None
+    proxy: bool = False
+    """Whether ssh reaches the host through a ``ProxyCommand``."""
 
 
 _READ = ("hostname", "user", "port", "identityfile", "proxyjump")
@@ -163,12 +168,20 @@ def hosts(path: Path, seen: set[Path] | None = None) -> list[SshHost]:
 
 @dataclass(frozen=True)
 class Destination:
-    """Where ``ssh <profile>`` goes: the host (lowercase, no trailing dot), user, port, jumps."""
+    """Where ``ssh <profile>`` goes: the host (lowercase, no trailing dot), user, port, jumps.
+
+    ``proxy`` says a ``ProxyCommand`` carries the connection, and ``keys`` are the
+    identity files ssh would offer. ``by_ssh`` is false when ssh could not be asked and
+    the config was read here instead.
+    """
 
     host: str
     user: str
     port: int = 22
     jump: tuple[str, ...] = ()
+    proxy: bool = False
+    keys: tuple[str, ...] = ()
+    by_ssh: bool = True
 
 
 _FRESH_S = 30.0
@@ -234,11 +247,14 @@ def _by_ssh(
         return None
     port = (values.get("port") or ["22"])[0]
     jump = (values.get("proxyjump") or ["none"])[0]
+    proxy = (values.get("proxycommand") or ["none"])[0]
     return Destination(
         host=host,
         user=(values.get("user") or [""])[0] or getpass.getuser(),
         port=int(port) if port.isdigit() else 22,
         jump=() if jump.lower() == "none" else tuple(hop.strip() for hop in jump.split(",")),
+        proxy=proxy.lower() != "none",
+        keys=tuple(values.get("identityfile") or ()),
     )
 
 
@@ -247,8 +263,52 @@ def _by_file(profile: str, path: Path) -> Destination:
     found = next((host for host in hosts(path) if host.alias == alias), None)
     hostname = (found.hostname if found and found.hostname else alias).strip().lower()
     return Destination(
-        hostname.rstrip("."), user or (found.user if found else None) or getpass.getuser()
+        hostname.rstrip("."),
+        user or (found.user if found else None) or getpass.getuser(),
+        by_ssh=False,
     )
+
+
+# The identities OpenSSH offers when the config names none; ssh -G always lists them.
+_DEFAULT_KEYS = frozenset(
+    ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss", "id_dsa")
+)
+_WORKERS = 8
+
+
+def _as_read(host: SshHost, config_file: str | None) -> SshHost:
+    try:
+        found = resolve(host.alias, config_file)
+    except (OSError, ValueError):
+        return host
+    if not found.by_ssh:
+        return host
+    named = (os.path.basename(key.replace("\\", "/")) for key in found.keys)
+    key = host.key or next((name for name in named if name not in _DEFAULT_KEYS), None)
+    return SshHost(
+        alias=host.alias,
+        hostname=found.host,
+        user=found.user,
+        port=found.port,
+        key=key,
+        jump=", ".join(found.jump) or None,
+        proxy=found.proxy,
+    )
+
+
+def as_ssh_reads(listed: Sequence[SshHost], config_file: str | None = None) -> list[SshHost]:
+    """Return ``listed`` as ``ssh <alias>`` would connect to each, through ``ssh -G``.
+
+    A host's own block is only part of its config: wildcard ``Host`` and ``Match``
+    blocks, ``%h`` tokens and ``ProxyCommand`` change where it goes, and only ssh
+    applies them the way a connection does. A host ssh cannot resolve keeps what its
+    own block says. ``config_file`` is the file the aliases come from, when it is not
+    ``~/.ssh/config``.
+    """
+    if not listed:
+        return []
+    with ThreadPoolExecutor(max_workers=min(_WORKERS, len(listed))) as pool:
+        return list(pool.map(partial(_as_read, config_file=config_file), listed))
 
 
 def destination(

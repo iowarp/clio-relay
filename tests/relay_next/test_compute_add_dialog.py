@@ -498,6 +498,35 @@ def test_a_saved_host_is_where_ssh_connects(
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
+def test_the_saved_rows_show_each_host_as_ssh_connects_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wildcard blocks, tokens and ProxyCommand reach the row, as they reach ssh."""
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host node-0?\n  HostName %h.example.org\n  User me\n  IdentityFile ~/.ssh/id_node\n"
+        "Host node-01\n  Port 2200\n"
+        "Host vpn\n  HostName vpn.example.org\n  ProxyCommand nc %h %p\n"
+        "Host plain\n  HostName plain.example.org\n  User me\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    monkeypatch.delenv(saved.SAVED_ENV, raising=False)
+
+    rows = {host.alias: host for host in saved.known_hosts({})[1]}
+    node = rows["node-01"]
+    assert (node.hostname, node.port, node.user, node.key) == (
+        "node-01.example.org",
+        2200,
+        "me",
+        "id_node",
+    ), "the wildcard block's HostName, User and key apply, as ssh applies them"
+    assert rows["vpn"].proxy and rows["vpn"].jump is None
+    assert rows["plain"].key is None, "OpenSSH's default identities are not a chosen key"
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
 def test_test_and_probe_say_where_they_connect_as_typed_when_pressed(
     relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
