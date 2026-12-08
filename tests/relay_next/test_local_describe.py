@@ -22,8 +22,8 @@ SECTIONS = (
     "@@scheduler slurm\n@@host login1\n@@cpus 40\n"
     "@@queues\ncompute\ndebug\n"
     "@@sinfo\n"
-    "compute*|up|17/5/0/22|2-00:00:00|40|47759|(null)|2|10|2|1-infinite\n"
-    "debug|up|4/2/0/6|4-00:00:00|40|47661+|(null)|2|10|2|2-4\n"
+    "compute*|up|17/5/0/22|2-00:00:00|40|47759|(null)|1-infinite\n"
+    "debug|up|4/2/0/6|4-00:00:00|40|47661+|(null)|2-4\n"
     "@@graph_path /home/me/.jarvis/resource_graph.yaml\n@@graph_source site\n"
     "@@nosched\n"
 )

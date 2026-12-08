@@ -76,7 +76,8 @@ def test_unset_takes_the_sites_variable_before_the_homes_own_graph() -> None:
 
 def test_collect_beside_the_sites_graph_proposes_and_confirm_writes_one_section() -> None:
     collect = scripts.graph_collect_command(HOME, "slurm")[2]
-    assert "exit 64" not in collect
+    # Collecting beside a published graph is never refused; only a bad queue name exits 64.
+    assert all("exit 64" not in line or "not a queue name" in line for line in collect.splitlines())
     assert "@@graph_source $GS" in scripts.graph_script(HOME)
     assert "rg proposals +json" in scripts.graph_script(HOME)
     confirm = scripts.graph_confirm_command(HOME, "net", "collector")
@@ -107,7 +108,7 @@ def test_every_jarvis_call_exports_the_published_graph() -> None:
     assert expected in collect and 'mkdir -p "$SH"' in collect
     assert 'JARVIS_RESOURCE_GRAPH="$JG" JARVIS_SITE_HOME="$SH"' in collect
     # Relay's own collection package stays under the site home.
-    assert f"S={HOME}/jarvis-cd/site;" in collect
+    assert f"S={HOME}/jarvis-cd/site\n" in collect
 
 
 @pytest.mark.skipif(shutil.which("sh") is None or os.name == "nt", reason="POSIX shell")

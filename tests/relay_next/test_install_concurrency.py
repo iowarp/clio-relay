@@ -225,6 +225,7 @@ FAKE_UV = r"""#!/bin/bash
 [ "$1 $2" = "tool install" ] || exit 1
 echo build >> "$FAKE_BUILDS"
 sleep 1
+mkdir -p "$UV_TOOL_BIN_DIR"
 cat > "$UV_TOOL_BIN_DIR/jarvis" <<'JARVIS'
 #!/bin/bash
 echo "$*" >> "$FAKE_BUILDS.jarvis"

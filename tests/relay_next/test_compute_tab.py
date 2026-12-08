@@ -305,11 +305,12 @@ def test_a_site_that_cannot_be_read_leaves_the_others(
             raise RuntimeError("no keyring")
         return await real(service, site)
 
-    async def probe(self: Any, site_id: str, values: dict[str, Any]) -> Any:
+    async def probe(self: Any, site_id: str) -> Any:
         raise RuntimeError("probe blew up")
 
     monkeypatch.setattr(tab_module, "site_status", status)
-    monkeypatch.setattr(tab_module.ComputeTab, "probe_site", probe)
+    # The probe reaches the site before the tab's lock (probe_first).
+    monkeypatch.setattr(tab_module.ComputeTab, "probe_first", probe)
 
     async def scenario() -> None:
         async with basic_client(relay_paths) as client:

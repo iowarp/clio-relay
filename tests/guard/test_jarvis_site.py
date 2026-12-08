@@ -136,8 +136,9 @@ def test_a_missing_jarvis_says_whose_it_is() -> None:
     assert stale.data["pin"] == "a" * 40 + " f38ecb74abcd"
     assert stale.data["installable"] == JARVIS_PIN
     assert stale.message.startswith(
-        "JARVIS is on lab at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd; relay "
-        "updates it to jarvis-cd bbbbbbbb with clio-jarvis dae7f4d8abcd. "
+        "lab has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at this "
+        "relay's jarvis-cd bbbbbbbb with clio-jarvis dae7f4d8abcd; relay sets its own up "
+        "beside it and leaves that one as it is. "
     )
     absent = missing_jarvis('{"missing":"jarvis","tried":"/h/j"}', site="lab")
     assert absent.reason == RefusalReason.ADAPTER_UNAVAILABLE
@@ -668,7 +669,8 @@ def test_site_level_jarvis_calls_use_the_set_up_site_root_without_builtin() -> N
             "describe": graph_script(home, jarvis),
         }
         for name, script in scripts.items():
-            assert "R=/home/me/.clio-relay/jarvis\n" in script, name
+            assert 'R="$C/root"; JB="$C/bin/jarvis"\n' in script, name
+            assert "R=/home/me/.clio-relay/jarvis; JB=" in script, name
             assert '[ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]' in script, name
             assert " init " not in script and "repo remove builtin" not in script, name
             assert "export JARVIS_NO_BUILTIN=1\n" in script, name
