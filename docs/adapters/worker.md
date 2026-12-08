@@ -128,7 +128,7 @@ When the desktop's own hop drops (relay lost its session with frps, or the ssh
 forwarder lost its connection), the state is `reconnecting` instead, with
 `since` set to when it dropped, while relay connects again on the same desktop
 port. The ssh forwarder keeps its ports bound and connects again by itself,
-waiting 1 s, then longer, up to 30 s between tries. The gap ends when relay
+waiting 1 s, then longer, up to 10 s between tries. The gap ends when relay
 logs in to frps again, or the ssh connection is back.
 
 An `ssh` link reaches the login node relay placed the worker on. If

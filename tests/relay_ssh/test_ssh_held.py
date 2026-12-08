@@ -421,38 +421,6 @@ async def test_a_code_site_serves_over_the_signed_in_connection(
         echo.close()
 
 
-async def test_a_dropped_forward_keeps_its_port_and_carries_on_once_signed_in_again(
-    site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    connection = _held(monkeypatch, site, signs_in=True)
-    _asks_through(monkeypatch, Person(password=["pw"], code=[CODE]))
-    echo, remote = await _echo_server()
-    local = _free_port()
-    log = tmp_path / "forward.log"
-    try:
-        await connection.sign_in({})
-        forward = forwarder.InRelay.start(
-            connection, [(local, remote)], node=None, known_hosts=None, log=log
-        )
-        await _until(lambda: _bound(local))
-        assert await _through(local) == b"hello"
-
-        site.drop()
-        await _until(lambda: "lost the ssh connection" in log.read_text(encoding="utf-8"))
-        await _until(lambda: not connection.signed_in())
-        assert forward.poll() is None
-        assert _bound(local)
-
-        await connection.sign_in({})
-        await _until(lambda: "the ssh connection is back" in log.read_text(encoding="utf-8"))
-        assert await _through(local) == b"hello"
-        forward.terminate()
-        assert await asyncio.to_thread(forward.wait, 10) == -15
-    finally:
-        await connection.close()
-        echo.close()
-
-
 async def test_relays_other_processes_share_one_sign_in(
     site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

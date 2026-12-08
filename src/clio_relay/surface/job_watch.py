@@ -59,9 +59,11 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
     _ANNOUNCE[service] = changes
     service.operations.on_change = lambda record: _announce(service, record)
     if hasattr(service.serve_hook, "link_changed"):
-        cast(Any, service.serve_hook).link_changed = lambda operation_id, path: link_changed(
-            service, operation_id, path
-        )
+
+        def on_link(operation_id: str, path: LinkPath) -> None:
+            link_changed(service, operation_id, path)
+
+        cast(Any, service.serve_hook).link_changed = on_link
 
     @server.resource(
         job_card.JOB_URI,
@@ -91,10 +93,13 @@ def link_changed(service: RelayService, operation_id: str, path: LinkPath) -> No
             return
         result = dict(record.result or {})
         endpoint = result.get("endpoint")
-        link = path.model_dump(mode="json")
-        if not isinstance(endpoint, dict) or endpoint.get("link") == link:
+        if not isinstance(endpoint, dict):
             return
-        result["endpoint"] = {**cast(dict[str, Any], endpoint), "link": link}
+        endpoint = cast(dict[str, Any], endpoint)
+        link = path.model_dump(mode="json")
+        if endpoint.get("link") == link:
+            return
+        result["endpoint"] = {**endpoint, "link": link}
         record.result = result
         service.operations.put(operation_id, record)
 

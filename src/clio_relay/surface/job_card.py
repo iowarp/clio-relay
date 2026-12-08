@@ -574,7 +574,9 @@ def _link(record: OperationRecord) -> dict[str, Any] | None:
     if record.kind != "serve" or record.state.final:
         return None
     endpoint = (record.result or {}).get("endpoint")
-    link = endpoint.get("link") if isinstance(endpoint, dict) else None
+    if not isinstance(endpoint, dict):
+        return None
+    link = cast(dict[str, Any], endpoint).get("link")
     if not isinstance(link, dict):
         return None
     keys = ("requested", "carrying", "state", "since", "note", "event")

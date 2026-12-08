@@ -21,22 +21,16 @@ import contextlib
 import os
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from clio_relay import programs
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.links import (
-    DEFAULT_WAIT_S,
     FrpRoute,
-    LinkEvent,
     LinkPath,
     LinkPort,
-    LinkProtocol,
     LinkSpec,
-    LinkState,
-    PathReader,
     SshRoute,
     launch,
 )
@@ -47,6 +41,7 @@ from clio_relay.serve.forward_exit import (
     port_state,
     port_unusable,
 )
+from clio_relay.serve.forward_link import LinkLog, reader_for
 from clio_relay.serve.forward_lock import ForwardLock
 from clio_relay.serve.forward_pid import is_ours as _is_ours
 from clio_relay.serve.plan import ServePlan, free_loopback_port
@@ -137,10 +132,6 @@ def forward_marker(plan: ServePlan, directory: Path) -> str:
     return f"127.0.0.1:{plan.ports[0].local_port}:127.0.0.1"
 
 
-def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def mark_closed(directory: Path) -> Path:
     """Mark a forward closed, so no relay process's watcher starts it again."""
     with contextlib.suppress(OSError):
@@ -211,12 +202,7 @@ class Forward:
         self.lock = ForwardLock(directory)
         self.elsewhere = False
         """Another live relay process runs this forward; this one leaves it be."""
-        self._reader: PathReader | None = None
-        self._read_to = 0
-        self._tail = b""
-        self._state: LinkState | None = None
-        self._since: str | None = None
-        self._pushed: tuple[LinkState, str | None, LinkEvent | None] | None = None
+        self.link_log = LinkLog(directory / "forward.log", lambda: reader_for(self.plan))
 
     def alive(self) -> bool:
         """Return whether this relay process started the forward and it still runs."""
@@ -260,66 +246,14 @@ class Forward:
         return lines[-1] if lines else None
 
     def path(self) -> LinkPath:
-        """Return which protocol carries the forward's connections and whether it is up.
-
-        Read from the forward's log as it grows. A forward that held its ports and
-        lost them (its process is starting again) is ``reconnecting``; ``since`` is
-        when the state began, as the log says or else when relay first saw it.
-        """
-        if self.failure is not None:
-            state: LinkState = "down"
-        elif self.serving():
-            state = "up"
-        else:
-            state = "reconnecting" if self.held else "starting"
-        path = self._read().path(state)
-        if path.state != self._state:
-            self._state = path.state
-            self._since = path.since or _now()
-        return path.model_copy(update={"since": path.since or self._since})
-
-    def _read(self) -> PathReader:
-        """Feed the log's new whole lines to the forward's reader; start over if it shrank."""
-        try:
-            size = self.log_path.stat().st_size
-        except OSError:
-            size = 0
-        if self._reader is None or size < self._read_to:
-            rendezvous = self.plan.rendezvous
-            if self.plan.mode == "ssh":
-                protocol: LinkProtocol = "ssh"
-            else:
-                protocol = "xtcp" if rendezvous is not None and rendezvous.direct else "stcp"
-            wait_s = rendezvous.direct_wait_s if rendezvous is not None else DEFAULT_WAIT_S
-            self._reader = PathReader(protocol, wait_s=wait_s)
-            self._read_to, self._tail = 0, b""
-        if size > self._read_to:
-            try:
-                with self.log_path.open("rb") as handle:
-                    handle.seek(self._read_to)
-                    data = handle.read(size - self._read_to)
-            except OSError:
-                data = b""
-            self._read_to += len(data)
-            *whole, self._tail = (self._tail + data).split(b"\n")
-            for line in whole:
-                self._reader.feed(line.decode("utf-8", errors="replace").rstrip("\r"))
-        return self._reader
+        """Return which protocol carries the forward's connections and whether it is up."""
+        failed, held = self.failure is not None, self.held
+        return self.link_log.path(failed=failed, serving=self.serving(), held=held)
 
     def _push(self) -> None:
         """Tell ``on_link`` the link's path when its state, start or gap has changed."""
-        if self.on_link is None or self.closing:
-            return
-        path = self.path()
-        key = (path.state, path.since, path.event)
-        if key == self._pushed:
-            return
-        try:
-            self.on_link(path)
-        except Exception as exc:  # the watcher keeps the port whatever a listener does
-            self._log(f"could not report the link's state yet: {exc}")
-            return
-        self._pushed = key
+        if self.on_link is not None and not self.closing:
+            self.link_log.push(self.path(), self.on_link, self._log)
 
     def direct_note(self) -> str | None:
         """Return which path an XTCP forward is on, or None when it is not direct."""
