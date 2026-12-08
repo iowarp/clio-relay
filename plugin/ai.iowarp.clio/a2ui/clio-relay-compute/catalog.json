@@ -461,6 +461,10 @@
             "validationRegexp": {
               "type": "string",
               "description": "A regular expression used for client-side validation of the input."
+            },
+            "enabled": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicBoolean",
+              "description": "Whether the field can be edited; shaded when false. Bind it, or compute it, to switch a field on with another choice."
             }
           },
           "required": [
@@ -1278,7 +1282,7 @@
         },
         {
           "type": "object",
-          "description": "CLIO's picker: a searchable list, or a compact select, of items with a title, subtitle and chips.",
+          "description": "CLIO's picker: a searchable list, a compact select, or a sortable table of items with a title, subtitle and chips.",
           "properties": {
             "component": {
               "const": "clio.picker.v1"
@@ -1337,6 +1341,17 @@
                   "group": {
                     "type": "string",
                     "description": "Items with the same group sit under one heading, in order."
+                  },
+                  "cells": {
+                    "type": "object",
+                    "description": "The table variant's cells, keyed by column id.",
+                    "maxProperties": 8,
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z0-9_-]{1,32}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -1350,7 +1365,8 @@
               "type": "string",
               "enum": [
                 "list",
-                "select"
+                "select",
+                "table"
               ]
             },
             "empty": {
@@ -1359,6 +1375,61 @@
             "onPick": {
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action",
               "description": "Fired on a pick, with {value} merged into its context."
+            },
+            "columns": {
+              "type": "array",
+              "description": "The table variant's columns, after the title column.",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,32}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "filter": {
+                    "type": "boolean",
+                    "description": "Offer a filter by this column's values."
+                  }
+                }
+              }
+            },
+            "groups": {
+              "type": "array",
+              "description": "Group headings in order, with a note and a start state.",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The group items name in their group."
+                  },
+                  "note": {
+                    "type": "string",
+                    "description": "A line under the heading."
+                  },
+                  "collapsed": {
+                    "type": "boolean",
+                    "description": "Starts closed; a search or filter that matches inside opens it."
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -1367,6 +1438,30 @@
             "items",
             "value"
           ]
+        },
+        {
+          "if": {
+            "required": [
+              "variant"
+            ],
+            "properties": {
+              "variant": {
+                "const": "table"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "columns"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "columns"
+              ]
+            }
+          }
         }
       ],
       "unevaluatedProperties": false
@@ -1893,6 +1988,48 @@
         "args"
       ],
       "unevaluatedProperties": false
+    },
+    "includes": {
+      "description": "True when value equals item, or when value is a list that contains item: for example whether a choice is picked.",
+      "properties": {
+        "args": {
+          "properties": {
+            "item": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
+              "description": "The string to look for."
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicStringList"
+                }
+              ],
+              "description": "A string or a list of strings, usually bound."
+            }
+          },
+          "required": [
+            "value",
+            "item"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "call": {
+          "const": "includes"
+        },
+        "returnType": {
+          "const": "boolean"
+        }
+      },
+      "required": [
+        "call",
+        "args"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
     }
   },
   "$defs": {
@@ -2017,6 +2154,9 @@
         },
         {
           "$ref": "#/functions/not"
+        },
+        {
+          "$ref": "#/functions/includes"
         }
       ]
     }

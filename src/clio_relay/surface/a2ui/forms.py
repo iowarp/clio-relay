@@ -84,6 +84,9 @@ class Field:
     default: Any = None
     # An optional setting the add dialog asks for too (``ASK_WHEN_ADDED``).
     asked: bool = False
+    # A sibling choice and the value it must hold for this field to apply; until then a
+    # reader that knows ``enabled`` (schemas 0.9.1) shows the field shaded.
+    enabled_when: tuple[str, str] | None = None
 
     def option_labels(self) -> list[dict[str, str]]:
         """Return the choice's options as ChoicePicker options."""
@@ -278,15 +281,25 @@ def field_components(
     path: str,
     error: str | None,
     check_path: str | None = None,
+    rich: bool = False,
 ) -> list[str]:
     """Add one form field, its help and its error, and return their ids.
 
     Each field shows its own error, through a check bound to ``check_path``
     that the form's data sets false. Without a ``check_path`` the error is a caption.
+    ``rich`` is a reader on schemas 0.9.1 or later, which knows a TextField's ``enabled``.
     """
     label = _("{label} (required)", label=_(item.label)) if item.required else _(item.label)
     value = bound(path)
     checks = error_checks(error, check_path)
+    enabled: dict[str, Any] = {}
+    if rich and item.enabled_when and item.kind not in ("bool", "choice"):
+        other, wanted = item.enabled_when
+        enabled["enabled"] = {
+            "call": "includes",
+            "args": {"value": bound(f"{path.rpartition('/')[0]}/{other}"), "item": wanted},
+            "returnType": "boolean",
+        }
     if item.kind == "bool":
         ids = [tree.add(base, "CheckBox", label=label, value=value, **checks)]
     elif item.kind == "choice":
@@ -309,7 +322,11 @@ def field_components(
             "lines": "longText",
             "yaml": "longText",
         }.get(item.kind, "shortText")
-        ids = [tree.add(base, "TextField", label=label, value=value, variant=variant, **checks)]
+        ids = [
+            tree.add(
+                base, "TextField", label=label, value=value, variant=variant, **checks, **enabled
+            )
+        ]
     if error and not checks:
         ids.append(tree.text(f"{base}-error", error, "caption"))
     if item.help:
@@ -325,6 +342,7 @@ def field_rows(
     errors: dict[str, str],
     prefix: str,
     form_path: str,
+    rich: bool = False,
 ) -> list[str]:
     ids: list[str] = []
     for item in fields:
@@ -336,6 +354,7 @@ def field_rows(
             f"{path}/{item.key}",
             errors.get(key),
             valid_path(form_path, key),
+            rich,
         )
     return ids
 

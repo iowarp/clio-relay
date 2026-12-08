@@ -18,7 +18,12 @@ from clio_relay.surface.a2ui.tokens import ActionTokens
 
 
 def edit_dialog(
-    tree: Tree, view: SiteView, state: TabState, forms: dict[str, Form], tokens: ActionTokens
+    tree: Tree,
+    view: SiteView,
+    state: TabState,
+    forms: dict[str, Form],
+    tokens: ActionTokens,
+    rich: bool = False,
 ) -> str:
     """Add one endpoint's edit dialog: its facts, settings and protocols."""
     site = view.site
@@ -26,7 +31,9 @@ def edit_dialog(
     facts = identity_rows(tree, base, view) + settings_rows(tree, base, view, fields=False)
     errors = state.errors.get(site.id, {})
     pending = state.pending.get(site.id, "")
-    content = edit_form(tree, site, forms, tokens, errors, pending, facts, in_dialog=True)
+    content = edit_form(
+        tree, site, forms, tokens, errors, pending, facts, in_dialog=True, rich=rich
+    )
     path = f"/drafts/{site.id}"
     status = errors.get(FORM_ERROR)
     return tree.add(

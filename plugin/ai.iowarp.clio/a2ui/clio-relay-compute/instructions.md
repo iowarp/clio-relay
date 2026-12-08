@@ -11,16 +11,23 @@ unmodified) and three of CLIO's own components:
   a menu of Connect, Test, Edit and Remove. The headers show even with no rows.
   A row's `options` limits a column to the protocols that endpoint has, and
   `inherited` marks values that follow the defaults. The table's `defaults`
-  row, above the endpoints, holds the values new endpoints start with; the
+  row, below the endpoints, holds the values new endpoints start with; the
   person changes them in place.
 - `clio.dialog.v1`, a dialog frame. Its trigger sits in the page and opens it.
   The Add endpoint dialog is wide, with three tabs (Catalog, Saved, Your own),
   a step rail (Site, Protocol, Test, Save), a status line for the test and a
   footer with Test, Cancel or Back, and Save endpoint. Save stays off until a
   test of the same choices passes. Edit and Sign in open in dialogs too.
-- `clio.picker.v1`, a searchable list or compact select of items, each with
-  a title, a subtitle and chips. The dialog picks a site, a protocol or a saved
-  computer with it.
+- `clio.picker.v1`, a searchable list, a compact select, or a sortable table
+  of items, each with a title, a subtitle and chips. The dialog picks a site, a
+  protocol or a saved computer with it. The Saved tab uses the table: columns
+  for user, address, protocol and key, a filter per column, and two groups,
+  computers saved in CLIO and, closed until a search matches inside it, the
+  hosts in `~/.ssh/config`. A client on an older catalog gets the list.
+
+A `TextField` can be shaded with `enabled`, computed with the `includes`
+function: the spending limit is active only once the person picks the option
+that asks above a limit.
 
 Spending decides when relay asks the person before it submits a job there:
 every time, above a node-hour threshold, or never (Always allow). A client that

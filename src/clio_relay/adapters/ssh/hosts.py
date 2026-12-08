@@ -11,7 +11,6 @@ from __future__ import annotations
 import getpass
 import glob
 import os
-import shlex
 import subprocess
 import time
 from collections.abc import Sequence
@@ -26,11 +25,34 @@ _MAX_FILES = 32
 
 @dataclass(frozen=True)
 class SshHost:
-    """One ``Host`` alias and what it reaches."""
+    """One ``Host`` alias and what it reaches, as its own block says.
+
+    ``key`` is the identity's file name only, never its path or contents.
+    """
 
     alias: str
     hostname: str | None = None
     user: str | None = None
+    port: int | None = None
+    key: str | None = None
+    jump: str | None = None
+
+
+_READ = ("hostname", "user", "port", "identityfile", "proxyjump")
+
+
+def _host(alias: str, facts: dict[str, str]) -> SshHost:
+    port = facts.get("port", "")
+    key = facts.get("identityfile", "")
+    jump = facts.get("proxyjump", "")
+    return SshHost(
+        alias=alias,
+        hostname=facts.get("hostname"),
+        user=facts.get("user"),
+        port=int(port) if port.isdigit() else None,
+        key=os.path.basename(key.replace("\\", "/")) or None,
+        jump=None if not jump or jump.lower() == "none" else jump,
+    )
 
 
 def ssh_dir() -> Path:
@@ -38,16 +60,54 @@ def ssh_dir() -> Path:
     return Path.home() / ".ssh"
 
 
+def _split(rest: str) -> list[str]:
+    """Split a config line's arguments the way OpenSSH's ``argv_split`` does.
+
+    A backslash escapes only a quote, whitespace or another backslash, so a
+    Windows path (``C:\\Users\\me\\.ssh\\id``) keeps its separators. An unquoted
+    ``#`` that starts a word ends the line.
+    """
+    words: list[str] = []
+    word: list[str] = []
+    started = False
+    quote = ""
+    index = 0
+    while index < len(rest):
+        char = rest[index]
+        if char == "\\" and index + 1 < len(rest) and rest[index + 1] in "\\\"' \t":
+            word.append(rest[index + 1])
+            started = True
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                word.append(char)
+        elif char in "\"'":
+            quote = char
+            started = True
+        elif char in " \t":
+            if started:
+                words.append("".join(word))
+                word, started = [], False
+        elif char == "#" and not started:
+            break
+        else:
+            word.append(char)
+            started = True
+        index += 1
+    if started:
+        words.append("".join(word))
+    return words
+
+
 def _words(line: str) -> tuple[str, list[str]]:
     text = line.strip()
     if not text or text.startswith("#"):
         return "", []
     key, _, rest = text.replace("=", " ", 1).partition(" ")
-    try:
-        values = shlex.split(rest, comments=True, posix=True)
-    except ValueError:
-        values = rest.split()
-    return key.lower(), values
+    return key.lower(), _split(rest)
 
 
 def _include(pattern: str, base: Path) -> list[Path]:
@@ -76,10 +136,7 @@ def hosts(path: Path, seen: set[Path] | None = None) -> list[SshHost]:
     facts: dict[str, str] = {}
 
     def close() -> None:
-        found.extend(
-            SshHost(alias=alias, hostname=facts.get("hostname"), user=facts.get("user"))
-            for alias in current
-        )
+        found.extend(_host(alias, facts) for alias in current)
 
     for line in lines:
         key, values = _words(line)
@@ -95,7 +152,7 @@ def hosts(path: Path, seen: set[Path] | None = None) -> list[SshHost]:
                 if key == "host"
                 else []
             )
-        elif key in ("hostname", "user") and values and key not in facts:
+        elif key in _READ and values and key not in facts:
             facts[key] = values[0]
     close()
     unique: dict[str, SshHost] = {}

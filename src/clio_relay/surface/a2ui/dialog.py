@@ -20,8 +20,11 @@ from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
     CATALOG_TAB,
+    CLIO_GROUP,
+    CONFIG_GROUP,
     OWN_FIELDS,
     OWN_TAB,
+    REMOVED_GROUP,
     SAVE_FIELDS,
     SAVED_TAB,
     SavedItem,
@@ -65,6 +68,8 @@ class DialogInputs:
 
     sites: list[CatalogSite] = field(default_factory=list[CatalogSite])
     saved: list[SavedItem] = field(default_factory=list[SavedItem])
+    # The reader knows schemas 0.9.1: a table picker, groups, and a field's ``enabled``.
+    rich: bool = False
 
 
 def dialog_flags(state: TabState) -> dict[str, bool]:
@@ -200,24 +205,85 @@ def _catalog_tab(
     return tree.column(CATALOG_TAB, children)
 
 
-def _saved_tab(tree: Tree, state: TabState, tokens: ActionTokens, inputs: DialogInputs) -> str:
-    errors = state.errors.get(ADD_DIALOG, {})
+def _saved_cells(item: SavedItem) -> dict[str, str]:
+    """Return one Saved row's cells: user, address (port and jump), protocol, key file, status."""
+    cells = {"protocol": protocol_label(item.adapter)}
+    host = item.host
+    if host is not None:
+        where = host.hostname or host.alias
+        if host.port and host.port != 22:
+            where = f"{where}:{host.port}"
+        if host.jump:
+            where = _("{host} via {jump}", host=where, jump=host.jump)
+        cells["address"] = where
+        if host.user:
+            cells["user"] = host.user
+        if host.key:
+            cells["key"] = host.key
+    elif item.removed is not None and item.removed.get("address"):
+        cells["address"] = str(item.removed["address"])
+    if item.status:
+        cells["status"] = item.status
+    return cells
+
+
+# Where each group's computers are changed; CLIO never writes ~/.ssh/config.
+_GROUP_NOTES = {
+    CLIO_GROUP: "Change these on the CLIO hosts page",
+    CONFIG_GROUP: "Change these in ~/.ssh/config",
+}
+
+
+def _saved_table(inputs: DialogInputs) -> dict[str, Any]:
+    """Return the Saved picker's table props: columns, grouped rows, filters."""
+    columns: list[dict[str, Any]] = [
+        {"id": "user", "title": _("User"), "filter": True},
+        {"id": "address", "title": _("Address")},
+        {"id": "protocol", "title": _("Protocol"), "filter": True},
+        {"id": "key", "title": _("Key"), "filter": True},
+    ]
+    if any(item.status for item in inputs.saved):
+        columns.append({"id": "status", "title": _("Status")})
+    present = {item.group for item in inputs.saved}
+    groups: list[dict[str, Any]] = []
+    for name in (CLIO_GROUP, REMOVED_GROUP, CONFIG_GROUP):
+        title = _(name)
+        if title not in present:
+            continue
+        group: dict[str, Any] = {"title": title}
+        if name in _GROUP_NOTES:
+            group["note"] = _(_GROUP_NOTES[name])
+        if name == CONFIG_GROUP:
+            group["collapsed"] = True
+        groups.append(group)
     items = [
-        {
-            "value": item.key,
-            "title": item.title,
-            **({"subtitle": item.subtitle} if item.subtitle else {}),
-            "chips": [protocol_label(item.adapter)],
-            "group": item.group,
-        }
+        {"value": item.key, "title": item.title, "group": item.group, "cells": _saved_cells(item)}
         for item in inputs.saved
     ]
+    return {"variant": "table", "columns": columns, "groups": groups, "items": items}
+
+
+def _saved_tab(tree: Tree, state: TabState, tokens: ActionTokens, inputs: DialogInputs) -> str:
+    errors = state.errors.get(ADD_DIALOG, {})
+    shown: dict[str, Any] = {
+        "items": [
+            {
+                "value": item.key,
+                "title": item.title,
+                **({"subtitle": item.subtitle} if item.subtitle else {}),
+                "chips": [protocol_label(item.adapter)],
+                "group": item.group,
+            }
+            for item in inputs.saved
+        ]
+    }
+    if inputs.rich:
+        shown = _saved_table(inputs)
     picker = tree.add(
         "add-saved-list",
         PICKER,
         label=_("Computer"),
         search=_("Search computers"),
-        items=items,
         value=bound(f"{ADD}/saved"),
         onPick=_pick_action(tokens, "saved"),
         empty=_(
@@ -225,6 +291,7 @@ def _saved_tab(tree: Tree, state: TabState, tokens: ActionTokens, inputs: Dialog
             "and endpoints you remove show here."
         ),
         error=errors.get("add.saved"),
+        **shown,
     )
     return tree.column(SAVED_TAB, [picker])
 
@@ -263,10 +330,10 @@ def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: Action
     return tree.column(OWN_TAB, children)
 
 
-def _save_fields(tree: Tree, state: TabState) -> list[str]:
+def _save_fields(tree: Tree, state: TabState, rich: bool) -> list[str]:
     errors = state.errors.get(ADD_DIALOG, {})
     fields = tuple(_marked(item, state) for item in SAVE_FIELDS)
-    return field_rows(tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD)
+    return field_rows(tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich)
 
 
 def _marked(item: Field, state: TabState) -> Field:
@@ -360,7 +427,7 @@ def add_dialog(
         | reach_declaration(),
     )
     props: dict[str, Any] = {
-        "description": _("Pick a site, then how relay reaches it. Test it, then save it."),
+        "description": _("Choose a computer, test the connection, then save it."),
         "test": {
             "label": _("Test again") if test.get("line") else _("Test"),
             "action": test_action,
@@ -382,7 +449,7 @@ def add_dialog(
             tree.fact(f"add-fact-{index}", label, value)
             for index, (label, value) in enumerate(_facts(state.add.get("facts")))
         ]
-        body = facts + (_save_fields(tree, state) if ok else [])
+        body = facts + (_save_fields(tree, state, inputs.rich) if ok else [])
         props["content"] = tree.column("add-test", body)
         props["rail"] = {"steps": steps, "step": 3 if ok else 2}
         props["cancel"] = {

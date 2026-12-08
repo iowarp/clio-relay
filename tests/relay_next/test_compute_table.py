@@ -95,7 +95,7 @@ def test_the_table_has_headers_and_a_row_per_endpoint(relay_paths: RelayPaths) -
                 "guarded": "Secure",
                 "open": "Open",
             }
-            assert security["guarded"]["description"] == "Runs only reviewed packages"
+            assert security["guarded"]["description"] == "Allows only reviewed packages"
             status = [column for column in table["columns"] if column["id"] == "status"][0]
             assert status["editable"] is False
             assert all(option["icon"] and option["tone"] for option in status["options"])

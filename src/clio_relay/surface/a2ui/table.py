@@ -285,7 +285,7 @@ def endpoints_surface(
     }
     editing = _open_view(views, state, EDIT_DIALOG)
     if editing is not None:
-        children.append(edit_dialog(tree, editing, state, forms, tokens))
+        children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
         data["drafts"][editing.site.id] = edit_data(editing, state, forms)
     signing = _open_view(views, state, SIGN_IN_DIALOG)
     link = state.links.get(signing.site.id) if signing is not None else None

@@ -27,10 +27,33 @@ Message = dict[str, Any]
 
 @dataclass(frozen=True)
 class A2UIClient:
-    """The A2UI a client renders: the message version and the catalog relay uses."""
+    """The A2UI a client renders: the message version and the catalog relay uses.
+
+    ``schemas`` is the clio-schemas release the client validates components with,
+    when it names one. Its schemas refuse properties they do not define.
+    """
 
     version: str
     catalog_id: str
+    schemas: str = ""
+
+    def knows(self, release: str) -> bool:
+        """Return whether the client's schemas are ``release`` or newer."""
+        return _release(self.schemas) >= _release(release)
+
+
+TABLE_PICKER = "0.9.1"
+"""The clio-schemas release with the picker table, its groups and TextField ``enabled``."""
+
+
+def _release(text: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for part in text.strip().split(".")[:3]:
+        digits = "".join(char for char in part if char.isdigit())
+        if not digits or digits != part:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
 
 
 def _settings(ctx: Context) -> dict[str, Any] | None:
@@ -91,6 +114,8 @@ def a2ui_client(ctx: Context | None) -> A2UIClient | None:
     if not isinstance(capabilities, dict):
         capabilities = {}
     per_versions = cast(dict[str, Any], capabilities)
+    schemas: Any = settings.get("clioSchemas")
+    named = schemas if isinstance(schemas, str) else ""
     for version in VERSIONS:
         if version not in offered:
             continue
@@ -102,7 +127,7 @@ def a2ui_client(ctx: Context | None) -> A2UIClient | None:
         )
         for catalog_id in (RELAY_CATALOG_ID, BASIC_CATALOG_ID):
             if catalog_id in catalogs:
-                return A2UIClient(version=version, catalog_id=catalog_id)
+                return A2UIClient(version=version, catalog_id=catalog_id, schemas=named)
     return None
 
 
