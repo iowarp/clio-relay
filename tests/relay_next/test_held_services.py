@@ -86,7 +86,7 @@ async def test_the_person_chooses_whether_the_running_service_ends(
     record = await service.start_run("fx", ECHO)
     assert record.state == OperationState.AWAITING_INPUT
     (ask,) = service.outstanding(record)
-    assert "op_pilot" in ask_text(ask) and "pvserver" in ask_text(ask)
+    assert "pvserver" in ask_text(ask) and "op_pilot" not in ask_text(ask)
     schema = ask.requested_schema
     assert schema is not None and schema["properties"][held_services.FIELD]
     pending = service.view(service.operation(record.operation_id))["result"][held_services.KEY]
@@ -127,7 +127,11 @@ async def test_the_choice_rides_in_the_jobs_own_approval(
     schema = ask.requested_schema
     assert schema is not None
     choice = schema["properties"][held_services.FIELD]
-    assert choice["title"] == held_services.TITLE and "op_pilot" in choice["description"]
+    assert (
+        choice["title"] == held_services.TITLE
+        and "pvserver" in choice["description"]
+        and "op_pilot" not in choice["description"]
+    )
     assert held_services.ask_ids(service.operation(record.operation_id)) == set()
     service.answer(ask.ask_id, action, content, by="test")
     record = await service.advance(record.operation_id)
@@ -168,7 +172,11 @@ async def test_another_callers_service_is_named_never_offered(relay_paths: Relay
     record = await service.start_run("fx", ECHO)
     (ask,) = service.outstanding(record)
     assert ask.kind == "approve"
-    assert "op_pilot" in ask_text(ask) and "another caller" in ask_text(ask)
+    assert (
+        "pvserver" in ask_text(ask)
+        and "op_pilot" not in ask_text(ask)
+        and "another caller" in ask_text(ask)
+    )
     assert held_services.FIELD not in (ask.requested_schema or {}).get("properties", {})
     service.answer(ask.ask_id, "accept", {"approve": "approve"}, by="test")
     record = await service.advance(record.operation_id)

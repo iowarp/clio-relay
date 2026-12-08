@@ -1052,6 +1052,10 @@ class RelayService:
             return self.finish(operation_id, OperationState.CANCELLED, None)
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
+        if record.kind != "serve" and record.handle is not None:
+            current = await adapter.status(record.handle)
+            if current.state.final:
+                return await self._apply(operation_id, adapter, current)
         if record.kind == "serve" or record.handle is not None:
             self._request_end(operation_id, "cancel")
         if record.kind == "serve":
