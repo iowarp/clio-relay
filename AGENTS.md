@@ -9,7 +9,7 @@ Read this file before changing the repository.
 - Keep public docs human-centered. Do not move implementation dumps into the README.
 - Use lowercase sentence-style headings in docs.
 - Keep cluster names, agent binaries, and transport choices configurable.
-- Do not hardcode `ares`, `codex`, `frps.jcernuda.com`, or any specific workload into core logic.
+- Do not hardcode `ares`, `codex`, a specific rendezvous host, or any specific workload into core logic.
 
 ## Detailed Context
 

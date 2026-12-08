@@ -354,7 +354,7 @@ Every contract item has one implementing owner. W16 accepts the joined rows abov
 
 Set up by the coordinator. Do not redo it.
 
-- **Work area.** `~/clio-relay-rework` (under `/mnt/common/jcernudagarcia`). Nothing else in the home directory was touched.
+- **Work area.** `~/clio-relay-rework` (under `/mnt/common/<user>`). Nothing else in the home directory was touched.
 - **Python.** `.venv` with Python 3.12.0 from `uv` 0.13.9 (`~/.local/bin/uv`): `psij-python` 0.9.11, `jarvis-cd` 1.8.1 (from the git tag), `tapipy` 25.4.0, `globus-sdk` 4.10.0, `globus-compute-sdk` 4.21.0, `mcp` 2.3.0, `pydantic` 2.14.3, `pyyaml`.
 - **Clone.** `clio-relay` on `develop` 034117b.
 - **frp.** `frpc` and `frps` 0.69.1 in `~/.local/bin`. Use full paths, since they are not on the non-interactive `PATH`.

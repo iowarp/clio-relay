@@ -445,7 +445,7 @@ def test_the_punch_leaves_from_the_address_stun_saw(monkeypatch: pytest.MonkeyPa
         return "127.0.0.1" if toward == "stun.test:3478" else "10.68.0.51"
 
     async def seen(sock: socket.socket, server: str) -> list[str]:
-        return ["69.243.157.178:55966", "69.243.157.178:55966"]
+        return ["203.0.113.7:55966", "203.0.113.7:55966"]
 
     monkeypatch.setattr(nathole, "route_source", via_wifi)
     monkeypatch.setattr(nathole, "discover", seen)
