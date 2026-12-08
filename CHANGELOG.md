@@ -12,6 +12,12 @@
 
 ### Fixed
 
+- Adding a catalog site over ssh fills in the person's own ssh host the same
+  way every time when several aliases in `~/.ssh/config` reach its address:
+  CLIO's saved hosts first, then an alias named for the site, then one ssh
+  reaches directly over one behind a `ProxyCommand`, then file order. Before,
+  the first match won, so Ares filled in `ares_vpn`, whose proxy program did
+  not run on that computer, instead of the plain `ares`.
 - When relay can't reach a site, what it says about an operation there is last
   known, never current. describe, the task's status line, the job card's health
   and the wait message say "was running when relay last saw it at T", give

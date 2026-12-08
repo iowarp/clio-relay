@@ -222,23 +222,43 @@ SSH_REACHED = ("ssh", "worker")
 """Protocols that reach a site through one of the person's own ssh hosts."""
 
 
-def own_alias(address: str | None, environ: dict[str, str] | None = None) -> str | None:
-    """Return the person's ssh host for ``address``: the alias whose HostName it is.
+def own_alias(
+    address: str | None,
+    environ: dict[str, str] | None = None,
+    *,
+    names: Iterable[str] = (),
+) -> str | None:
+    """Return the person's ssh host for ``address``: an alias whose HostName it is.
 
     The catalog names a facility's address, never a person's alias, so an alias in
     ``~/.ssh/config`` (or CLIO's saved hosts) that connects there is used for it.
+    When several do, the choice is the same every time: CLIO's saved hosts first;
+    then an alias that is the site's own name (one of ``names``, such as its id,
+    or the address's first label); then one ssh reaches directly over one that
+    needs a ``ProxyCommand``, a local program that may not run on this computer;
+    then file order.
     """
     if not address:
         return None
-    wanted = address.strip().lower()
+    wanted = address.strip().lower().rstrip(".")
     try:
         clio, others = saved.known_hosts(environ)
     except OSError:
         return None
-    for host in (*clio, *others):
-        if (host.hostname or host.alias).strip().lower() == wanted:
-            return host.alias
-    return None
+    own = {name.strip().lower() for name in (*names, wanted.partition(".")[0]) if name.strip()}
+    found = [
+        (group, host)
+        for group, listed in enumerate((clio, others))
+        for host in listed
+        if (host.hostname or host.alias).strip().lower().rstrip(".") == wanted
+    ]
+    if not found:
+        return None
+    _, best = min(
+        found,
+        key=lambda item: (item[0], item[1].alias.lower() not in own, item[1].proxy),
+    )
+    return best.alias
 
 
 def with_alias(adapter: str, config: dict[str, Any], alias: str | None) -> dict[str, Any]:
@@ -351,7 +371,7 @@ def build(
         way = group.way(str(add.get("protocol") or "") or None)
         source = catalog.site(way.entry)
         listed = source.to_site(None, way.adapter)
-        alias = own_alias(group.address, environ)
+        alias = own_alias(group.address, environ, names=(group.id, group.name))
         base = with_alias(way.adapter, listed.config, alias)
         others = {
             name: with_alias(name, other, alias) for name, other in listed.alternatives.items()

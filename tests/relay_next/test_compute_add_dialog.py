@@ -26,7 +26,13 @@ from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
 from clio_relay.surface.a2ui import dialog_actions, i18n, saved, surfaces
 from clio_relay.surface.a2ui.forms import form
-from clio_relay.surface.a2ui.newsite import build, removed_record, saved_items, shown_fields
+from clio_relay.surface.a2ui.newsite import (
+    build,
+    own_alias,
+    removed_record,
+    saved_items,
+    shown_fields,
+)
 from clio_relay.surface.a2ui.surfaces import ADD_TABS
 from clio_relay.surface.settings import RelayPaths
 
@@ -481,6 +487,75 @@ def test_a_catalog_site_uses_the_persons_own_alias_for_its_address(
     (home / "config").write_text("Host other\n  HostName elsewhere.org\n", encoding="utf-8")
     built = build({"tab": CATALOG_TAB, "site": "ares", "protocol": "ssh"}, store, {"ssh": ssh}, [])
     assert built.entry is None and "config.ssh.ssh_profile" in built.errors
+
+    # The alias named for the site wins over a proxied one earlier in the file.
+    (home / "config").write_text(
+        "Host ares_vpn\n  HostName ares.cs.iit.edu\n  ProxyCommand vpn-proxy.bat %h %p\n"
+        "Host ares\n  HostName ares.cs.iit.edu\n",
+        encoding="utf-8",
+    )
+    built = build(
+        {"tab": CATALOG_TAB, "site": "ares", "protocol": "ssh"},
+        store,
+        {"ssh": ssh},
+        [],
+        environ={},
+    )
+    assert built.entry is not None and built.entry.config["ssh_profile"] == "ares"
+
+
+PROXIED = "  HostName lab.example.org\n  ProxyCommand nc %h %p\n"
+DIRECT = "  HostName lab.example.org\n"
+
+
+@pytest.mark.parametrize(
+    ("config", "names", "chosen"),
+    [
+        (f"Host vpn\n{PROXIED}Host plain\n{DIRECT}", (), "plain"),
+        (f"Host first\n{DIRECT}Host second\n{DIRECT}", (), "first"),
+        (f"Host first\n{PROXIED}Host second\n{PROXIED}", (), "first"),
+        (f"Host plain\n{DIRECT}Host Lab-Site\n{PROXIED}", ("lab-site",), "Lab-Site"),
+        (f"Host plain\n{DIRECT}Host lab\n{PROXIED}", (), "lab"),
+        ("Host other\n  HostName elsewhere.org\n", (), None),
+    ],
+)
+def test_the_own_alias_is_chosen_the_same_way_every_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    names: tuple[str, ...],
+    chosen: str | None,
+) -> None:
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(config, encoding="utf-8")
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    assert own_alias("lab.example.org", {}, names=names) == chosen
+
+
+def test_a_host_clio_saved_comes_before_the_persons_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(f"Host lab\n{DIRECT}", encoding="utf-8")
+    kept = tmp_path / "clio_hosts"
+    kept.write_text(f"Host mine\n{PROXIED}", encoding="utf-8")
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    assert own_alias("lab.example.org", {saved.SAVED_ENV: str(kept)}, names=("lab",)) == "mine"
+
+
+def test_a_proxy_command_in_the_file_marks_the_host_proxied(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.write_text(
+        f"Host vpn\n{PROXIED}Host off\n  ProxyCommand none\nHost plain\n{DIRECT}",
+        encoding="utf-8",
+    )
+    assert [(host.alias, host.proxy) for host in ssh_hosts.hosts(config)] == [
+        ("vpn", True),
+        ("off", False),
+        ("plain", False),
+    ]
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
