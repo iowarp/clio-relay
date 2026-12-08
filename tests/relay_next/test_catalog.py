@@ -6,7 +6,7 @@ missing; anything the entry does set must be valid.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -72,9 +72,10 @@ queues the site's describe and resource graph report."""
 
 def _keys(value: Any) -> set[str]:
     if isinstance(value, dict):
-        return set(value) | {key for item in value.values() for key in _keys(item)}
+        mapping = cast(dict[str, Any], value)
+        return set(mapping) | {key for item in mapping.values() for key in _keys(item)}
     if isinstance(value, list):
-        return {key for item in value for key in _keys(item)}
+        return {key for item in cast(list[Any], value) for key in _keys(item)}
     return set()
 
 
