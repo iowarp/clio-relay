@@ -73,6 +73,7 @@ from clio_relay.surface import (
     install_op,
     installing,
     interrupted,
+    last_known,
     queue_switch,
     same_run,
     steps_view,
@@ -838,8 +839,7 @@ class RelayService:
         except Exception as exc:
             # One failed look is not the job's end; it stays open and says why.
             logger.warning("observing %s", operation_id, exc_info=True)
-            reason = exc.message if isinstance(exc, Refusal) else f"{type(exc).__name__}: {exc}"
-            return self.observation_failed(operation_id, reason, "job")
+            return self.observation_failed(operation_id, exc, "job")
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status)
         return await queue_switch.consider(self, operation_id, adapter, handle, "job")
@@ -878,25 +878,29 @@ class RelayService:
             ):
                 return self.finish(operation_id, OperationState.FAILED, refusal)
             logger.warning("observing service %s: %s", operation_id, refusal.message)
-            return self.observation_failed(operation_id, refusal.message)
+            return self.observation_failed(operation_id, refusal)
         except Exception as exc:
             # One failed look is not the service's end; it stays open and says why.
             logger.warning("observing service %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, f"{type(exc).__name__}: {exc}")
+            return self.observation_failed(operation_id, exc)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status, endpoint)
         return await queue_switch.consider(self, operation_id, adapter, record.handle, "job")
 
     def observation_failed(
-        self, operation_id: str, error: str, what: str = "service"
+        self, operation_id: str, error: Exception | str, what: str = "service"
     ) -> OperationRecord:
+        """Record a failed look: the job stays as relay last saw it, marked last known."""
+        reason, why = last_known.failure(error)
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
             if not record.state.final:
                 result = dict(record.result or {})
-                result["message"] = f"relay could not observe the {what}: {error}"
-                result["observation_failed_at"] = utc_now().isoformat()
-                result.setdefault(OBSERVATION_FAILING_SINCE, result["observation_failed_at"])
+                result["message"] = f"relay could not observe the {what}: {why}"
+                result[last_known.FAILED_AT] = utc_now().isoformat()
+                result.setdefault(OBSERVATION_FAILING_SINCE, result[last_known.FAILED_AT])
+                result[last_known.REASON] = reason
+                result[last_known.WHY] = why
                 record.result = result
                 self.operations.put(operation_id, record)
             return record
@@ -957,8 +961,8 @@ class RelayService:
             record.outputs = status.outputs
             result["observed_at"] = status.observed_at.isoformat()
             result["native_state"] = status.native_state
-            result.pop("observation_failed_at", None)
-            result.pop(OBSERVATION_FAILING_SINCE, None)
+            for key in last_known.KEYS:
+                result.pop(key, None)
             if status.progress is not None:
                 result["progress"] = status.progress.model_dump(mode="json")
             if status.control is not None:
@@ -1158,6 +1162,9 @@ class RelayService:
             "site": record.site,
             "adapter": record.adapter,
             "state": record.state.value,
+            # Set when relay's latest look failed: the state, progress and endpoint are
+            # as relay last saw them, not current.
+            "last_known": None if record.state.final else last_known.last_known(record.result),
             "native_id": record.handle.native_id if record.handle else None,
             "exit_code": record.exit_code,
             "outputs": [item.model_dump(mode="json") for item in record.outputs],

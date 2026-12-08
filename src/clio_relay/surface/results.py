@@ -13,7 +13,7 @@ from fastmcp.utilities.tasks import TaskConfig
 from clio_relay.jarvis_plan import TERMINAL
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.site.graph import SIZED_KEY, sized
-from clio_relay.surface import held_services
+from clio_relay.surface import held_services, last_known
 from clio_relay.surface.endpoints import address
 from clio_relay.surface.progress import observation_line
 from clio_relay.surface.sealed_text import directives
@@ -130,12 +130,15 @@ def _summary(view: dict[str, Any]) -> str:
         )
     result: dict[str, Any] = view.get("result") or {}
     end: dict[str, Any] = result.get("end") or {}
+    block: dict[str, Any] | None = view.get("last_known")
     line = f"Operation {view['operation_id']} on {view['site']} "
     if end and OperationState(view["state"]).final:
         line += f"{end['headline']} ({view['state']}"
         if view.get("exit_code") is not None:
             line += f", exit code {view['exit_code']}"
         line += f"). {end['sentence']}"
+    elif block:
+        line += last_known.lead(view["state"], block, view.get("updated_at"))
     else:
         line += f"is {view['state']}"
         if view.get("exit_code") is not None:
@@ -155,9 +158,16 @@ def _summary(view: dict[str, Any]) -> str:
     if ports and OperationState(view["state"]).final:
         line += "\nIts endpoint is closed: the service has ended."
         ports = []
+    if ports and block:
+        line += "\nIts endpoint, as relay last saw it:"
     for port in ports:
         line += f"\n{port['name']}: {address(port)}"
-    if ports and view["state"] == OperationState.RUNNING.value:
+    if ports and block:
+        line += (
+            "\nRelay can't say whether the service still answers there until it reaches "
+            "the site again."
+        )
+    elif ports and view["state"] == OperationState.RUNNING.value:
         line += (
             f"\nThe service is ready and keeps running until cancel(operation="
             f"{view['operation_id']!r}) or its job ends; describe(job=...) follows it."

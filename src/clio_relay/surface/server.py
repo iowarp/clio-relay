@@ -56,6 +56,7 @@ from clio_relay.surface import (
     instructions,
     job_card,
     job_watch,
+    last_known,
     step_wait,
 )
 from clio_relay.surface.a2ui import install as install_compute_tab
@@ -195,6 +196,9 @@ class RelayTasksExtension(ServerExtension):
             if self.service.outstanding(record):
                 return "waiting for the person to answer"
             return "waiting for a sign-in to finish"
+        block = None if record.state.final else last_known.last_known(record.result)
+        if block is not None:
+            return last_known.status_line(record.state.value, block, record.updated_at)
         if service_ready(record):
             note = progress_message(record)
             return f"the service is running: {endpoint_summary(record)}" + (

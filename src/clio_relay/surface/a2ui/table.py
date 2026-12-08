@@ -54,6 +54,8 @@ from clio_relay.surface.a2ui.surfaces import (
     SPEND_HELP,
     SiteView,
     TabState,
+    last_known_note,
+    needs_sign_in,
     probe_text,
     protocol_label,
     protocol_order,
@@ -157,7 +159,9 @@ def _caption(view: SiteView) -> str | None:
     """Return the row's second line: what the status needs, and the last test."""
     parts: list[str] = []
     state = str(view.status.get("state", ""))
-    if state == "needs_sign_in" and view.status.get("provider"):
+    if note := last_known_note(view):
+        parts.append(note)
+    elif state == "needs_sign_in" and view.status.get("provider"):
         parts.append(_("Needs your {provider} sign-in", provider=str(view.status["provider"])))
     elif state != "ready" and view.status.get("detail"):
         parts.append(str(view.status["detail"]))
@@ -171,7 +175,7 @@ def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
     site = view.site
     items: list[dict[str, Any]] = []
     signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
-    if view.status.get("state") == "needs_sign_in" or signed_out:
+    if needs_sign_in(view) or signed_out:
         if view.host_sign_in:
             action = event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
         else:

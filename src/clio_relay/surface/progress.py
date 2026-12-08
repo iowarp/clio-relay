@@ -8,6 +8,7 @@ from typing import Any, cast
 from clio_relay.jarvis_submit import spoken_duration
 from clio_relay.jobs.handles import VIEW_METADATA
 from clio_relay.jobs.records import OperationRecord
+from clio_relay.surface.last_known import when
 
 
 def pace_note(step: dict[str, Any]) -> str | None:
@@ -86,11 +87,18 @@ def latest_note(record: OperationRecord) -> str | None:
 
 
 def observation_line(view: dict[str, Any]) -> str | None:
-    """Say when relay last looked at an open job and what it saw, for a tool's text."""
+    """Say when relay last looked at an open job and what it saw, for a tool's text.
+
+    When relay can't see the job now, what it saw is said as last known, as of its
+    last look that worked; the text's lead already says why.
+    """
     result = cast(dict[str, Any], view.get("result") or {})
+    block = cast(dict[str, Any] | None, view.get("last_known"))
     observed = result.get("observed_at")
     parts: list[str] = []
-    if observed:
+    if block:
+        parts.append(f"Last known, as of {when(observed)}" if observed else "Last known")
+    elif observed:
         parts.append(f"relay last looked at {observed}")
     step = result.get("progress")
     if isinstance(step, dict) and cast(dict[str, Any], step).get("step") is not None:
@@ -99,6 +107,8 @@ def observation_line(view: dict[str, Any]) -> str | None:
         parts.append(f"step {shown['step']}" + (f" of {total}" if total is not None else ""))
         if note := pace_note(shown):
             parts.append(note)
-    if result.get("message"):
+    if result.get("message") and not block:
         parts.append(str(result["message"]))
+    if block and len(parts) == 1:
+        return None
     return "; ".join(parts) or None

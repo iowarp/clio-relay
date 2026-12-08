@@ -25,6 +25,7 @@ from clio_relay.sites.store import NewSiteDefaults
 from clio_relay.surface.a2ui.forms import Field
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.values import SPEND_ABOVE, SPEND_LIMIT, spend_value
+from clio_relay.surface.last_known import when
 from clio_relay.wording import with_article
 
 SITES_SURFACE = "relay-sites"
@@ -264,6 +265,8 @@ class SiteView:
     system_id: str | None = None
     has_system_id: bool = False
     host_sign_in: str | None = None
+    seen_at: str | None = None
+    """When relay's live read of the site found this status."""
 
 
 @dataclass
@@ -459,6 +462,29 @@ def status_text(view: SiteView) -> str:
     return shown
 
 
+def last_known_note(view: SiteView) -> str | None:
+    """Say a stored status is last known while relay reads the site, or ``None``."""
+    last = view.status.get("last_state")
+    if not last:
+        return None
+    word = _(_STATUS.get(str(last), str(last))).lower()
+    seen_at = view.status.get("seen_at")
+    if not seen_at:
+        return _(
+            "Last known: {state}, from relay's last read. Relay is checking it now", state=word
+        )
+    return _(
+        "Last known: {state}, as relay saw it at {time}. Relay is checking it now",
+        state=word,
+        time=when(seen_at),
+    )
+
+
+def needs_sign_in(view: SiteView) -> bool:
+    """Whether the site needs a sign-in, now or as relay last knew it."""
+    return "needs_sign_in" in (view.status.get("state"), view.status.get("last_state"))
+
+
 def sign_in_text(provider: str) -> str:
     """Return what a site that needs ``provider``'s sign-in shows: "Needs an ssh sign-in"."""
     return f"Needs {with_article(provider)} sign-in"
@@ -476,6 +502,8 @@ def summary(views: list[SiteView], notice: str = "") -> str:
             line += f", or {', '.join(protocol_name(name) for name in site.alternatives)}"
         line += f". Security is {security_name(site.policy)}."
         line += f" Relay {spend_sentence(site.spend.ask)}. {status_text(view)}."
+        if note := last_known_note(view):
+            line += f" {note}."
         if view.probe:
             found = _PROBE.get(str(view.probe.get("state", "")), "unknown")
             line += f" The last probe found it {found.lower()}."

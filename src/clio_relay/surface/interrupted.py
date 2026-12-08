@@ -221,7 +221,7 @@ async def reconcile(
     try:
         found = await adapter.find(operation_id)
     except Refusal as refusal:
-        return service.observation_failed(operation_id, refusal.message, "submission")
+        return service.observation_failed(operation_id, refusal, "submission")
     ending = "end_request" in (record.result or {})
     if found is None:
         if utc_now() - _lost_at(record) <= GRACE:
@@ -281,7 +281,7 @@ async def start_cut_short(
     try:
         listed = await adapter.live_jobs([])
     except Refusal as refusal:
-        return service.observation_failed(operation_id, refusal.message, "install")
+        return service.observation_failed(operation_id, refusal, "install")
     if any(operation_id in job.get("name", "") for job in listed):
         return _wait_or_fail(service, operation_id, record, age)
     return await restart(

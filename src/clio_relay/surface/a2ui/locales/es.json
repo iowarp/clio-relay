@@ -294,5 +294,7 @@
   "{seconds} s": "{seconds} s",
   "{where}, port {port}": "{where}, puerto {port}",
   "{where}, through a proxy command": "{where}, a través de un comando proxy",
-  "{where}, through {jump}": "{where}, a través de {jump}"
+  "{where}, through {jump}": "{where}, a través de {jump}",
+  "Last known: {state}, as relay saw it at {time}. Relay is checking it now": "?ltimo estado conocido: {state}, como lo vio relay a las {time}. Relay lo est? comprobando ahora",
+  "Last known: {state}, from relay's last read. Relay is checking it now": "?ltimo estado conocido: {state}, seg?n la ?ltima lectura de relay. Relay lo est? comprobando ahora"
 }

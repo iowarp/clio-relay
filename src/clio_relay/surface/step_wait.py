@@ -39,7 +39,7 @@ from clio_relay import jarvis_plan
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.refusals import Refusal
-from clio_relay.surface import job_card
+from clio_relay.surface import job_card, last_known
 from clio_relay.surface.results import operation_result
 
 if TYPE_CHECKING:
@@ -113,6 +113,13 @@ def message(record: OperationRecord, found: list[dict[str, Any]]) -> str:
         for step in found
     )
     if not ended(record, found):
+        block = None if record.state.final else last_known.last_known(record.result)
+        if block is not None:
+            return (
+                f"waiting for the compute steps, last known as "
+                f"{last_known.as_of(block, record.updated_at)}: {named}; "
+                f"{last_known.cannot_see(block)}"
+            )
         return f"waiting for the compute steps: {named}"
     after = f"the job is {record.state.value}" if record.state.final else "the service runs on"
     return f"the compute steps ended: {named}; {after}"
