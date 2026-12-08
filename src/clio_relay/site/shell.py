@@ -17,8 +17,8 @@ from typing import Protocol
 
 from clio_relay.adapters.ssh.process import (
     Completed,
-    ends_with_marker,
     exit_marker,
+    framed,
     run_process,
 )
 from clio_relay.jobs.handles import StallReport
@@ -89,13 +89,10 @@ class LocalShell:
         on_stall: StallReport | None = None,
         retry: bool = True,
     ) -> Completed:
-        # As over ssh: the script on stdin, or on the command line with data on stdin.
+        # As over ssh: the script on stdin ahead of data, never on the command line.
         marker = exit_marker()
-        wrapped = ends_with_marker(children.OOM_FIRST + script, marker)
-        if data is None and not hold_stdin:
-            argv, stdin = ["sh", "-s"], ("{\n" + wrapped.rstrip("\n") + "\n}\n").encode()
-        else:
-            argv, stdin = ["sh", "-c", wrapped], data or b""
+        reader, frame = framed(children.OOM_FIRST + script, marker)
+        argv, stdin = ["sh", "-c", reader], frame + (data or b"")
         cap = self._children.cap
         async with self._children.admitted():
             kills = children.oom_kills(cap)
@@ -129,9 +126,10 @@ class LocalShell:
                 f"{what} on {self.who} did not answer; relay will try again",
             )
         if not result.remote_exit:
+            ended = "did not run to its end" if result.remote_start else "did not start"
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"{what} on {self.who} did not run to its end (exit {result.exit_code}): "
+                f"{what} on {self.who} {ended} (exit {result.exit_code}): "
                 f"{quoted(result.error_text(), 'no output')}",
                 command=shlex.join(argv[:2]),
             )

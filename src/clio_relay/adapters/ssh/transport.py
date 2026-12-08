@@ -11,8 +11,11 @@ PKCS#11 token, Kerberos, a security key with no agent, or a site's own ssh
 program). Those calls run ``ssh`` and ``scp``, one process per call, and cannot
 sign in with a code.
 
-A call ends when its script exits on the site, not when the connection lets go:
-the script reports its exit code on stderr behind a marker (``ends_with_marker``).
+A script never goes on the command line, which every OS and sshd bounds: a
+short reader takes it from standard input first (``framed``). A call ends when
+its script exits on the site, not when the connection lets go: the script
+reports its start and its exit code on stderr behind a marker
+(``ends_with_marker``).
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from clio_relay.adapters.ssh.process import (
     Completed,
     ends_with_marker,
     exit_marker,
+    framed,
     run_process,
 )
 from clio_relay.adapters.ssh.profile import OPENSSH_PROGRAMS
@@ -43,6 +47,7 @@ __all__ = [
     "SshTransport",
     "ends_with_marker",
     "exit_marker",
+    "framed",
     "run_process",
 ]
 
@@ -159,24 +164,19 @@ class SshTransport:
     ) -> Completed:
         """Run ``script`` with ``sh`` on the site and refuse on an ssh failure.
 
-        The script goes on standard input. With ``data`` or ``hold_stdin``, the
-        script goes on the command line and ``data`` on standard input, which
-        ``hold_stdin`` keeps open until the command ends. A call whose connection
+        The script never goes on the command line: a short reader takes it from
+        standard input first, and ``data`` follows it there as the script's own
+        input (see ``framed``). ``hold_stdin`` keeps standard input open until the
+        command ends. A stream cut short runs nothing. A call whose connection
         failed or dropped runs again, up to ``retries`` times. Without ``retry``
         the script must not run twice, so it runs again only when the connection
         never opened. The call ends when the script does, even if something
         keeps the session up after it (see ``ends_with_marker``).
         """
         marker = exit_marker()
-        wrapped = ends_with_marker(script, marker)
-        if data is None and not hold_stdin:
-            command = "sh -s"
-            # sh reads a group whole before it runs any of it, so a stream cut
-            # short by a dropped connection runs nothing rather than a part.
-            stdin = ("{\n" + wrapped.rstrip("\n") + "\n}\n").encode()
-        else:
-            command = f"sh -c {shlex.quote(wrapped)}"
-            stdin = data or b""
+        reader, frame = framed(script, marker)
+        command = f"sh -c {shlex.quote(reader)}"
+        stdin = frame + (data or b"")
         use_held = await self.holds()
 
         async def once() -> Completed:
@@ -203,9 +203,15 @@ class SshTransport:
         result = await self.retrying(once, what, once=not retry)
         if result.timed_out and not check_timeout:
             return result
-        self.raise_for_failure(result, what)
+        self.raise_for_failure(result, what, started=result.remote_start)
         if not result.remote_exit and not result.timed_out:
-            raise errors.lost(result.error_text(), result.exit_code, who=self.who, what=what)
+            raise errors.lost(
+                result.error_text(),
+                result.exit_code,
+                who=self.who,
+                what=what,
+                started=result.remote_start,
+            )
         return result
 
     async def retrying(
@@ -234,20 +240,26 @@ class SshTransport:
                 return result
             attempt += 1
             wait = min(MAX_RETRY_WAIT_S, 2.0**attempt)
-            detail = result.error_text().strip().splitlines()
+            detail = errors.said(result.error_text())
             logger.warning(
                 "%s on %s: the connection failed (%s); retry %d of %d in %.0f s",
                 what,
                 self.config.ssh_profile,
-                detail[-1] if detail else "no detail",
+                detail or "no detail",
                 attempt,
                 self.config.retries,
                 wait,
             )
             await asyncio.sleep(wait)
 
-    def raise_for_failure(self, result: Completed, what: str) -> None:
-        """Turn an ssh failure into a typed refusal (see ``errors``)."""
+    def raise_for_failure(
+        self, result: Completed, what: str, *, started: bool | None = None
+    ) -> None:
+        """Turn an ssh failure into a typed refusal (see ``errors``).
+
+        ``started`` says whether the command's start was seen; ``None`` when the
+        call cannot tell, as a copy.
+        """
         if result.timed_out:
             raise Refusal(
                 RefusalReason.TIMEOUT,
@@ -275,6 +287,7 @@ class SshTransport:
             who=self.who,
             what=what,
             sign_in=self.config.interactive_sign_in,
+            started=started,
         )
         if refusal is not None:
             raise refusal

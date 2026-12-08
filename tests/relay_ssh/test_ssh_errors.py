@@ -243,3 +243,87 @@ def test_a_refusal_names_the_site_by_its_title(tmp_path: Path) -> None:
 def test_the_old_setting_name_is_refused() -> None:
     with pytest.raises(ValueError, match="transfer_retries"):
         SshConfig.model_validate({"ssh_profile": "fx", "transfer_retries": 3})
+
+
+PROXY_FAILED = (
+    "'vpn-proxy.bat' is not recognized as an internal or external command,\n"
+    "operable program or batch file.\n"
+    "Connection closed by UNKNOWN port 65535\n"
+)
+
+
+def test_what_ssh_said_keeps_its_last_few_lines_without_openssh_notices() -> None:
+    said = errors.said(
+        "Warning: Permanently added 'ares' (ED25519) to the list of known hosts.\n" + PROXY_FAILED
+    )
+    assert said == (
+        "'vpn-proxy.bat' is not recognized as an internal or external command, "
+        "operable program or batch file. Connection closed by UNKNOWN port 65535"
+    )
+    assert errors.said("") == ""
+
+
+def test_what_ssh_said_is_bounded_and_keeps_its_end() -> None:
+    said = errors.said("x" * 5000 + "\nthe cause.\n")
+    assert len(said) <= errors.SAID_CHARS
+    assert said.startswith("...")
+    assert said.endswith("the cause.")
+
+
+def test_a_failure_before_the_command_started_says_nothing_ran() -> None:
+    refused = errors.lost(
+        "The command line is too long.\n", 1, who="Ares (ssh ares)", what="exec", started=False
+    )
+    assert refused.data["cause"] == "not_started"
+    assert "nothing ran" in refused.message
+    assert "The command line is too long." in refused.message
+    assert ".." not in refused.message
+    assert "may have run in part" not in refused.message
+
+
+def test_a_connection_that_never_opened_is_not_called_lost() -> None:
+    refused = errors.lost(PROXY_FAILED, 255, who="Ares (ssh ares)", what="describe")
+    assert refused.data["cause"] == "not_started"
+    assert "'vpn-proxy.bat' is not recognized" in refused.message
+    assert "may have run in part" not in refused.message
+
+
+def test_a_call_lost_after_it_started_may_have_run_in_part() -> None:
+    refused = errors.lost(DROPPED, 255, who="Ares (ssh ares)", what="exec", started=True)
+    assert refused.data["cause"] == "connection_lost"
+    assert "after the command started" in refused.message
+    assert "may have run in part" in refused.message
+
+
+def test_a_network_refusal_before_the_start_says_nothing_ran() -> None:
+    refused = errors.refusal(
+        PROXY_FAILED, 255, profile="ares", who="Ares", what="describe", sign_in=False
+    )
+    assert refused is not None
+    assert refused.data["cause"] == "network"
+    assert "before describe started, so nothing ran" in refused.message
+    assert "'vpn-proxy.bat' is not recognized" in refused.message
+    dropped = errors.refusal(
+        DROPPED, 255, profile="ares", who="Ares", what="exec", sign_in=False, started=True
+    )
+    assert dropped is not None
+    assert "may have run in part" in dropped.message
+
+
+@pytest.mark.asyncio
+async def test_the_transport_says_whether_the_command_started(
+    tmp_path: Path, no_sleep: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = _transport(tmp_path, 0)
+
+    async def holds() -> bool:
+        return False
+
+    async def never_started(argv: list[str], **_: object) -> Completed:
+        return _completed("The command line is too long.\n", 1)
+
+    monkeypatch.setattr(transport, "holds", holds)
+    monkeypatch.setattr(ssh_transport, "run_process", never_started)
+    with pytest.raises(Refusal) as refused:
+        await transport.ssh("true", timeout_s=None, what="exec")
+    assert refused.value.data["cause"] == "not_started"

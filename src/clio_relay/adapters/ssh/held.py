@@ -689,6 +689,7 @@ class Held:
             timed_out=timed_out and not remote,
             duration_s=time.monotonic() - started,
             remote_exit=remote,
+            remote_start=err.started,
         )
 
     async def _sftp(self, slot: Conn, sources: Sequence[Path], destination: str) -> Completed:
