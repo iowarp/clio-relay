@@ -6,6 +6,9 @@
 
 - Relay no longer depends on `clio-schemas`. Nothing imported it; the A2UI it
   sends is plain JSON.
+- `plugin/` keeps only the A2UI catalog relay owns (`ai.iowarp.clio/`). The
+  plugin's manifest, launch, skills and server project live only in the CLIO
+  agent marketplace, so relay no longer carries stale copies of them.
 
 ## 2.0.1 (2026-12-08)
 
