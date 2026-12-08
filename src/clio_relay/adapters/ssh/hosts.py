@@ -1,7 +1,9 @@
 """The hosts an OpenSSH config defines, and where an ssh profile goes.
 
-Relay reads the config and every file it ``Include``s; it runs nothing.
-Patterns (``*``, ``?``, ``!``) are not hosts, so they are left out.
+:func:`hosts` lists the config and every file it ``Include``s; it runs nothing.
+Patterns (``*``, ``?``, ``!``) are not hosts, so they are left out. Where one
+profile goes (:func:`resolve`) is what the person's ``ssh -G`` says, so a site's
+address is the one its connection reaches.
 """
 
 from __future__ import annotations
@@ -10,8 +12,14 @@ import getpass
 import glob
 import os
 import shlex
+import subprocess
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from clio_relay import programs
+from clio_relay.adapters.ssh.profile import parse
 
 _MAX_FILES = 32
 
@@ -96,15 +104,103 @@ def hosts(path: Path, seen: set[Path] | None = None) -> list[SshHost]:
     return list(unique.values())
 
 
-def destination(profile: str, config_file: str | None = None) -> tuple[str, str]:
-    """Return the host and user ``ssh <profile>`` connects to, as the config names them.
+@dataclass(frozen=True)
+class Destination:
+    """Where ``ssh <profile>`` goes: the host (lowercase, no trailing dot), user, port, jumps."""
 
-    ``user@host`` names both; a ``Host`` alias takes its ``HostName`` and ``User``.
-    What neither names is ssh's own default: the alias as the host, the local user.
-    The host is lowercase, without a trailing dot.
+    host: str
+    user: str
+    port: int = 22
+    jump: tuple[str, ...] = ()
+
+
+_FRESH_S = 30.0
+_resolved: dict[tuple[object, ...], tuple[float, Destination]] = {}
+
+
+def resolve(
+    profile: str,
+    config_file: str | None = None,
+    *,
+    ssh_command: str = "ssh",
+    options: Sequence[str] = (),
+) -> Destination:
+    """Return where ``ssh <profile>`` connects, as the person's own ssh reads their config.
+
+    ``ssh -G`` evaluates the config the way a connection does (``Match``, wildcard
+    ``Host`` blocks, ``%h`` tokens, ``Include``, ``Port``, ``ProxyJump``), on every OS.
+    It reads ``config_file``, else ``~/.ssh/config``. Without a usable ssh, the
+    config is read here: the alias's own ``HostName`` and ``User``, else ssh's
+    defaults (the alias as the host, the local user, port 22).
     """
-    user, _, alias = profile.strip().rpartition("@")
     path = Path(os.path.expanduser(config_file)) if config_file else ssh_dir() / "config"
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    key = (profile.strip(), str(path), stamp, ssh_command, tuple(options))
+    now = time.monotonic()
+    cached = _resolved.get(key)
+    if cached is not None and now - cached[0] < _FRESH_S:
+        return cached[1]
+    found = _by_ssh(profile.strip(), path, stamp is not None, ssh_command, options)
+    found = found or _by_file(profile, path)
+    _resolved[key] = (now, found)
+    return found
+
+
+def _by_ssh(
+    profile: str, path: Path, exists: bool, ssh_command: str, options: Sequence[str]
+) -> Destination | None:
+    if not profile or profile.startswith("-") or any(c.isspace() for c in profile):
+        return None
+    argv = [ssh_command]
+    if path != Path.home() / ".ssh" / "config":
+        # The person's own config also brings the system one, as a connection does.
+        argv += ["-F", str(path) if exists else "none"]
+    for option in options:
+        argv += ["-o", option]
+    found = programs.resolved([*argv, "-G", profile])
+    if found is None:
+        return None
+    try:
+        done = subprocess.run(
+            found, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    values = parse(done.stdout)
+    host = (values.get("hostname") or [""])[0].strip().lower().rstrip(".")
+    if not host:
+        return None
+    port = (values.get("port") or ["22"])[0]
+    jump = (values.get("proxyjump") or ["none"])[0]
+    return Destination(
+        host=host,
+        user=(values.get("user") or [""])[0] or getpass.getuser(),
+        port=int(port) if port.isdigit() else 22,
+        jump=() if jump.lower() == "none" else tuple(hop.strip() for hop in jump.split(",")),
+    )
+
+
+def _by_file(profile: str, path: Path) -> Destination:
+    user, _, alias = profile.strip().rpartition("@")
     found = next((host for host in hosts(path) if host.alias == alias), None)
     hostname = (found.hostname if found and found.hostname else alias).strip().lower()
-    return hostname.rstrip("."), user or (found.user if found else None) or getpass.getuser()
+    return Destination(
+        hostname.rstrip("."), user or (found.user if found else None) or getpass.getuser()
+    )
+
+
+def destination(
+    profile: str,
+    config_file: str | None = None,
+    *,
+    ssh_command: str = "ssh",
+    options: Sequence[str] = (),
+) -> tuple[str, str]:
+    """Return the host and user ``ssh <profile>`` connects to (see :func:`resolve`)."""
+    found = resolve(profile, config_file, ssh_command=ssh_command, options=options)
+    return found.host, found.user

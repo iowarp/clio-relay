@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from clio_relay import catalog
 from clio_relay.adapters.base import SiteInfo
+from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.catalog import CatalogSite
 from clio_relay.jobs.refusals import Refusal
 from clio_relay.sites.models import SiteEntry
@@ -207,6 +208,16 @@ def _config(
     return base | typed
 
 
+def _reach(found: ssh_hosts.Destination) -> str:
+    """Return where a saved host connects, as ssh reads the config: ``me@lab, port 2222``."""
+    where = f"{found.user}@{found.host}"
+    if found.port != 22:
+        where = _("{where}, port {port}", where=where, port=found.port)
+    if found.jump:
+        where = _("{where}, through {jump}", where=where, jump=", ".join(found.jump))
+    return where
+
+
 def _detail(adapter: str, config: dict[str, Any]) -> str:
     """Return what the summary says after a protocol's name: ``SSH, host ares``."""
     name = protocol_name(adapter)
@@ -291,6 +302,7 @@ def build(
             return Built(None, {"add.saved": _("Choose a computer")}, [])
         if item.removed is not None:
             raw = item.removed | changes
+            reached = None
         else:
             host = item.host
             assert host is not None
@@ -298,10 +310,11 @@ def build(
             file = saved.saved_file(environ)
             if item.key.startswith(CLIO_HOST) and file is not None:
                 config["ssh_config"] = str(file)
+            reached = ssh_hosts.resolve(host.alias, config.get("ssh_config"))
             raw = {
                 "id": free_id(slug(host.alias), taken),
                 "name": host.alias,
-                "address": host.hostname,
+                "address": reached.host,
                 "adapter": "ssh",
                 "config": config,
             } | changes
@@ -309,6 +322,8 @@ def build(
             (_("Computer"), item.title),
             (_("Protocol"), _detail(item.adapter, as_dict(raw.get("config")))),
         ]
+        if reached is not None:
+            facts.append((_("Connects to"), _reach(reached)))
         return _validated(raw, store, facts)
     own = as_dict(add.get("own"))
     name = str(own.get("name") or "").strip()

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -380,6 +381,25 @@ def test_a_saved_host_builds_an_ssh_endpoint(
     assert [item.key for item in saved_items([record], ["lab", "old"], environ)] == ["clio:mine"]
     built = build({"tab": SAVED_TAB, "saved": "removed:0"}, store, {}, [record], environ=environ)
     assert built.entry is not None and built.entry.id == "old"
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")
+def test_a_saved_host_is_where_ssh_connects(
+    relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host inner\n  HostName %h.example.org\n  Port 2200\n  ProxyJump gate\nHost *\n  User me\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    store = SiteStore(relay_paths.sites_file)
+
+    built = build({"tab": SAVED_TAB, "saved": "host:inner"}, store, {}, [], environ={})
+    assert built.entry is not None
+    assert built.entry.address == "inner.example.org", "the token and the defaults are read"
+    assert ("Connects to", "me@inner.example.org, port 2200, through gate") in built.facts
 
 
 CATALOG_FILE = (

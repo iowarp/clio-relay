@@ -81,7 +81,12 @@ class SshAdapter(BaseAdapter[SshConfig]):
     @classmethod
     def reaches(cls, config: BaseModel) -> Reach | None:
         assert isinstance(config, SshConfig)
-        host, user = ssh_hosts.destination(config.ssh_profile, config.ssh_config)
+        host, user = ssh_hosts.destination(
+            config.ssh_profile,
+            config.ssh_config,
+            ssh_command=config.ssh_command,
+            options=config.ssh_options,
+        )
         return Reach(host, user)
 
     def __init__(self, config: SshConfig, context: AdapterContext) -> None:

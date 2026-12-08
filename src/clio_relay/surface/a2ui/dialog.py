@@ -215,6 +215,7 @@ def _saved_tab(tree: Tree, state: TabState, tokens: ActionTokens, inputs: Dialog
         "add-saved-list",
         PICKER,
         label=_("Computer"),
+        search=_("Search computers"),
         items=items,
         value=bound(f"{ADD}/saved"),
         onPick=_pick_action(tokens, "saved"),

@@ -283,5 +283,9 @@
   "A local frpc built for the site, copied in instead of fetching one": "サイト向けにビルドされたローカルの frpc。取得する代わりにコピーします",
   "frpc on the site. When unset the sign-in fetches a checked frpc on the site": "サイト上の frpc。未設定のときはサインイン時にサイト上で検証済みの frpc を取得します",
   "Where the site fetches frpc instead of relay's pinned frp release (a .tar.gz, .tgz or the binary); needs frpc_sha256": "relay が固定した frp リリースの代わりにサイトが frpc を取得する場所 (.tar.gz、.tgz、またはバイナリ)。frpc_sha256 が必要です",
-  "The sha256 the file at frpc_url must have": "frpc_url のファイルが持つべき sha256"
+  "The sha256 the file at frpc_url must have": "frpc_url のファイルが持つべき sha256",
+  "Search computers": "??????????",
+  "Connects to": "???",
+  "{where}, port {port}": "{where}???? {port}",
+  "{where}, through {jump}": "{where}?{jump} ??"
 }

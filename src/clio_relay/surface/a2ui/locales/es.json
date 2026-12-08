@@ -283,5 +283,9 @@
   "A local frpc built for the site, copied in instead of fetching one": "Un frpc local compilado para el sitio, que se copia en lugar de descargar uno",
   "frpc on the site. When unset the sign-in fetches a checked frpc on the site": "frpc en el sitio. Si no est? definido, el inicio de sesi?n descarga en el sitio un frpc verificado",
   "Where the site fetches frpc instead of relay's pinned frp release (a .tar.gz, .tgz or the binary); needs frpc_sha256": "De d?nde descarga el sitio frpc en lugar de la versi?n de frp fijada por relay (un .tar.gz, .tgz o el binario); requiere frpc_sha256",
-  "The sha256 the file at frpc_url must have": "El sha256 que debe tener el archivo en frpc_url"
+  "The sha256 the file at frpc_url must have": "El sha256 que debe tener el archivo en frpc_url",
+  "Search computers": "Buscar ordenadores",
+  "Connects to": "Se conecta a",
+  "{where}, port {port}": "{where}, puerto {port}",
+  "{where}, through {jump}": "{where}, a trav?s de {jump}"
 }

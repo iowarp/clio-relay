@@ -283,5 +283,9 @@
   "A local frpc built for the site, copied in instead of fetching one": "Ένα τοπικό frpc φτιαγμένο για τον ιστότοπο, που αντιγράφεται αντί να ληφθεί",
   "frpc on the site. When unset the sign-in fetches a checked frpc on the site": "Το frpc στον ιστότοπο. Αν δεν οριστεί, η σύνδεση λαμβάνει ένα ελεγμένο frpc στον ιστότοπο",
   "Where the site fetches frpc instead of relay's pinned frp release (a .tar.gz, .tgz or the binary); needs frpc_sha256": "Από πού λαμβάνει ο ιστότοπος το frpc αντί για την καρφιτσωμένη έκδοση frp του relay (.tar.gz, .tgz ή το εκτελέσιμο); χρειάζεται frpc_sha256",
-  "The sha256 the file at frpc_url must have": "Το sha256 που πρέπει να έχει το αρχείο στο frpc_url"
+  "The sha256 the file at frpc_url must have": "Το sha256 που πρέπει να έχει το αρχείο στο frpc_url",
+  "Search computers": "????????? ???????????",
+  "Connects to": "????????? ??",
+  "{where}, port {port}": "{where}, ???? {port}",
+  "{where}, through {jump}": "{where}, ???? {jump}"
 }
