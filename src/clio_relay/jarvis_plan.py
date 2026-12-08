@@ -428,6 +428,54 @@ def _settled_at_launch(details: Mapping[str, Any]) -> bool:
     )
 
 
+_PLAIN_SITE_FACT_REASONS: dict[str, str] = {
+    "rdma_not_active": (
+        "the fast interconnect is not active on every node, so this run uses "
+        "standard networking instead (slower, but correct)"
+    ),
+    "ucx_device_unusable": (
+        "the fast interconnect could not be verified for MPI on all nodes, so "
+        "this run uses standard networking instead (slower, but correct)"
+    ),
+    "device_unverified": (
+        "the fast interconnect will be checked on the compute nodes when the job starts"
+    ),
+    "control_fallback": (
+        "no single network reaches every node by hostname, so MPI startup uses "
+        "the data network instead"
+    ),
+    "collected_outside_allocation": (
+        "cluster network details were gathered outside a compute job, so they "
+        "may differ on compute nodes"
+    ),
+}
+
+
+def _plain_site_fact_message(issue: Mapping[str, Any]) -> str | None:
+    """Plain, localized person-facing summary for known site-fact reason codes."""
+    if issue.get("kind") != "site_fact_uncertain":
+        return None
+    codes = issue.get("reason_codes")
+    if not isinstance(codes, list) or not codes:
+        return None
+    from clio_relay.surface.a2ui.i18n import _
+
+    parts: list[str] = []
+    seen: set[str] = set()
+    for code in codes:
+        template = _PLAIN_SITE_FACT_REASONS.get(str(code))
+        if template is None:
+            return None
+        translated = _(template)
+        if translated not in seen:
+            seen.add(translated)
+            parts.append(translated)
+    if not parts:
+        return None
+    joined = "; ".join(parts)
+    return joined[0].upper() + joined[1:] + ("." if joined[-1] not in ".!?" else "")
+
+
 def _split_message(
     issue: Mapping[str, Any], details: Mapping[str, Any], message: object
 ) -> tuple[str | None, str | None]:
@@ -437,11 +485,16 @@ def _split_message(
     sentence that names one of the issue's own fields (``details.probes``) is
     guidance for the agent, which can read those fields; the person sees the rest.
     """
+    from clio_relay.surface.a2ui.i18n import _
+
     text = str(message) if message else ""
+    plain = _plain_site_fact_message(issue)
     person = issue.get("person_message") or details.get("person_message")
     guidance = issue.get("agent_guidance") or details.get("agent_guidance")
+    if plain:
+        return plain, str(guidance or text) or None
     if person:
-        return str(person), str(guidance) if guidance else None
+        return _(str(person)), str(guidance) if guidance else None
     sentences = _SENTENCE_END.split(text.strip()) if text.strip() else []
     kept = [s for s in sentences if not _FIELD_NAME.search(s)]
     agent = [s for s in sentences if _FIELD_NAME.search(s)]
@@ -450,7 +503,7 @@ def _split_message(
     line = " ".join(kept) or None
     if line and agent and line[-1] not in ".!?":
         line += "."
-    return line, " ".join(agent) or None
+    return (_(line) if line else None), " ".join(agent) or None
 
 
 def _ids(found: object) -> set[str]:

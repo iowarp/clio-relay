@@ -296,5 +296,10 @@
   "{where}, through a proxy command": "{where}, a través de un comando proxy",
   "{where}, through {jump}": "{where}, a través de {jump}",
   "Last known: {state}, as relay saw it at {time}. Relay is checking it now": "?ltimo estado conocido: {state}, como lo vio relay a las {time}. Relay lo est? comprobando ahora",
-  "Last known: {state}, from relay's last read. Relay is checking it now": "?ltimo estado conocido: {state}, seg?n la ?ltima lectura de relay. Relay lo est? comprobando ahora"
+  "Last known: {state}, from relay's last read. Relay is checking it now": "?ltimo estado conocido: {state}, seg?n la ?ltima lectura de relay. Relay lo est? comprobando ahora",
+  "the fast interconnect is not active on every node, so this run uses standard networking instead (slower, but correct)": "la interconexión rápida no está activa en todos los nodos, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",
+  "the fast interconnect could not be verified for MPI on all nodes, so this run uses standard networking instead (slower, but correct)": "no se pudo verificar la interconexión rápida para MPI en todos los nodos, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",
+  "the fast interconnect will be checked on the compute nodes when the job starts": "la interconexión rápida se comprobará en los nodos de cómputo cuando comience el trabajo",
+  "no single network reaches every node by hostname, so MPI startup uses the data network instead": "ninguna red individual alcanza todos los nodos por nombre de host, así que el arranque de MPI usa la red de datos en su lugar",
+  "cluster network details were gathered outside a compute job, so they may differ on compute nodes": "los detalles de red del clúster se recopilaron fuera de un trabajo de cómputo, así que pueden diferir en los nodos de cómputo"
 }

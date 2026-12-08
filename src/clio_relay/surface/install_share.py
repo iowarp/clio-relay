@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 JARVIS_KIND = "jarvis_bootstrap"
 CHOICE_KIND = "jarvis_choice"
 CHOICE_FIELD = "constraint"
+SHARED_SCOPES = frozenset({"site", "package"})
 _log = logging.getLogger(__name__)
 
 
@@ -77,21 +78,23 @@ def shared_jarvis_ask(service: RelayService, site_id: str, operation_id: str) ->
 
 
 def choice_binding(site_id: str, issue: dict[str, Any]) -> dict[str, Any] | None:
-    """Return what a site-scope JARVIS question is bound to, or ``None`` for any other.
+    """Return what a site-recorded JARVIS question is bound to, or ``None`` for any other.
 
-    JARVIS's ``issue_id`` digests the question with its candidates; the options
-    are bound too, so a question that offers something else is asked on its own.
-    A question for this occasion only (:func:`~clio_relay.jarvis_report.once`) is
-    each operation's own.
+    JARVIS records both ``site``-scope (MPI, compiler, placement) and
+    ``package``-scope (site Spack copy / build choice) answers once per site,
+    so concurrent operations asking the same ``issue_id`` with the same
+    candidates share one ask. A ``run``-scope question or one for this occasion
+    only (:func:`~clio_relay.jarvis_report.once`) is each operation's own.
     """
+    scope = issue.get("scope")
     issue_id = issue.get("issue_id")
-    if issue.get("scope") != "site" or not isinstance(issue_id, str) or not issue_id:
+    if scope not in SHARED_SCOPES or not isinstance(issue_id, str) or not issue_id:
         return None
     if jarvis_report.once(issue):
         return None
     return {
         "site": site_id,
-        "scope": "site",
+        "scope": str(scope),
         "kind": CHOICE_KIND,
         "issue_id": issue_id,
         "options": jarvis_report.choice_options(issue),
@@ -187,8 +190,8 @@ async def choice_ask(
 
 
 def withdrawable(service: RelayService, asks: list[Ask], operation_id: str) -> list[Ask]:
-    """Return ``asks`` but the site-scoped ones another live operation also waits on."""
-    if not any(ask.binding.get("scope") == "site" for ask in asks):
+    """Return ``asks`` but the shared site-recorded ones another live operation also waits on."""
+    if not any(ask.binding.get("scope") in SHARED_SCOPES for ask in asks):
         return asks
     held = {ask_id for other in _live_elsewhere(service, operation_id) for ask_id in other.asks}
     return [ask for ask in asks if ask.ask_id not in held]
@@ -197,7 +200,7 @@ def withdrawable(service: RelayService, asks: list[Ask], operation_id: str) -> l
 def holders(service: RelayService, ask: Ask) -> list[str]:
     """Return the operations an answer to ``ask`` moves on: all that hold a shared one."""
     own = [ask.operation_id] if ask.operation_id else []
-    if ask.binding.get("scope") != "site":
+    if ask.binding.get("scope") not in SHARED_SCOPES:
         return own
     live = [
         other.operation_id

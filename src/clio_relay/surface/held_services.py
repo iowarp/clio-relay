@@ -213,15 +213,18 @@ def described(record: OperationRecord) -> str:
     steps = [
         str(cast(dict[str, Any], step).get("name"))
         for step in [job.get("package"), *cast(list[Any], job.get("packages") or [])]
-        if isinstance(step, dict)
+        if isinstance(step, dict) and cast(dict[str, Any], step).get("name")
     ]
     what = ", ".join(steps) or str(job.get("executable") or "a service")
     nodes = _nodes(record)
-    held = f", holding {nodes} node{'s' if nodes != 1 else ''}" if nodes else ""
+    details: list[str] = []
+    if nodes:
+        details.append(f"holding {nodes} node{'s' if nodes != 1 else ''}")
     result = record.result or {}
     if str(result.get("observation_failed_at") or "") > str(result.get("observed_at") or ""):
-        held += ", though relay could not check it just now"
-    return f"{record.operation_id} ({what}{held}, up since {record.created_at:%H:%M} UTC)"
+        details.append("though relay could not check it just now")
+    details.append(f"up since {record.created_at:%H:%M} UTC")
+    return f"{what} ({', '.join(details)})"
 
 
 class Held(NamedTuple):

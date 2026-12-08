@@ -284,7 +284,14 @@ class RelayTasksExtension(ServerExtension):
             # its asks and their answers live on the record, which still stands.
             logger.exception("refreshing task %s", params.task_id)
             record = self._record(params.task_id)
-        return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
+        from clio_relay.surface.a2ui import i18n
+        from clio_relay.surface.a2ui.protocol import request_locale
+
+        spoken = i18n.use(request_locale(ctx))
+        try:
+            return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
+        finally:
+            i18n.reset(spoken)
 
     async def _update(
         self, ctx: ServerRequestContext[Any, Any], params: UpdateTaskParams
