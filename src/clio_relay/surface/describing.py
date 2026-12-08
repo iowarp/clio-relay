@@ -28,7 +28,11 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     worker answers, with one status request that runs nothing on the site.
     """
     try:
-        adapter = service.adapter_for(site, "describe")
+        name, _config, skipped = service.route(site, "describe")
+        for item in skipped:
+            if item.adapter == site.adapter:
+                return {"state": "unavailable", "reason": item.reason, "detail": item.message}
+        adapter = service.adapter_named(site, name)
         need = await adapter.sign_in_needed()
     except Refusal as refusal:
         return {"state": "unavailable", "reason": refusal.reason.value, "detail": refusal.message}

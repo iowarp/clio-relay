@@ -294,6 +294,66 @@ class RelayAskProvider:
             return "askpass"
         return "confirm"
 
+    def uses_askpass(self, site: SiteEntry, need: SignInNeed) -> bool:
+        """Return whether ``site`` signs in over SSH askpass instead of a browser page."""
+        return self._mode(site, need) == "askpass"
+
+    async def start_sign_in(self, ask: Ask) -> None:
+        """Start an ask's sign-in on the provider's runner loop with askpass listening."""
+        self.start_background()
+        await self.runner.call(self.signins.start(ask))
+
+    async def answer_prompt(self, ask: Ask, prompt_id: str, value: str | None) -> bool:
+        """Answer (or decline with ``None``) a live SSH prompt for ``ask``."""
+        return await self.runner.call(self.signins.prompt(ask, prompt_id, value))
+
+    async def cancel_sign_in(self, ask_id: str) -> None:
+        """Decline an open sign-in ask and stop any in-flight SSH process for it."""
+        self.resolve(ask_id, "declined", {"action": "decline"})
+        self.tokens.spend(ask_id)
+        await self.runner.call(self.signins.cancel(ask_id))
+
+    def sign_in_snapshot(self, ask: Ask) -> dict[str, Any] | None:
+        """Return the live in-process sign-in state and open prompt for ``ask``."""
+        return self.signins.snapshot(ask)
+
+    def ssh_prompt_schema(self, ask: Ask) -> tuple[str, dict[str, Any]] | None:
+        """Return ``(message, requested_schema)`` when ``ask`` waits on an SSH prompt."""
+        if ask.kind != "url" or mode_of(ask) not in ("askpass", "prompt"):
+            return None
+        snap = self.signins.snapshot(ask)
+        raw_prompt = snap.get("prompt") if isinstance(snap, dict) else None
+        if not isinstance(raw_prompt, dict):
+            return None
+        prompt: dict[str, Any] = cast(dict[str, Any], raw_prompt)
+        kind = str(prompt.get("kind") or "secret")
+        text = str(prompt.get("text") or ask.message)
+        prompt_id = str(prompt.get("prompt_id") or "")
+        if kind == "confirm":
+            schema: dict[str, Any] = {
+                "type": "object",
+                "properties": {
+                    "confirm": {"type": "boolean", "title": text, "default": True},
+                    "prompt_id": {"type": "string", "const": prompt_id, "default": prompt_id},
+                },
+                "required": ["confirm"],
+            }
+            return text, schema
+        if kind == "notice":
+            return None
+        prop: dict[str, Any] = {"type": "string", "title": text}
+        if kind == "secret":
+            prop["format"] = "password"
+        schema = {
+            "type": "object",
+            "properties": {
+                "answer": prop,
+                "prompt_id": {"type": "string", "const": prompt_id, "default": prompt_id},
+            },
+            "required": ["answer"],
+        }
+        return text, schema
+
     async def url(self, *, site: SiteEntry, operation_id: str | None, need: SignInNeed) -> Ask:
         mode = self._mode(site, need)
         return self.store_url_ask(
@@ -326,7 +386,7 @@ class RelayAskProvider:
         )
         if url:
             ask.url = url
-        else:
+        elif binding.get("mode") not in ("askpass", "prompt"):
             ask.listen_url = page_url(self.base_url(), ask_id, self.tokens.mint(ask_id))
         return self._put(ask)
 

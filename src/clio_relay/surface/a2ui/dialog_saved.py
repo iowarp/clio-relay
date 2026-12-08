@@ -121,4 +121,27 @@ def saved_tab(
     return tree.column(SAVED_TAB, [picker])
 
 
-__all__ = ["saved_tab"]
+def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
+    """Return picker props for the Compute page's collapsed ``~/.ssh/config`` group."""
+    shown: dict[str, Any] = {
+        "items": [
+            {
+                "value": item.key,
+                "title": item.title,
+                **({"subtitle": item.subtitle} if item.subtitle else {}),
+                "chips": [protocol_label(item.adapter)],
+                "group": item.group,
+            }
+            for item in saved
+        ]
+    }
+    if rich:
+        shown = _saved_table(saved)
+    return {
+        "search": _("Search ~/.ssh/config"),
+        "hint": _("Pick a host from ~/.ssh/config to test and add it as an endpoint."),
+        **shown,
+    }
+
+
+__all__ = ["saved_tab", "ssh_config_picker"]

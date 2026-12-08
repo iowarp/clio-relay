@@ -169,12 +169,32 @@ SECURITY_HEADERS: dict[str, str] = {
 }
 
 _STYLE = (
-    "body{font:16px/1.45 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}"
-    "table{border-collapse:collapse;margin:1rem 0}th,td{text-align:left;padding:.25rem .75rem"
-    " .25rem 0;vertical-align:top}th{font-weight:600}button{font:inherit;padding:.4rem 1rem;"
-    "margin:.25rem .5rem .25rem 0}input[type=password],input[type=text]{font:inherit;"
-    "padding:.3rem;width:100%;box-sizing:border-box}.note{color:#555}.code{font:600 1.6rem "
-    "ui-monospace,monospace;letter-spacing:.15rem}.detail{white-space:pre-wrap}"
+    ":root{color-scheme:light dark;--bg:#f6f7f9;--card:#ffffff;--fg:#18181b;--muted:#52525b;"
+    "--border:#e4e4e7;--accent:#2563eb;--accent-fg:#ffffff;--btn-bg:#f4f4f5;--btn-fg:#18181b}"
+    "@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181a20;--fg:#f4f4f5;"
+    "--muted:#a1a1aa;--border:#27272a;--accent:#3b82f6;--accent-fg:#ffffff;"
+    "--btn-bg:#27272a;--btn-fg:#f4f4f5}}"
+    "*{box-sizing:border-box}"
+    "body{font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);"
+    "color:var(--fg);margin:0;padding:2.5rem 1rem;display:flex;justify-content:center}"
+    "main{width:100%;max-width:34rem;background:var(--card);border:1px solid var(--border);"
+    "border-radius:12px;padding:1.75rem 2rem;box-shadow:0 4px 20px rgba(0,0,0,.06)}"
+    "h1{font-size:1.25rem;font-weight:600;margin:0 0 1rem;letter-spacing:-.01em}"
+    "p{margin:.75rem 0}a{color:var(--accent);font-weight:500}"
+    "table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.92rem}"
+    "th,td{text-align:left;padding:.4rem .75rem .4rem 0;border-bottom:1px solid var(--border);"
+    "vertical-align:top}th{font-weight:600;color:var(--muted);width:36%}"
+    "button{font:inherit;font-weight:500;padding:.5rem 1rem;margin:.5rem .5rem 0 0;"
+    "border-radius:8px;border:1px solid var(--border);background:var(--btn-bg);color:var(--btn-fg);"
+    "cursor:pointer}form button:first-of-type{background:var(--accent);color:var(--accent-fg);"
+    "border-color:var(--accent)}"
+    "input[type=password],input[type=text]{font:inherit;padding:.5rem .65rem;width:100%;"
+    "border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--fg);"
+    "margin:.35rem 0 .5rem}"
+    ".note{color:var(--muted);font-size:.92rem}"
+    ".code{font:600 1.6rem ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.15rem;"
+    "padding:.5rem .75rem;border:1px solid var(--border);border-radius:8px;display:inline-block}"
+    ".detail{white-space:pre-wrap}"
 )
 
 
@@ -185,18 +205,21 @@ def e(value: object) -> str:
 
 def page(title: str, body: str, *, refresh_s: int | None = None) -> str:
     """Return a whole page."""
-    meta = f"<meta http-equiv='refresh' content='{refresh_s}'>" if refresh_s else ""
+    meta = f'<meta http-equiv="refresh" content="{refresh_s}">' if refresh_s else ""
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"{meta}<title>{e(title)}</title><style>{_STYLE}</style></head><body>"
-        f"<h1>{e(title)}</h1>{body}</body></html>"
+        f"<main><h1>{e(title)}</h1>{body}</main></body></html>"
     )
 
 
 def response(status: int, title: str, body: str, *, refresh_s: int | None = None) -> PageResponse:
     """Return a page response with relay's headers."""
-    return PageResponse(status, page(title, body, refresh_s=refresh_s), dict(SECURITY_HEADERS))
+    headers = dict(SECURITY_HEADERS)
+    if refresh_s:
+        headers["Refresh"] = str(refresh_s)
+    return PageResponse(status, page(title, body, refresh_s=refresh_s), headers)
 
 
 def outcome(ask: Ask, ended: str | None = None) -> tuple[str, str] | None:

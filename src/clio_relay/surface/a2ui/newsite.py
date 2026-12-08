@@ -373,14 +373,20 @@ def build(
         listed = source.to_site(None, way.adapter)
         alias = own_alias(group.address, environ, names=(group.id, group.name))
         base = with_alias(way.adapter, listed.config, alias)
-        others = {
-            name: with_alias(name, other, alias) for name, other in listed.alternatives.items()
-        }
-        if others != listed.alternatives:
-            changes = {"alternatives": others} | changes
         config = _config(
             forms.get(way.adapter), base, as_dict(config_drafts.get(way.adapter)), errors
         )
+        # Carry the SSH host the person actually chose (and tested) to SSH-reached alternatives,
+        # not the initial ~/.ssh/config prefill guess.
+        chosen_alias = (
+            str(config.get("ssh_profile") or "").strip() if way.adapter in SSH_REACHED else ""
+        ) or alias
+        others = {
+            name: with_alias(name, other, chosen_alias)
+            for name, other in listed.alternatives.items()
+        }
+        if others != listed.alternatives:
+            changes = {"alternatives": others} | changes
         facts = [
             (_("Site"), ", ".join(part for part in (group.name, group.address) if part)),
             (_("Protocol"), _detail(way.adapter, config)),

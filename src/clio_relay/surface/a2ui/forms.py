@@ -26,7 +26,7 @@ from clio_relay.surface.a2ui.i18n import _
 FORM_ERROR = ""
 """The error key for a message about the whole form, not one field."""
 
-Kind = Literal["text", "number", "integer", "bool", "choice", "lines", "yaml"]
+Kind = Literal["text", "secret", "number", "integer", "bool", "choice", "lines", "yaml", "group"]
 
 _WORDS = {
     "api": "API",
@@ -87,6 +87,7 @@ class Field:
     # A sibling choice and the value it must hold for this field to apply; until then a
     # reader that knows ``enabled`` (schemas 0.9.1) shows the field shaded.
     enabled_when: tuple[str, str] | None = None
+    children: tuple[Field, ...] = ()
 
     def option_labels(self) -> list[dict[str, str]]:
         """Return the choice's options as ChoicePicker options."""
@@ -126,6 +127,26 @@ def _resolve(schema: dict[str, Any], defs: dict[str, Any]) -> tuple[dict[str, An
     return schema, nullable
 
 
+_A2UI_FORBIDDEN_KEYS = frozenset(
+    {
+        "css",
+        "style",
+        "styles",
+        "html",
+        "rawHtml",
+        "dangerouslySetInnerHTML",
+        "srcdoc",
+        "script",
+        "imports",
+        "command",
+        "commands",
+        "eventHandlers",
+        "onClick",
+        "onChange",
+    }
+)
+
+
 def _kind(schema: dict[str, Any]) -> Kind:
     if isinstance(schema.get("enum"), list):
         return "choice"
@@ -137,24 +158,40 @@ def _kind(schema: dict[str, Any]) -> Kind:
     if kind == "number":
         return "number"
     if kind == "string":
+        if schema.get("format") == "password" or schema.get("writeOnly") is True:
+            return "secret"
         return "text"
     if kind == "array":
         items = schema.get("items")
         if isinstance(items, dict) and cast(dict[str, Any], items).get("type") == "string":
             return "lines"
+    props = schema.get("properties")
+    if (
+        kind == "object"
+        and isinstance(props, dict)
+        and schema.get("additionalProperties") is False
+        and not (_A2UI_FORBIDDEN_KEYS & set(cast(dict[str, Any], props)))
+    ):
+        return "group"
     return "yaml"
 
 
-def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
-    """Return the form for an adapter's ``Config`` schema."""
-    defs = cast(dict[str, Any], schema.get("$defs") or {})
-    required = set(cast(list[str], schema.get("required") or []))
-    properties = cast(dict[str, Any], schema.get("properties") or {})
+def _fields_from(
+    adapter: str,
+    properties: dict[str, Any],
+    required: set[str],
+    defs: dict[str, Any],
+) -> tuple[Field, ...]:
     fields: list[Field] = []
     for key, raw in properties.items():
         own, _nullable = _resolve(cast(dict[str, Any], raw), defs)
         kind = _kind(own)
         options = tuple(str(item) for item in cast(list[Any], own.get("enum") or []))
+        children: tuple[Field, ...] = ()
+        if kind == "group":
+            sub_props = cast(dict[str, Any], own.get("properties") or {})
+            sub_req = set(cast(list[str], own.get("required") or []))
+            children = _fields_from(adapter, sub_props, sub_req, defs)
         fields.append(
             Field(
                 key=key,
@@ -165,13 +202,31 @@ def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
                 options=options,
                 default=own.get("default"),
                 asked=own.get(ASKED_WHEN_ADDED) is True,
+                children=children,
             )
         )
-    return Form(adapter=adapter, fields=tuple(fields), listed=listed)
+    return tuple(fields)
+
+
+def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
+    """Return the form for an adapter's ``Config`` schema."""
+    defs = cast(dict[str, Any], schema.get("$defs") or {})
+    required = set(cast(list[str], schema.get("required") or []))
+    properties = cast(dict[str, Any], schema.get("properties") or {})
+    return Form(
+        adapter=adapter,
+        fields=_fields_from(adapter, properties, required, defs),
+        listed=listed,
+    )
 
 
 def draft_value(item: Field, value: Any) -> Any:
     """Return what the field's component binds to for ``value`` (or its default when None)."""
+    if item.kind == "secret":
+        return ""
+    if item.kind == "group":
+        mapping = cast(dict[str, Any], value) if isinstance(value, dict) else {}
+        return {child.key: draft_value(child, mapping.get(child.key)) for child in item.children}
     current = item.default if value is None else value
     if item.kind == "bool":
         return bool(current)
@@ -207,6 +262,29 @@ class FormError(ValueError):
 
 def parse_value(item: Field, raw: Any) -> Any:
     """Return the value one draft value stands for, or None when it is empty."""
+    if item.kind == "group":
+        if isinstance(raw, str):
+            if not raw.strip():
+                return None
+            try:
+                return yaml.safe_load(raw)
+            except yaml.YAMLError:
+                raise FormError(item.key, "Enter YAML") from None
+        if not isinstance(raw, dict):
+            return None
+        sub = cast(dict[str, Any], raw)
+        parsed_group: dict[str, Any] = {}
+        for child in item.children:
+            if child.key not in sub:
+                continue
+            try:
+                value = parse_value(child, sub[child.key])
+            except FormError as exc:
+                raise FormError(f"{item.key}.{exc.key}", str(exc)) from None
+            if value is None or value == child.default:
+                continue
+            parsed_group[child.key] = value
+        return parsed_group or None
     if item.kind == "bool":
         return bool(raw)
     if item.kind == "choice":
@@ -219,7 +297,7 @@ def parse_value(item: Field, raw: Any) -> Any:
         return lines or None
     if not text.strip():
         return None
-    if item.kind == "text":
+    if item.kind in ("text", "secret"):
         return text.strip()
     if item.kind in ("number", "integer"):
         try:
@@ -317,6 +395,7 @@ def field_components(
         ]
     else:
         variant = {
+            "secret": "obscured",
             "number": "number",
             "integer": "number",
             "lines": "longText",
@@ -347,6 +426,23 @@ def field_rows(
     ids: list[str] = []
     for item in fields:
         key = prefix + item.key
+        if item.kind == "group":
+            ids.append(tree.text(f"{base}-g-{item.key}-title", _(item.label), "h5"))
+            if item.help:
+                ids.append(tree.text(f"{base}-g-{item.key}-help", _(item.help), "caption"))
+            if errors.get(key):
+                ids.append(tree.text(f"{base}-g-{item.key}-error", errors[key], "caption"))
+            ids += field_rows(
+                tree,
+                f"{base}-g-{item.key}",
+                item.children,
+                f"{path}/{item.key}",
+                errors,
+                f"{key}.",
+                form_path,
+                rich,
+            )
+            continue
         ids += field_components(
             tree,
             f"{base}-f-{item.key}",

@@ -270,14 +270,16 @@ class PageCore:
             return f"<form method='post'>{fields}{_button('start', 'Start sign-in')}</form>", None
         prompts = session.open_prompts() if session is not None else []
         if not prompts:
-            return "<p class='note'>Waiting for the site.</p>", 3
+            return "<p class='note'>Waiting for the site.</p>", 2
         parts: list[str] = []
+        has_input = False
         for prompt in prompts:
             pid = f"<input type='hidden' name='prompt_id' value='{e(prompt.prompt_id)}'>"
             text = f"<p><strong>{e(prompt.text or 'The site asks for an answer.')}</strong></p>"
             if prompt.kind == "notice":
                 parts.append(text + "<p class='note'>Relay goes on once that is done.</p>")
                 continue
+            has_input = True
             if prompt.kind == "confirm":
                 controls = _button("prompt_yes", "Yes") + _button("prompt_decline", "No")
             else:
@@ -288,7 +290,7 @@ class PageCore:
                     + _button("prompt_decline", "Refuse")
                 )
             parts.append(f"{text}<form method='post'>{fields}{pid}{controls}</form>")
-        return "".join(parts), None
+        return "".join(parts), (None if has_input else 2)
 
     # POST
 

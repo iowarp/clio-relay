@@ -481,6 +481,26 @@ class RelayService:
                 raise Refusal(
                     RefusalReason.ASK_NOT_FOUND, f"there is no ask {ask_id!r}", ask_id=ask_id
                 )
+            if (
+                ask.kind == "url"
+                and ask.binding.get("mode") in ("askpass", "prompt")
+                and isinstance(content, dict)
+                and content.get("prompt_id")
+            ):
+                prompt_id = str(content["prompt_id"])
+                provider: Any = self.ask_provider
+                runner: Any = getattr(provider, "runner", None)
+                signins: Any = getattr(provider, "signins", None)
+                if runner is not None and signins is not None:
+                    if action == "accept":
+                        if "confirm" in content:
+                            val: str | None = "yes" if content["confirm"] else None
+                        else:
+                            val = str(content.get("answer") or "")
+                        runner.submit(signins.prompt(ask, prompt_id, val)).result(timeout=10)
+                    else:
+                        runner.submit(signins.prompt(ask, prompt_id, None)).result(timeout=10)
+                    return ask
             said = {"comment": comment} if comment else {}
             if action == "accept":
                 state = "accepted" if ask.kind != "approve" or said_yes(content) else "declined"
