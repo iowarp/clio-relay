@@ -242,8 +242,10 @@ async def test_the_script_goes_on_stdin_and_never_on_the_command_line(
     argv = seen["argv"]
     stdin = seen["stdin"]
     assert isinstance(argv, list) and isinstance(stdin, bytes)
-    assert "echo long" not in " ".join(argv)
-    assert len(" ".join(argv)) < 1000
+    words: list[object] = list(argv)  # pyright: ignore[reportUnknownArgumentType]
+    line = " ".join(str(word) for word in words)
+    assert "echo long" not in line
+    assert len(line) < 1000
     assert stdin.endswith(b"DATA")
     assert b"echo long" in stdin
 
