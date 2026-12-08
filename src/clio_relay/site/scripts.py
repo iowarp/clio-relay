@@ -1,7 +1,8 @@
 """The POSIX ``sh`` scripts the site layer runs on a site's login node.
 
 Each verb is one shell call (over ``ssh``, or where the worker runs) that runs
-one of these scripts with ``sh -s``.
+one of these scripts with ``sh``, sent on standard input (see
+:func:`clio_relay.adapters.ssh.process.framed`).
 They print sections that start with an ``@@name`` line, so one round trip
 returns everything a verb needs. They use only POSIX ``sh`` and the tools every
 Linux and macOS host has.

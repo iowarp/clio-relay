@@ -205,7 +205,10 @@ class DialogActions:
             return
         found = {site.id: site for site in self.dialog_inputs().sites}
         group = found.get(str(draft.get("site") or ""))
-        alias = own_alias(group.address if group is not None else None)
+        alias = own_alias(
+            group.address if group is not None else None,
+            names=(group.id, group.name) if group is not None else (),
+        )
         configs = as_dict(draft.get("config"))
         current = as_dict(configs.get(protocol))
         if alias and not current.get("ssh_profile"):

@@ -10,12 +10,16 @@ tell the cases apart:
 - ``host_key_changed``: the host key differs from the one on record;
 - ``unknown_host``: the profile is neither a ``Host`` nor a name DNS knows;
 - ``network``: the connection could not be made or dropped, so a retry may work;
+- ``not_started``: the call ended before its command started, and ssh said
+  nothing clearer: the connection never opened or the program that runs ssh
+  failed, so nothing ran (:func:`lost`);
 - ``connection_lost``: the session ended before the remote command reported its
   end, and ssh said nothing clearer (:func:`lost`);
 - ``ssh``: anything else ``ssh`` reported.
 
 A site that wants a code or password refuses with ``needs_sign_in`` or
-``interactive_auth_required`` instead.
+``interactive_auth_required`` instead. Each message carries what ssh said: its
+last few lines that mean something (:func:`said`).
 """
 
 from __future__ import annotations
@@ -59,6 +63,44 @@ _UNRESOLVED = re.compile(r"could not resolve hostname (\S+?):", re.IGNORECASE)
 _UNREADABLE_KEY = re.compile(
     r"(?:no such identity: |identity file )(\S+?)(?::| not accessible)", re.IGNORECASE
 )
+# OpenSSH's notices that say nothing about why a call failed.
+_NOISE = re.compile(
+    r"warning: permanently added"
+    r"|pseudo-terminal will not be allocated"
+    r"|debug\d?:"
+    r"|authenticated to \S+"
+    r"|transferred: sent \d+"
+    r"|bytes per second: sent",
+    re.IGNORECASE,
+)
+SAID_LINES = 3
+"""How many of the last meaningful stderr lines a refusal quotes."""
+SAID_CHARS = 400
+"""How long the quote may be; a longer one keeps its end."""
+
+
+def said(stderr: str) -> str:
+    """Return what a failure said: its last few meaningful stderr lines, joined and bounded.
+
+    A cause often takes more than one line, as Windows' "'x' is not recognized as
+    an internal or external command," then "operable program or batch file.", so
+    one line would lose it. OpenSSH's notices (``_NOISE``) are left out.
+    """
+    lines = [line.strip() for line in stderr.splitlines()]
+    kept = [line for line in lines if line and not _NOISE.match(line)]
+    text = " ".join(kept[-SAID_LINES:])
+    if len(text) > SAID_CHARS:
+        text = "..." + text[-(SAID_CHARS - 3) :].lstrip()
+    return text
+
+
+def _sentence(text: str) -> str:
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def before_session(stderr: str) -> bool:
+    """Return whether ssh failed before a session opened, so no command started."""
+    return _BEFORE_SESSION.search(stderr.lower()) is not None
 
 
 def who(title: str, profile: str) -> str:
@@ -104,22 +146,40 @@ def retryable(stderr: str, exit_code: int | None, *, once: bool = False) -> bool
     """
     if cause(stderr, exit_code) != "network":
         return False
-    return not once or _BEFORE_SESSION.search(stderr.lower()) is not None
+    return not once or before_session(stderr)
 
 
-def lost(stderr: str, exit_code: int | None, *, who: str, what: str) -> Refusal:
-    """Return the refusal for a session that ended before the remote command reported its end.
+def lost(
+    stderr: str, exit_code: int | None, *, who: str, what: str, started: bool | None = None
+) -> Refusal:
+    """Return the refusal for a call that ended before the remote command reported its end.
 
     The script always reports its end through relay's marker, so its absence
-    means the connection went, whatever ssh's exit was.
+    means the connection went, whatever ssh's exit was. ``started`` says whether
+    the command's start was seen (``framed``'s start marker); ``None`` when the
+    call does not report it. A call whose command never started, or whose
+    connection never opened, ran nothing (``not_started``); one that started may
+    have run in part (``connection_lost``).
     """
-    lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
-    said = f" ssh said: {lines[-1]}." if lines else ""
+    text = said(stderr)
+    if started is False or (started is None and before_session(stderr)):
+        error = f" The error was: {_sentence(text)}" if text else " There was no error output."
+        return Refusal(
+            RefusalReason.UNREACHABLE,
+            (
+                f"relay could not start {what} on {who}: the ssh call ended (exit {exit_code}) "
+                f"before the command started, so nothing ran.{error} It is safe to try again "
+                "once that is fixed."
+            ),
+            cause="not_started",
+        )
+    after = ", after the command started and" if started else ","
+    quote = f" ssh said: {_sentence(text)}" if text else ""
     return Refusal(
         RefusalReason.UNREACHABLE,
         (
-            f"the ssh connection to {who} was lost during {what}, before the command "
-            f"reported its end (ssh exited {exit_code}).{said} The command may have run in "
+            f"the ssh connection to {who} was lost during {what}{after} before the command "
+            f"reported its end (ssh exited {exit_code}).{quote} The command may have run in "
             "part, so check before running one that changes things again."
         ),
         cause="connection_lost",
@@ -134,16 +194,18 @@ def refusal(
     who: str,
     what: str,
     sign_in: bool,
+    started: bool | None = None,
 ) -> Refusal | None:
     """Return the refusal for an ``ssh`` failure, or ``None`` if ssh did not fail.
 
     ``who`` names the site as the person knows it, with its ssh ``profile``.
+    ``started`` says whether the command's start was seen, as for :func:`lost`.
     """
     found = cause(stderr, exit_code)
     if found is None:
         return None
     lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
-    last = lines[-1] if lines else "ssh failed"
+    last = said(stderr) or "ssh failed"
     if found == "sign_in":
         if sign_in:
             return Refusal(
@@ -210,8 +272,8 @@ def refusal(
             cause=found,
         )
     if found == "unknown_host":
-        said = next((line for line in lines if _UNRESOLVED.search(line)), last)
-        name = _UNRESOLVED.search(said)
+        quoted = next((line for line in lines if _UNRESOLVED.search(line)), last)
+        name = _UNRESOLVED.search(quoted)
         missing = name.group(1).rstrip(".") if name else ""
         alias = profile.rpartition("@")[2]
         if missing and missing.lower() != alias.lower():
@@ -221,7 +283,7 @@ def refusal(
                     f"your ssh config sends {alias} to {missing}, a name this computer can't "
                     f"find, so ssh {alias} fails here too. If {missing} is reached through "
                     f"another machine, add a ProxyJump line under Host {alias} in your ssh "
-                    f"config. ssh said: {said}"
+                    f"config. ssh said: {quoted}"
                 ),
                 cause=found,
             )
@@ -229,14 +291,22 @@ def refusal(
             RefusalReason.UNREACHABLE,
             (
                 f"ssh does not know the host {profile}: it is neither a Host in your ssh "
-                f"config nor a name DNS can find. ssh said: {said}"
+                f"config nor a name DNS can find. ssh said: {quoted}"
             ),
             cause=found,
         )
     if found == "network":
-        return Refusal(
-            RefusalReason.UNREACHABLE,
-            f"the connection to {who} failed during {what}: {last}",
-            cause=found,
-        )
+        if started is False or (started is None and before_session(stderr)):
+            message = (
+                f"the connection to {who} failed before {what} started, so nothing ran. "
+                f"ssh said: {_sentence(last)}"
+            )
+        elif started:
+            message = (
+                f"the connection to {who} failed during {what}, after the command started, "
+                f"so it may have run in part. ssh said: {_sentence(last)}"
+            )
+        else:
+            message = f"the connection to {who} failed during {what}: {last}"
+        return Refusal(RefusalReason.UNREACHABLE, message, cause=found)
     return Refusal(RefusalReason.UNREACHABLE, f"ssh could not reach {who}: {last}", cause=found)

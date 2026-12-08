@@ -16,12 +16,14 @@ import pytest
 
 from clio_relay.adapters.ssh import SshConfig
 from clio_relay.adapters.ssh import process as ssh_process
-from clio_relay.adapters.ssh.process import Sink
+from clio_relay.adapters.ssh import transport as ssh_transport
+from clio_relay.adapters.ssh.process import CUT_SHORT, START, Sink
 from clio_relay.adapters.ssh.transport import (
     Completed,
     SshTransport,
     ends_with_marker,
     exit_marker,
+    framed,
     run_process,
 )
 from clio_relay.site import scripts
@@ -187,3 +189,106 @@ async def test_the_exec_watchdog_leaves_nothing_on_stdin_after_the_command() -> 
         if read >= 0:
             os.close(read)
         os.close(write)
+
+
+@pytest.mark.asyncio
+async def test_the_start_marker_is_read_and_left_out_even_when_split() -> None:
+    marker = exit_marker()
+    whole = b"before\n" + marker + START + b"\nsaid\n\n" + marker + b"0\n"
+    sink = Sink(None, marker)
+    await _pump(sink, *(whole[i : i + 5] for i in range(0, len(whole), 5)))
+    assert sink.started
+    assert sink.exit_code == 0
+    assert bytes(sink.data) == b"before\nsaid\n"
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_never_started_reports_no_start() -> None:
+    sink = Sink(None, exit_marker())
+    await _pump(sink, b"The command line is too long.\n")
+    assert not sink.started
+    assert not sink.exited.is_set()
+
+
+def test_the_reader_is_short_and_carries_no_quote_a_login_shell_would_change() -> None:
+    reader, payload = framed("echo x\n" * 50_000, exit_marker())
+    assert len(reader) < 400
+    assert not any(c in reader for c in "\\'!\n")
+    assert str(len(payload)) in reader
+
+
+@pytest.mark.asyncio
+async def test_the_script_goes_on_stdin_and_never_on_the_command_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = SshTransport(SshConfig(ssh_profile="fx"), site_id="s", state_dir=tmp_path)
+    seen: dict[str, object] = {}
+
+    async def holds() -> bool:
+        return False
+
+    async def fake_run(argv: list[str], **kwargs: object) -> Completed:
+        seen["argv"], seen["stdin"] = argv, kwargs["stdin"]
+        marker = kwargs["marker"]
+        assert isinstance(marker, bytes)
+        return Completed(
+            argv=argv, exit_code=0, stdout=b"", stderr=b"", remote_exit=True, remote_start=True
+        )
+
+    monkeypatch.setattr(transport, "holds", holds)
+    monkeypatch.setattr(ssh_transport, "run_process", fake_run)
+    script = "echo long\n" * 20_000
+    await transport.ssh(script, data=b"DATA", timeout_s=None, hold_stdin=True)
+    argv = seen["argv"]
+    stdin = seen["stdin"]
+    assert isinstance(argv, list) and isinstance(stdin, bytes)
+    words: list[object] = list(argv)  # pyright: ignore[reportUnknownArgumentType]
+    line = " ".join(str(word) for word in words)
+    assert "echo long" not in line
+    assert len(line) < 1000
+    assert stdin.endswith(b"DATA")
+    assert b"echo long" in stdin
+
+
+async def _sh(reader: str, stdin: bytes, marker: bytes) -> Completed:
+    return await run_process(["sh", "-c", reader], timeout_s=60, stdin=stdin, marker=marker)
+
+
+@pytest.mark.release_platform("posix")
+@pytest.mark.asyncio
+async def test_a_framed_script_runs_and_its_data_follows_untouched() -> None:
+    marker = exit_marker()
+    reader, frame = framed('read first\necho "got $first"\ncat\nexit 3', marker)
+    result = await _sh(reader, frame + b"one\ntwo\nthree", marker)
+    assert result.remote_start
+    assert result.remote_exit
+    assert result.exit_code == 3
+    assert result.text() == "got one\ntwo\nthree"
+    assert result.error_text() == ""
+
+
+@pytest.mark.release_platform("posix")
+@pytest.mark.asyncio
+async def test_a_script_longer_than_any_command_line_runs() -> None:
+    marker = exit_marker()
+    script = "\n".join(f"x{i}=1" for i in range(40_000)) + "\necho $x39999"
+    assert len(script) > 300_000
+    reader, frame = framed(script, marker)
+    result = await _sh(reader, frame, marker)
+    assert result.remote_exit
+    assert result.exit_code == 0
+    assert result.text() == "1\n"
+
+
+@pytest.mark.release_platform("posix")
+@pytest.mark.asyncio
+async def test_a_script_cut_short_runs_nothing(tmp_path: Path) -> None:
+    marker = exit_marker()
+    ran = tmp_path / "ran"
+    reader, frame = framed(f"touch {ran}\necho ran", marker)
+    result = await _sh(reader, frame[:-5], marker)
+    assert not ran.exists()
+    assert not result.remote_start
+    assert not result.remote_exit
+    assert result.exit_code == CUT_SHORT
+    assert "cut short" in result.error_text()

@@ -12,6 +12,12 @@
 
 ### Fixed
 
+- Adding a catalog site over ssh fills in the person's own ssh host the same
+  way every time when several aliases in `~/.ssh/config` reach its address:
+  CLIO's saved hosts first, then an alias named for the site, then one ssh
+  reaches directly over one behind a `ProxyCommand`, then file order. Before,
+  the first match won, so Ares filled in `ares_vpn`, whose proxy program did
+  not run on that computer, instead of the plain `ares`.
 - When relay can't reach a site, what it says about an operation there is last
   known, never current. describe, the task's status line, the job card's health
   and the wait message say "was running when relay last saw it at T", give
@@ -23,6 +29,16 @@
   live read is still running: it shows "Checking. Last known: ready, as relay
   saw it at T". A site read that hangs ends after 90 s as unavailable instead
   of holding the page.
+- An ssh call never puts its script on the command line, so a long `exec` or
+  packages read no longer fails with "The command line is too long". A short
+  reader takes the script from standard input ahead of the command's own input,
+  on the system `ssh` and on relay's held connection alike. A script cut short
+  in transit still runs nothing.
+- An ssh failure quotes the last few lines ssh or its launcher printed, without
+  OpenSSH's notices, so a failed `ProxyCommand` shows its cause. A call that
+  never started (the connection never opened, or its launcher failed) says that
+  nothing ran, with the new cause `not_started`, instead of "lost during ... may
+  have run in part".
 
 ## 2.0.1 (2026-12-08)
 
