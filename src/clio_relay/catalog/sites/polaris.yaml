@@ -12,14 +12,11 @@ adapter: globus
 identity: globus
 config:
   endpoint: 9a947ba5-f537-4681-acf3-cc66485aadec
-  scheduler: pbs
-  queues: [debug, debug-scaling, prod, preemptable, demand, capacity]
   collection: 9032dd3a-e841-4687-a163-2720da731b5b
 alternatives:
   iri:
     base_url: https://api.alcf.anl.gov
-  worker:
-    ssh_profile: polaris
+  worker: {}
 policy: guarded
 spend:
   ask: always

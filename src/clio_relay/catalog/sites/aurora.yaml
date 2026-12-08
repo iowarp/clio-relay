@@ -12,12 +12,8 @@ address: aurora.alcf.anl.gov
 adapter: globus
 identity: globus
 config:
-  scheduler: pbs
-  queues: [debug, debug-scaling, prod, capacity, visualization]
   start:
     adapter: worker
-    config:
-      ssh_profile: aurora
     command: [globus-compute-endpoint, start, clio-relay]
 policy: guarded
 spend:

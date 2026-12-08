@@ -16,6 +16,5 @@ config:
   tenant_id: tacc
   authn: pki
 alternatives:
-  ssh:
-    ssh_profile: ares
+  ssh: {}
 skill: ares-tapis

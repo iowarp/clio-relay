@@ -34,7 +34,7 @@ def test_relay_ships_no_cluster_facts_for_a_site(site_id: str) -> None:
 def test_facility_endpoint_entries_are_valid_globus_settings(site_id: str) -> None:
     config = GlobusConfig.model_validate(catalog.site(site_id).config)
     assert config.endpoint
-    assert config.queues
+    assert config.scheduler is None and not config.queues, "describe reports these"
 
 
 def test_aurora_waits_for_the_persons_own_endpoint() -> None:

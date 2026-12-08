@@ -63,3 +63,32 @@ def test_entries_of_one_machine_are_one_site_with_its_protocols() -> None:
         for way in site.ways:
             entry = catalog.site(way.entry)
             assert way.adapter == entry.adapter or way.adapter in entry.alternatives
+
+
+PERSON_OR_SITE_KEYS = {"ssh_profile", "scheduler", "queues"}
+"""Keys a catalog entry leaves out: a person's own ssh alias, and the scheduler and
+queues the site's describe and resource graph report."""
+
+
+def _keys(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {key for item in value.values() for key in _keys(item)}
+    if isinstance(value, list):
+        return {key for item in value for key in _keys(item)}
+    return set()
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=[entry.id for entry in ENTRIES])
+def test_catalog_site_names_no_person_or_described_facts(entry: CatalogEntry) -> None:
+    found = _keys(entry.config) | _keys(entry.alternatives)
+    assert not found & PERSON_OR_SITE_KEYS, f"{entry.id} sets {sorted(found & PERSON_OR_SITE_KEYS)}"
+
+
+def test_every_catalog_entry_loads_as_a_site_of_its_protocols() -> None:
+    grouped = catalog.grouped()
+    reached = {way.entry for site in grouped for way in site.ways}
+    assert reached == {entry.id for entry in ENTRIES}, "every entry is offered by a site"
+    for site in grouped:
+        for way in site.ways:
+            listed = catalog.site(way.entry).to_site(None, way.adapter)
+            assert listed.adapter == way.adapter

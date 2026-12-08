@@ -208,6 +208,44 @@ def _config(
     return base | typed
 
 
+SSH_REACHED = ("ssh", "worker")
+"""Protocols that reach a site through one of the person's own ssh hosts."""
+
+
+def own_alias(address: str | None, environ: dict[str, str] | None = None) -> str | None:
+    """Return the person's ssh host for ``address``: the alias whose HostName it is.
+
+    The catalog names a facility's address, never a person's alias, so an alias in
+    ``~/.ssh/config`` (or CLIO's saved hosts) that connects there is used for it.
+    """
+    if not address:
+        return None
+    wanted = address.strip().lower()
+    try:
+        clio, others = saved.known_hosts(environ)
+    except OSError:
+        return None
+    for host in (*clio, *others):
+        if (host.hostname or host.alias).strip().lower() == wanted:
+            return host.alias
+    return None
+
+
+def with_alias(adapter: str, config: dict[str, Any], alias: str | None) -> dict[str, Any]:
+    """Return ``config`` with ``alias`` as its ssh host where the protocol needs one."""
+    if not alias:
+        return config
+    if adapter in SSH_REACHED and not config.get("ssh_profile"):
+        return config | {"ssh_profile": alias}
+    start = as_dict(config.get("start"))
+    if start:
+        inner = as_dict(start.get("config"))
+        filled = with_alias(str(start.get("adapter") or ""), inner, alias)
+        if filled is not inner:
+            return config | {"start": start | {"config": filled}}
+    return config
+
+
 def _reach(found: ssh_hosts.Destination) -> str:
     """Return where a saved host connects, as ssh reads the config: ``me@lab, port 2222``."""
     where = f"{found.user}@{found.host}"
@@ -274,7 +312,14 @@ def build(
             return Built(None, {"add.site": _("Choose a site")}, [])
         way = group.way(str(add.get("protocol") or "") or None)
         source = catalog.site(way.entry)
-        base = source.to_site(None, way.adapter).config
+        listed = source.to_site(None, way.adapter)
+        alias = own_alias(group.address, environ)
+        base = with_alias(way.adapter, listed.config, alias)
+        others = {
+            name: with_alias(name, other, alias) for name, other in listed.alternatives.items()
+        }
+        if others != listed.alternatives:
+            changes = {"alternatives": others} | changes
         config = _config(
             forms.get(way.adapter), base, as_dict(config_drafts.get(way.adapter)), errors
         )

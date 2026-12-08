@@ -26,9 +26,11 @@ from clio_relay.surface.a2ui.newsite import (
     CATALOG_TAB,
     REMOVED,
     SAVED_TAB,
+    SSH_REACHED,
     Built,
     build,
     draft_key,
+    own_alias,
     ready_line,
     removed_record,
     saved_items,
@@ -176,9 +178,24 @@ class DialogActions:
                 (item for item in self.dialog_inputs().saved if item.key == draft["saved"]), None
             )
             draft["savedProtocol"] = item.adapter if item is not None else ""
+        if column in ("site", "protocol"):
+            self._prefill_alias(draft)
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
         return _outcome(True)
+
+    def _prefill_alias(self, draft: dict[str, Any]) -> None:
+        """Fill the chosen protocol's ssh host with the person's own alias for the site."""
+        protocol = str(draft.get("protocol") or "")
+        if protocol not in SSH_REACHED:
+            return
+        found = {site.id: site for site in self.dialog_inputs().sites}
+        group = found.get(str(draft.get("site") or ""))
+        alias = own_alias(group.address if group is not None else None)
+        configs = as_dict(draft.get("config"))
+        current = as_dict(configs.get(protocol))
+        if alias and not current.get("ssh_profile"):
+            draft["config"] = configs | {protocol: current | {"ssh_profile": alias}}
 
     async def back(self, _subject: str, values: dict[str, Any]) -> Outcome:
         self._set_draft(values)

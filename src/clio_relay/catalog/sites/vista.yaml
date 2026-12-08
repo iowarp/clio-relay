@@ -14,8 +14,7 @@ config:
   tenant_id: tacc
   authn: tms
 alternatives:
-  worker:
-    ssh_profile: vista
+  worker: {}
 policy: guarded
 spend:
   ask: always

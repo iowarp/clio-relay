@@ -16,7 +16,6 @@ config:
   tenant_id: tacc
   authn: pki
 alternatives:
-  ssh:
-    ssh_profile: chameleon
+  ssh: {}
 policy: open
 skill: chameleon-tapis

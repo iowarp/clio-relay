@@ -17,8 +17,10 @@ from typing import Any
 
 import pytest
 
+from clio_relay import catalog
 from clio_relay.adapters.base import SiteInfo
 from clio_relay.adapters.ssh import hosts as ssh_hosts
+from clio_relay.adapters.ssh.config import SshConfig
 from clio_relay.adapters.worker.config import WorkerConfig
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
@@ -74,6 +76,7 @@ def test_the_add_dialog_opens_on_the_catalog_with_each_site_once(
 
             sites = host.items("add-site")
             values = [item["value"] for item in sites]
+            assert values == [site.id for site in catalog.grouped()], "every site is drawn"
             assert values[0] == "ares" and values[-1] == "local"
             assert len(values) == len(set(values)), "a site is listed once"
             assert "ares-tapis" not in values, "Ares through Tapis is a protocol of Ares"
@@ -381,6 +384,31 @@ def test_a_saved_host_builds_an_ssh_endpoint(
     assert [item.key for item in saved_items([record], ["lab", "old"], environ)] == ["clio:mine"]
     built = build({"tab": SAVED_TAB, "saved": "removed:0"}, store, {}, [record], environ=environ)
     assert built.entry is not None and built.entry.id == "old"
+
+
+def test_a_catalog_site_uses_the_persons_own_alias_for_its_address(
+    relay_paths: RelayPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "ssh"
+    home.mkdir()
+    (home / "config").write_text(
+        "Host gnosis\n  HostName ares.cs.iit.edu\n  User me\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(ssh_hosts, "ssh_dir", lambda: home)
+    store = SiteStore(relay_paths.sites_file)
+    ssh = form("ssh", SshConfig.model_json_schema())
+
+    built = build({"tab": CATALOG_TAB, "site": "ares", "protocol": "ssh"}, store, {"ssh": ssh}, [])
+    assert built.errors == {}
+    assert built.entry is not None and built.entry.config["ssh_profile"] == "gnosis"
+    tapis = build({"tab": CATALOG_TAB, "site": "ares", "protocol": "tapis"}, store, {}, [])
+    assert tapis.entry is not None
+    assert tapis.entry.alternatives["ssh"]["ssh_profile"] == "gnosis"
+
+    # With no alias for the address, the person names their ssh host.
+    (home / "config").write_text("Host other\n  HostName elsewhere.org\n", encoding="utf-8")
+    built = build({"tab": CATALOG_TAB, "site": "ares", "protocol": "ssh"}, store, {"ssh": ssh}, [])
+    assert built.entry is None and "config.ssh.ssh_profile" in built.errors
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="reads the config with ssh -G")

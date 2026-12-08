@@ -13,8 +13,7 @@ config:
   tenant_id: tacc
   authn: tms
 alternatives:
-  worker:
-    ssh_profile: stampede3
+  worker: {}
 policy: guarded
 spend:
   ask: always
