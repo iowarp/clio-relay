@@ -53,6 +53,9 @@ class FrpcConfig:
     local_ip: str = "127.0.0.1"
     local_port: int = 0
     secret_key: str = ""
+    stun_server: str | None = None
+    extra_proxies: tuple[tuple[str, str], ...] = ()
+    """More ``(type, name)`` proxies of the same local port and secret."""
 
 
 @dataclass(frozen=True)
@@ -70,12 +73,15 @@ class FrpcVisitorConfig:
     bind_port: int = 0
     secret_key: str = ""
     keep_tunnel_open: bool = False
+    stun_server: str | None = None
 
 
 def render_frpc_config(config: FrpcConfig) -> str:
     """Render an frpc config for the selected frp transport protocol."""
-    if config.proxy_type not in {"stcp", "xtcp"}:
-        raise ConfigurationError(f"unsupported frpc proxy type: {config.proxy_type}")
+    proxies = ((config.proxy_type, config.proxy_name), *config.extra_proxies)
+    for kind, _ in proxies:
+        if kind not in {"stcp", "xtcp"}:
+            raise ConfigurationError(f"unsupported frpc proxy type: {kind}")
     if config.local_port <= 0:
         raise ConfigurationError("frpc local_port must be configured")
     lines = [
@@ -85,14 +91,18 @@ def render_frpc_config(config: FrpcConfig) -> str:
         f"auth.token = {_toml_string(config.token)}",
         f"transport.protocol = {_toml_string(config.transport_protocol.value)}",
         "transport.tcpMux = true",
-        "",
-        "[[proxies]]",
-        f"name = {_toml_string(config.proxy_name)}",
-        f"type = {_toml_string(config.proxy_type)}",
-        f"secretKey = {_toml_string(config.secret_key)}",
-        f"localIP = {_toml_string(config.local_ip)}",
-        f"localPort = {config.local_port}",
+        *_stun_lines(config.stun_server),
     ]
+    for kind, name in proxies:
+        lines += [
+            "",
+            "[[proxies]]",
+            f"name = {_toml_string(name)}",
+            f"type = {_toml_string(kind)}",
+            f"secretKey = {_toml_string(config.secret_key)}",
+            f"localIP = {_toml_string(config.local_ip)}",
+            f"localPort = {config.local_port}",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -109,6 +119,7 @@ def render_frpc_visitor_config(config: FrpcVisitorConfig) -> str:
         f"auth.token = {_toml_string(config.token)}",
         f"transport.protocol = {_toml_string(config.transport_protocol.value)}",
         "transport.tcpMux = true",
+        *_stun_lines(config.stun_server),
         "",
         "[[visitors]]",
         f"name = {_toml_string(config.visitor_name)}",
@@ -126,6 +137,10 @@ def render_frpc_visitor_config(config: FrpcVisitorConfig) -> str:
 def _toml_string(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+def _stun_lines(stun_server: str | None) -> list[str]:
+    return [f"natHoleStunServer = {_toml_string(stun_server)}"] if stun_server else []
 
 
 def _toml_bool(value: bool) -> str:

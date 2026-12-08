@@ -4,7 +4,7 @@
 ``local.pyright`` (:func:`clio_relay.release_validation.run_local_release_validation`)
 used to demand a bare ``uv run --no-sync pyright`` exit 0 across the whole
 strict-mode tree (``[tool.pyright]`` in ``pyproject.toml``: ``typeCheckingMode
-= "strict"``, ``include = ["src", "jarvis-packages", "tests", "scripts"]``).
+= "strict"``, ``include`` covers the source, tests and scripts).
 That was never a real gate: forensics on iowarp/clio-relay#270 traced the
 check to commit 93095eb (2026-07-13, "complete production 1.0 relay
 contracts"), which predates every 1.x release, and reproduced the same
@@ -39,13 +39,6 @@ only the most-erroring files -- no matter how large the real diagnostic
 count is. Never widen this script to print every diagnostic; that
 reintroduces the exact failure mode it exists to fix.
 
-The remaining backlog is tracked in iowarp/clio-relay#271 -- see that issue
-for the full error-class breakdown (leading-underscore names imported across
-the #231/#775 decomposition's owner-module split, and the
-``_ServiceRuntimeStartMixin`` family's sibling-mixin attribute access, which
-needs a real typing design, not mechanical renames) and the burn-down
-direction.
-
 Run as part of CI (blocking) and locally::
 
     uv run python scripts/check_pyright_ratchet.py
@@ -61,35 +54,11 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
-# Repo-wide pyright strict-mode error-count ratchet. Measured on a properly
-# LOCKED toolchain (``uv sync --locked --all-groups`` -- uv 0.11.28, pyright
-# 1.1.411, Python 3.12.0, all pinned in uv.lock) against
-# origin/develop @ fba4cdf (iowarp/clio-relay#270, landing the _register/
-# bounded_file_io/clio_kit_wheel_archive public renames and the
-# test_validation_report.py writer-lock repoint). This total may only
-# ratchet DOWN: when a change fixes errors, lower this number in the same
-# change. It must never ratchet up except for a reviewed, justified reason
-# recorded here.
-#
-# clio-relay#265/#259 merge fixup: the #265 outputs_missing verdict and the
-# #259 stderr-channel residual added 19 new strict-mode errors (7843 -> 7862
-# on CI; 7845 -> 7864 measured locally on Windows, which runs ~2 higher than
-# Linux CI for the same tree -- both offsets agree exactly). All 19 traced to
-# genuinely new `self.queue`/`self.storage_runtime` access and one
-# cross-mixin method-return-type gap in four owner modules
-# (JarvisDispatchMixin, JobExecutionMixin, ProgressIngestMixin,
-# ResultFinalizationMixin) plus one dict-literal-narrowing and one now-
-# redundant cast in files this merge touched. Fixed with real typing (per-
-# mixin ``TYPE_CHECKING``-only attribute stubs for the two composing-class
-# attributes strict pyright cannot otherwise resolve across a mixin split,
-# an explicit ``cast`` at the one cross-mixin method-return call site, an
-# explicit ``dict[str, object]`` test annotation, and one dropped
-# now-unnecessary cast) -- no ignores, no suppressions. Each stub also
-# resolved every OTHER pre-existing `self.queue`/`self.storage_runtime`
-# access already in those same four classes, not just the 19 new ones: net
-# -182 (7845 -> 7663 on Windows). Verified zero new diagnostics anywhere in
-# the repo via a full baseline-vs-fixed diff, not just the total dropping.
-BASELINE_TOTAL = 7663
+# Repo-wide pyright strict-mode error count, measured on Ares with
+# ``uv sync --all-extras`` and the pinned pyright. It may only go DOWN: a change
+# that fixes errors lowers it in the same change. It reached 0 when the old
+# system was deleted; see docs/design/relay-rework-ledger.md.
+BASELINE_TOTAL = 0
 
 # How many of the most-erroring files to name when the ratchet breaks.
 # Pyright's own multi-thousand-line dump is exactly what caused this
@@ -126,7 +95,7 @@ def run_pyright_json(repo_root: Path) -> dict[str, Any]:
     ``uv run``: this script already executes inside the project environment
     (release_validation launches it via ``uv run --no-sync``), and adding a
     third uv layer wedged CI's validate-local for its full 60-minute job
-    timeout (job 96602335205, 2026-08-20 — an orphaned uv child at teardown,
+    timeout (job 96602335205, 2026-08-20 â€” an orphaned uv child at teardown,
     zero output for an hour). The timeout is a generous typed runaway
     backstop for the ONE pyright exchange, never a tuning knob: expiry is a
     loud failure naming the bound, not a silent cancel.
