@@ -71,19 +71,31 @@ RESTARTED: Final = ("start frpc service", "start relay frp visitor", "relay: for
 CONNECT_FAILED: Final = (
     "start new visitor connection error",
     "the rendezvous host is not connected",
+    "could not open the site's port",
 )
-"""What relay's frp visitor logs when a connection cannot reach the site's end."""
-CONNECT_OPEN: Final = "visitor connection open again"
-"""What relay's frp visitor logs when a connection reaches the site's end after a failure."""
-RENDEZVOUS_LOST: Final = ("lost the rendezvous host", "connect to server error")
-"""What relay's frp visitor logs when its own session with the rendezvous host is gone."""
-RENDEZVOUS_BACK: Final = "login to server success"
+"""What relay's frp visitor (or ssh forwarder) logs when a connection cannot reach the
+site's end."""
+CONNECT_OPEN: Final = ("visitor connection open again", "the site's port answers again")
+"""What relay's frp visitor (or ssh forwarder) logs when a connection reaches the site's
+end after a failure."""
+RENDEZVOUS_LOST: Final = (
+    "lost the rendezvous host",
+    "connect to server error",
+    "lost the ssh connection",
+)
+"""What relay's frp visitor logs when its own session with the rendezvous host is gone,
+and relay's ssh forwarder when its connection is: the desktop's own hop is reconnecting."""
+RENDEZVOUS_BACK: Final = ("login to server success", "the ssh connection is back")
+"""What they log when that hop is back."""
 SITE_GONE: Final = "doesn't exist"
 """What frps answers a visitor whose site holds no proxy of that name (``custom listener
 for [name] doesn't exist``, ``xtcp server for [name] doesn't exist``): nothing is
 registered on the site's end, so no protocol carries the link until it is placed again."""
 
-LinkState = Literal["starting", "up", "down"]
+LinkState = Literal["starting", "up", "reconnecting", "down"]
+"""``reconnecting``: the desktop's own hop (its rendezvous session, its ssh connection, or
+the forward's process) is gone and relay is bringing it back on the same desktop port.
+``down``: a connection cannot reach the site's end, or the link failed for good."""
 
 
 def protocol_of(name: str) -> LinkProtocol:
@@ -141,6 +153,8 @@ class LinkPath(BaseModel):
     carrying: LinkProtocol | None = None
     """None while a direct link still waits for its first punch."""
     state: LinkState = "starting"
+    since: str | None = None
+    """When the link entered ``state``, in UTC (ISO 8601), if relay saw it happen."""
     fallback: Fallback | None = None
     wait_s: float = DEFAULT_WAIT_S
     event: LinkEvent | None = None
@@ -151,6 +165,14 @@ class LinkPath(BaseModel):
     def note(self) -> str:
         """Say the path plainly."""
         gap = self.event
+        if self.state == "reconnecting":
+            at = gap.at if gap is not None and gap.cleared_at is None else self.since
+            said = f": {gap.error}" if gap is not None and gap.cleared_at is None else ""
+            return (
+                f"the {self.requested} link lost its connection"
+                f"{f' at {at}' if at else ''}{said}; relay is connecting again on the "
+                "same desktop port"
+            )
         if self.state == "down" and gap is not None and gap.cleared_at is None:
             since = f" since {gap.at}" if gap.at else ""
             return (
@@ -202,9 +224,9 @@ class PathReader:
                 self._event = LinkEvent(at=_logged_at(line), error=_said(line))
                 self._rendezvous_gap = True
         elif self._event is not None and self._event.cleared_at is None:
-            reached = (CONNECT_OPEN, DIRECT_OPEN, *RESTARTED)
+            reached = (*CONNECT_OPEN, DIRECT_OPEN, *RESTARTED)
             if any(m in line for m in reached) or (
-                self._rendezvous_gap and RENDEZVOUS_BACK in line
+                self._rendezvous_gap and any(m in line for m in RENDEZVOUS_BACK)
             ):
                 self._event = self._event.model_copy(update={"cleared_at": _logged_at(line)})
         if self.requested != "xtcp":
@@ -221,10 +243,11 @@ class PathReader:
             if not self._reason:
                 self._reason = f"no direct path within {self.wait_s:g} s"
 
-    def path(self, state: LinkState) -> LinkPath:
+    def path(self, state: LinkState, since: str | None = None) -> LinkPath:
         """Return the path the lines so far show.
 
-        A gap no later connection has cleared holds an ``up`` link ``down``.
+        A gap no later connection has cleared holds an ``up`` link ``reconnecting``
+        while the desktop's own hop is gone, else ``down``, since the gap began.
         """
         carrying = self._carrying
         fallback = None
@@ -233,11 +256,13 @@ class PathReader:
             fallback = Fallback(to=carrying, reason=self._reason)
         event = self._event
         if state == "up" and event is not None and event.cleared_at is None:
-            state = "down"
+            state = "reconnecting" if self._rendezvous_gap else "down"
+            since = event.at or since
         return LinkPath(
             requested=self.requested,
             carrying=carrying,
             state=state,
+            since=since,
             fallback=fallback,
             wait_s=self.wait_s,
             event=event,

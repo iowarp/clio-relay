@@ -108,9 +108,9 @@ or the site restarted it), so on every `link_mode` the answer is
 the worker again.
 
 A gap after the link is up shows the same way. When a connection through the
-rendezvous host cannot reach the site's end (the site's proxy dropped off frps,
-or relay lost frps itself), the record's `state` turns `down` and `event` holds
-when it began and frp's own error text, for example
+rendezvous host cannot reach the site's end (the site's proxy dropped off frps),
+the record's `state` turns `down` and `event` holds when it began and frp's own
+error text, for example
 
 ```json
 {"requested": "stcp", "carrying": "stcp", "state": "down",
@@ -122,8 +122,14 @@ when it began and frp's own error text, for example
 so `describe` and a serve's status never say `up` through a gap. The record
 keeps `event` once the gap ends, with `cleared_at` set and the state back to
 `up`. A gap ends when a connection reaches the site's end again, when the direct
-path opens, or when the forward starts again. A gap that began when relay lost
-frps also ends when relay logs in to frps again.
+path opens, or when the forward starts again.
+
+When the desktop's own hop drops (relay lost its session with frps, or the ssh
+forwarder lost its connection), the state is `reconnecting` instead, with
+`since` set to when it dropped, while relay connects again on the same desktop
+port. The ssh forwarder keeps its ports bound and connects again by itself,
+waiting 1 s, then longer, up to 30 s between tries. The gap ends when relay
+logs in to frps again, or the ssh connection is back.
 
 An `ssh` link reaches the login node relay placed the worker on. If
 `ssh_profile` names a round-robin address that can land on another login node,

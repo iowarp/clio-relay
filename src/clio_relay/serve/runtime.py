@@ -716,7 +716,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 "every process relay starts; the next relay process starts it again"
             )
         link = forward.path()
-        shown = link.requested == "xtcp" or (link.event is not None and link.state == "down")
+        shown = link.requested == "xtcp" or (link.event is not None and link.state != "up")
         notes += [redact(plan, link.note)] if shown else []
         extra = self.notes.get(plan.operation_id)
         if extra:

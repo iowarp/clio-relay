@@ -21,6 +21,7 @@ import contextlib
 import os
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,14 +30,15 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.links import (
     DEFAULT_WAIT_S,
     FrpRoute,
+    LinkEvent,
     LinkPath,
     LinkPort,
     LinkProtocol,
     LinkSpec,
     LinkState,
+    PathReader,
     SshRoute,
     launch,
-    read_path,
 )
 from clio_relay.serve import detach, frp
 from clio_relay.serve.forward_exit import (
@@ -135,6 +137,10 @@ def forward_marker(plan: ServePlan, directory: Path) -> str:
     return f"127.0.0.1:{plan.ports[0].local_port}:127.0.0.1"
 
 
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def mark_closed(directory: Path) -> Path:
     """Mark a forward closed, so no relay process's watcher starts it again."""
     with contextlib.suppress(OSError):
@@ -178,11 +184,14 @@ class Forward:
         *,
         detached: bool = True,
         on_failure: Callable[[Refusal], None] | None = None,
+        on_link: Callable[[LinkPath], None] | None = None,
     ) -> None:
         self.plan = plan
         self.directory = directory
         self.on_restart = on_restart
         self.on_failure = on_failure
+        self.on_link = on_link
+        """Called from the watcher the moment the link's state, its start or its gap changes."""
         self.detached = detached
         self.process: detach.Process | None = None
         self.task: asyncio.Task[None] | None = None
@@ -202,6 +211,12 @@ class Forward:
         self.lock = ForwardLock(directory)
         self.elsewhere = False
         """Another live relay process runs this forward; this one leaves it be."""
+        self._reader: PathReader | None = None
+        self._read_to = 0
+        self._tail = b""
+        self._state: LinkState | None = None
+        self._since: str | None = None
+        self._pushed: tuple[LinkState, str | None, LinkEvent | None] | None = None
 
     def alive(self) -> bool:
         """Return whether this relay process started the forward and it still runs."""
@@ -245,19 +260,66 @@ class Forward:
         return lines[-1] if lines else None
 
     def path(self) -> LinkPath:
-        """Return which protocol carries the forward's connections, read from its log."""
-        rendezvous = self.plan.rendezvous
-        if self.plan.mode == "ssh":
-            protocol: LinkProtocol = "ssh"
+        """Return which protocol carries the forward's connections and whether it is up.
+
+        Read from the forward's log as it grows. A forward that held its ports and
+        lost them (its process is starting again) is ``reconnecting``; ``since`` is
+        when the state began, as the log says or else when relay first saw it.
+        """
+        if self.failure is not None:
+            state: LinkState = "down"
+        elif self.serving():
+            state = "up"
         else:
-            protocol = "xtcp" if rendezvous is not None and rendezvous.direct else "stcp"
+            state = "reconnecting" if self.held else "starting"
+        path = self._read().path(state)
+        if path.state != self._state:
+            self._state = path.state
+            self._since = path.since or _now()
+        return path.model_copy(update={"since": path.since or self._since})
+
+    def _read(self) -> PathReader:
+        """Feed the log's new whole lines to the forward's reader; start over if it shrank."""
         try:
-            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            size = self.log_path.stat().st_size
         except OSError:
-            lines = []
-        wait_s = rendezvous.direct_wait_s if rendezvous is not None else DEFAULT_WAIT_S
-        state: LinkState = "up" if self.serving() else ("down" if self.failure else "starting")
-        return read_path(protocol, lines, wait_s=wait_s, state=state)
+            size = 0
+        if self._reader is None or size < self._read_to:
+            rendezvous = self.plan.rendezvous
+            if self.plan.mode == "ssh":
+                protocol: LinkProtocol = "ssh"
+            else:
+                protocol = "xtcp" if rendezvous is not None and rendezvous.direct else "stcp"
+            wait_s = rendezvous.direct_wait_s if rendezvous is not None else DEFAULT_WAIT_S
+            self._reader = PathReader(protocol, wait_s=wait_s)
+            self._read_to, self._tail = 0, b""
+        if size > self._read_to:
+            try:
+                with self.log_path.open("rb") as handle:
+                    handle.seek(self._read_to)
+                    data = handle.read(size - self._read_to)
+            except OSError:
+                data = b""
+            self._read_to += len(data)
+            *whole, self._tail = (self._tail + data).split(b"\n")
+            for line in whole:
+                self._reader.feed(line.decode("utf-8", errors="replace").rstrip("\r"))
+        return self._reader
+
+    def _push(self) -> None:
+        """Tell ``on_link`` the link's path when its state, start or gap has changed."""
+        if self.on_link is None or self.closing:
+            return
+        path = self.path()
+        key = (path.state, path.since, path.event)
+        if key == self._pushed:
+            return
+        try:
+            self.on_link(path)
+        except Exception as exc:  # the watcher keeps the port whatever a listener does
+            self._log(f"could not report the link's state yet: {exc}")
+            return
+        self._pushed = key
 
     def direct_note(self) -> str | None:
         """Return which path an XTCP forward is on, or None when it is not direct."""
@@ -397,6 +459,7 @@ class Forward:
         self._log(f"not starting the forward again: {refusal.message}")
         if self.on_failure is not None:
             self.on_failure(refusal)
+        self._push()
 
     async def _watch(self) -> None:
         backoff = 1.0
@@ -404,6 +467,7 @@ class Forward:
             await asyncio.sleep(POLL_S)
             if self.closing:
                 return
+            self._push()
             alive = self.alive()
             bound = self.bound()
             if alive or bound:
@@ -444,6 +508,7 @@ class Forward:
             self._log(
                 f"forward ended, starting it again on the same port (restart {self.restarts})"
             )
+            self._push()
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, MAX_BACKOFF_S)
             if self.closing:

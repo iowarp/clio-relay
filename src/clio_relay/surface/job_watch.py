@@ -19,7 +19,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
 from fastmcp import FastMCP
@@ -30,6 +30,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.surface import job_card
 
 if TYPE_CHECKING:
+    from clio_relay.links import LinkPath
     from clio_relay.surface.changes import ServerChanges
     from clio_relay.surface.service import RelayService
 
@@ -37,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 JOB_WATCH_S = 30.0
 """How often relay itself looks at an open job nobody else is observing."""
+LINK_LOCK_S = 2.0
+"""How long a link change waits for its record; the forward's next look tries again."""
 WATCHED_KINDS = ("run", "serve", "install")
 WATCHED_STATES = (OperationState.SUBMITTING, OperationState.QUEUED, OperationState.RUNNING)
 """``submitting`` too: a submission a crash cut short is reconciled with nobody polling it."""
@@ -55,6 +58,10 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
     """
     _ANNOUNCE[service] = changes
     service.operations.on_change = lambda record: _announce(service, record)
+    if hasattr(service.serve_hook, "link_changed"):
+        cast(Any, service.serve_hook).link_changed = lambda operation_id, path: link_changed(
+            service, operation_id, path
+        )
 
     @server.resource(
         job_card.JOB_URI,
@@ -69,6 +76,27 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
         if card is None:
             raise ResourceError(f"there is no job {operation_id!r}")
         return json.dumps(card)
+
+
+def link_changed(service: RelayService, operation_id: str, path: LinkPath) -> None:
+    """Keep a live service's ``endpoint.link`` as its forward sees it, the moment it changes.
+
+    The write announces ``relay://jobs/{operation_id}``, so a viewer and the agent see
+    a dropped link (``reconnecting`` or ``down``) at once, and ``up`` again with a new
+    ``since`` when it is back, rather than at the next look.
+    """
+    with service.operations.locked(operation_id, timeout=LINK_LOCK_S):
+        record = service.operations.get(operation_id)
+        if record is None or record.kind != "serve" or record.state.final:
+            return
+        result = dict(record.result or {})
+        endpoint = result.get("endpoint")
+        link = path.model_dump(mode="json")
+        if not isinstance(endpoint, dict) or endpoint.get("link") == link:
+            return
+        result["endpoint"] = {**cast(dict[str, Any], endpoint), "link": link}
+        record.result = result
+        service.operations.put(operation_id, record)
 
 
 async def watch(service: RelayService, interval_s: float = JOB_WATCH_S) -> None:
