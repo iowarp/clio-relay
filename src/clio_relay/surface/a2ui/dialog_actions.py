@@ -21,6 +21,7 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui.components import event
 from clio_relay.surface.a2ui.dialog import SAVABLE, DialogInputs, passed
+from clio_relay.surface.a2ui.dialog_saved import DEFAULT_SAVED_SORT
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
@@ -62,8 +63,18 @@ logger = logging.getLogger(__name__)
 
 TEST_TIMEOUT_S = 90.0
 """How long Test waits for an endpoint to answer before it calls it unreachable."""
-_DRAFT_KEYS = ("tab", "site", "saved", "savedProtocol", "protocol", "ownProtocol", "own", "config")
-_PICKED = {"site", "saved", "protocol", "ownProtocol"}
+_DRAFT_KEYS = (
+    "tab",
+    "site",
+    "saved",
+    "savedSort",
+    "savedProtocol",
+    "protocol",
+    "ownProtocol",
+    "own",
+    "config",
+)
+_PICKED = {"site", "saved", "savedSort", "protocol", "ownProtocol"}
 DIALOG_PATHS = ("/dialogs", "/add", SIGN_IN_PATH, "/sshConfig")
 """The page's dialog data, sent again after every action since a component update has none."""
 
@@ -210,9 +221,13 @@ class DialogActions:
                 (item for item in self.dialog_inputs().saved if item.key == draft["saved"]), None
             )
             draft["savedProtocol"] = item.adapter if item is not None else ""
+        elif column == "savedSort":
+            draft["tab"] = SAVED_TAB
+            draft["savedSort"] = first(values.get("value")) or DEFAULT_SAVED_SORT
         if column in ("site", "protocol"):
             self._prefill_alias(draft)
-        self._forget_test()
+        if column != "savedSort":
+            self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
         return _outcome(True)
 
