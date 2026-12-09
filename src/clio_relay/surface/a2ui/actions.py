@@ -252,8 +252,10 @@ class TabActions(DialogActions):
         self.state.editing.add(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self.state.add = {}
+        self.state.errors.pop(surfaces.ADD_DIALOG, None)
         self.state.dialog = EDIT_DIALOG + site_id
-        return Outcome(ok=True, resend={SITES_SURFACE: (f"/drafts/{site_id}",)})
+        return Outcome(ok=True, resend={SITES_SURFACE: (f"/drafts/{site_id}", "/dialogs")})
 
     async def save_site(self, site_id: str, values: dict[str, Any]) -> Outcome:
         site = self._site(site_id)

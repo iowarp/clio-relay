@@ -30,6 +30,7 @@ from clio_relay.surface.a2ui.newsite import (
     SSH_REACHED,
     Built,
     build,
+    catalog_matches,
     draft_key,
     own_alias,
     reaches,
@@ -123,11 +124,14 @@ class DialogActions:
     def _set_defaults(self, values: dict[str, Any]) -> Outcome:
         raise NotImplementedError
 
-    def _taken(self) -> list[str]:
+    def _saved_sites(self) -> list[SiteEntry]:
         try:
-            return [site.id for site in self.service.sites.list()]
+            return list(self.service.sites.list())
         except Refusal:
             return []
+
+    def _taken(self) -> list[str]:
+        return [site.id for site in self._saved_sites()]
 
     def dialog_inputs(self) -> DialogInputs:
         """Return what the dialogs list: the catalog's sites and the Saved tab's computers."""
@@ -136,7 +140,12 @@ class DialogActions:
         except Refusal as refusal:
             logger.warning("reading the catalog for the add dialog: %s", refusal.message)
             sites = []
-        return DialogInputs(sites=sites, saved=saved_items(self.state.removed, self._taken()))
+        saved_sites = self._saved_sites()
+        return DialogInputs(
+            sites=sites,
+            saved=saved_items(self.state.removed, [site.id for site in saved_sites]),
+            added=catalog_matches(sites, saved_sites),
+        )
 
     def toast(
         self, message: str, tone: str = "positive", undo: dict[str, Any] | None = None
