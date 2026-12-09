@@ -297,14 +297,7 @@
   "{where}, through {jump}": "{where}、{jump} 経由",
   "Last known: {state}, as relay saw it at {time}. Relay is checking it now": "??????????: {state}?relay ? {time} ?????relay ?????????",
   "Last known: {state}, from relay's last read. Relay is checking it now": "??????????: {state}?relay ??????????relay ?????????",
-  "Address (A–Z)": "アドレス (A–Z)",
-  "Default order": "既定の順",
-  "Name (A–Z)": "名前 (A–Z)",
-  "Name (Z–A)": "名前 (Z–A)",
   "Pick a host from ~/.ssh/config to test and add it as an endpoint.": "~/.ssh/config からホストを選んでテストし、エンドポイントとして追加します。",
-  "Protocol (A–Z)": "プロトコル (A–Z)",
   "SSH config hosts": "SSH 設定のホスト",
-  "Search ~/.ssh/config": "~/.ssh/config を検索",
-  "Sort by": "並び替え",
-  "User (A–Z)": "ユーザー (A–Z)"
+  "Search ~/.ssh/config": "~/.ssh/config を検索"
 }

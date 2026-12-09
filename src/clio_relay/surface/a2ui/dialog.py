@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from clio_relay.catalog import CatalogSite
 from clio_relay.surface.a2ui.components import DIALOG, PICKER, Tree, bound, event, open_url
-from clio_relay.surface.a2ui.dialog_saved import DEFAULT_SAVED_SORT, saved_tab
+from clio_relay.surface.a2ui.dialog_saved import saved_tab
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_rows, valid_map
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
@@ -103,7 +103,6 @@ def add_data(state: TabState, forms: dict[str, Form]) -> dict[str, Any]:
         "tab": str(current.get("tab") or CATALOG_TAB),
         "site": str(current.get("site") or ""),
         "saved": str(current.get("saved") or ""),
-        "savedSort": str(current.get("savedSort") or DEFAULT_SAVED_SORT),
         "protocol": str(current.get("protocol") or ""),
         "ownProtocol": str(current.get("ownProtocol") or ""),
     }
@@ -382,9 +381,6 @@ def add_dialog(
                     value=bound(f"{ADD}/saved"),
                     on_pick=_pick_action(tokens, "saved"),
                     error=state.errors.get(ADD_DIALOG, {}).get("add.saved"),
-                    sort=str(current.get("savedSort") or DEFAULT_SAVED_SORT),
-                    sort_value=bound(f"{ADD}/savedSort"),
-                    on_sort=_pick_action(tokens, "savedSort"),
                 ),
             },
             {
