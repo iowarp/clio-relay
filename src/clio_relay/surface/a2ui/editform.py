@@ -165,7 +165,7 @@ def settings_rows(tree: Tree, base: str, view: SiteView, fields: bool = True) ->
             tree.fact(f"{base}-duration", "Default duration", duration_text(defaults.duration))
         )
     if view.has_system_id:
-        shown = view.system_id or "Relay registers one after you sign in"
+        shown = view.system_id or _("Registered automatically after you sign in")
         rows.append(tree.fact(f"{base}-system", "System ID", shown))
     if view.skill:
         rows.append(tree.fact(f"{base}-skill", "Skill", str(view.skill.get("linked") or "")))

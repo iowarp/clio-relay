@@ -199,7 +199,7 @@ class SavedItem:
 # The Saved tab's groups, in order: what CLIO saved, the person's own file, removed endpoints.
 CLIO_GROUP = "Saved in CLIO"
 CONFIG_GROUP = "From ~/.ssh/config"
-REMOVED_GROUP = "Removed from relay"
+REMOVED_GROUP = "Removed sites"
 
 
 def _when(at: str, now: datetime) -> str:
@@ -554,7 +554,7 @@ def _refused(exc: ValidationError | Refusal) -> dict[str, str]:
         found = located(exc.data.get("errors"), "config.", set())
         return found or {"add": exc.message}
     found = located(exc.errors(include_url=False), "config.", set())
-    return found or {"add": _("Relay cannot use these settings")}
+    return found or {"add": _("Cannot use these cluster connection settings")}
 
 
 def ready_line(title: str, adapter: str, info: SiteInfo | None, seconds: float) -> str:

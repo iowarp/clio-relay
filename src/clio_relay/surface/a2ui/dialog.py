@@ -363,7 +363,7 @@ def add_dialog(
         "confirm": {
             "label": _("Update {name}", name=str(duplicate["title"]))
             if duplicate.get("title")
-            else _("Save endpoint"),
+            else _("Save site"),
             "action": event(
                 SAVE_ENDPOINT,
                 {"token": tokens.mint(SAVE_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)},
@@ -420,7 +420,7 @@ def add_dialog(
     return tree.add(
         "add-dialog",
         DIALOG,
-        title=_("Add endpoint"),
+        title=_("Add site"),
         open=bound("/dialogs/add"),
         trigger=trigger,
         width="wide",
@@ -430,8 +430,8 @@ def add_dialog(
 
 
 def add_trigger(tree: Tree, tokens: ActionTokens, component_id: str = "add-open") -> str:
-    """Add the Add endpoint button that opens the add dialog."""
-    child = tree.icon_label(f"{component_id}-child", "add", _("Add endpoint"))
+    """Add the Add site button that opens the add dialog."""
+    child = tree.icon_label(f"{component_id}-child", "add", _("Add site"))
     action = event(OPEN_DIALOG, {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT)})
     return tree.add(component_id, "Button", child=child, action=action, variant="primary")
 

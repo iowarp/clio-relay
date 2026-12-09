@@ -339,7 +339,7 @@ class DialogActions:
         elif state == "missing_allocation":
             test["line"] = _("Reached {site}, but this account has no allocation", site=built.title)
         elif state == "not_configured":
-            test["line"] = _("Relay cannot use these {protocol} settings", protocol=protocol)
+            test["line"] = _("Cannot use these {protocol} settings", protocol=protocol)
             if detail:
                 test["detail"] = sentence(detail)
         else:
@@ -385,7 +385,7 @@ class DialogActions:
                 except Refusal:
                     pass
             if refusal.reason is RefusalReason.SITE_EXISTS:
-                message = _("An endpoint named {id} exists", id=entry.id)
+                message = _("A site named {id} exists", id=entry.id)
             else:
                 message = sentence(refusal.message)
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: message}

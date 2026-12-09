@@ -113,7 +113,7 @@ def saved_tab(
         onPick=on_pick,
         empty=_(
             "Nothing saved yet. SSH hosts you save in CLIO, hosts in ~/.ssh/config "
-            "and endpoints you remove show here."
+            "and sites you remove show here."
         ),
         error=error,
         **shown,
@@ -139,7 +139,7 @@ def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
         shown = _saved_table(saved)
     return {
         "search": _("Search ~/.ssh/config"),
-        "hint": _("Pick a host from ~/.ssh/config to test and add it as an endpoint."),
+        "hint": _("Pick a host from ~/.ssh/config to test and add it as a site."),
         **shown,
     }
 
