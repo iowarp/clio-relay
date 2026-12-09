@@ -302,14 +302,7 @@
   "the fast interconnect will be checked on the compute nodes when the job starts": "la interconexión rápida se comprobará en los nodos de cómputo cuando comience el trabajo",
   "no single network reaches every node by hostname, so MPI startup uses the data network instead": "ninguna red individual alcanza todos los nodos por nombre de host, así que el arranque de MPI usa la red de datos en su lugar",
   "cluster network details were gathered outside a compute job, so they may differ on compute nodes": "los detalles de red del clúster se recopilaron fuera de un trabajo de cómputo, así que pueden diferir en los nodos de cómputo",
-  "Address (A–Z)": "Dirección (A–Z)",
-  "Default order": "Orden predeterminado",
-  "Name (A–Z)": "Nombre (A–Z)",
-  "Name (Z–A)": "Nombre (Z–A)",
   "Pick a host from ~/.ssh/config to test and add it as an endpoint.": "Elige un host de ~/.ssh/config para probarlo y añadirlo como endpoint.",
-  "Protocol (A–Z)": "Protocolo (A–Z)",
   "SSH config hosts": "Hosts de ~/.ssh/config",
-  "Search ~/.ssh/config": "Buscar en ~/.ssh/config",
-  "Sort by": "Ordenar por",
-  "User (A–Z)": "Usuario (A–Z)"
+  "Search ~/.ssh/config": "Buscar en ~/.ssh/config"
 }
