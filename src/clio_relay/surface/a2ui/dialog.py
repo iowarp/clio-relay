@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from clio_relay.catalog import CatalogSite
+from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui.components import DIALOG, PICKER, Tree, bound, event, open_url
 from clio_relay.surface.a2ui.dialog_saved import saved_tab
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_rows, valid_map
@@ -35,6 +36,7 @@ from clio_relay.surface.a2ui.surfaces import (
     BACK,
     CLOSE_DIALOG,
     EDIT_DIALOG,
+    EDIT_SITE,
     OPEN_DIALOG,
     PICK,
     PROTOCOLS,
@@ -64,6 +66,7 @@ class DialogInputs:
 
     sites: list[CatalogSite] = field(default_factory=list[CatalogSite])
     saved: list[SavedItem] = field(default_factory=list[SavedItem])
+    added: dict[str, SiteEntry] = field(default_factory=dict[str, SiteEntry])
     # The reader knows schemas 0.9.1: a table picker, groups, and a field's ``enabled``.
     rich: bool = False
 
@@ -153,6 +156,7 @@ def _catalog_tab(
             "title": _(site.name),
             **({"subtitle": _(site.summary)} if site.summary else {}),
             "chips": [protocol_label(way.adapter) for way in site.ways],
+            **({"meta": _("Added")} if site.id in inputs.added else {}),
         }
         for site in inputs.sites
     ]
@@ -171,6 +175,26 @@ def _catalog_tab(
     ]
     chosen = next((site for site in inputs.sites if site.id == current.get("site")), None)
     if chosen is not None:
+        existing = inputs.added.get(chosen.id)
+        if existing is not None:
+            note = tree.text(
+                "add-existing-note",
+                _("Already added as {name}", name=existing.title),
+                "caption",
+            )
+            open_btn = tree.button(
+                "add-existing-open",
+                _("Open {name}", name=existing.title),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, existing.id)}),
+            )
+            children.append(
+                tree.row(
+                    "add-existing",
+                    [note, open_btn],
+                    justify="spaceBetween",
+                    align="center",
+                )
+            )
         way = chosen.way(str(current.get("protocol") or "") or None)
         if len(chosen.ways) > 1:
             ways = [

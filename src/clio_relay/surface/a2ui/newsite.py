@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from clio_relay import catalog
+from clio_relay.adapters import registry
 from clio_relay.adapters.base import SiteInfo
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.catalog import CatalogSite
@@ -100,6 +101,84 @@ def _protocol(add: dict[str, Any]) -> str:
     if tab == SAVED_TAB:
         return str(add.get("savedProtocol") or "")
     return str(add.get("protocol") or "")
+
+
+def _norm_place(value: str | None) -> str:
+    return value.strip().lower().rstrip(".") if value else ""
+
+
+def _site_places(entry: SiteEntry) -> tuple[set[str], set[str]]:
+    """Return ``(places, adapters)`` a saved site reaches across its adapter and alternatives."""
+    places: set[str] = set()
+    adapters: set[str] = {entry.adapter, *entry.alternatives}
+    for adapter, config in ((entry.adapter, entry.config), *entry.alternatives.items()):
+        reach = registry.reaches(adapter, config)
+        if reach is not None:
+            place = _norm_place(reach.host)
+            if place:
+                places.add(place)
+        if adapter in SSH_REACHED:
+            profile = str(config.get("ssh_profile") or "").strip()
+            if profile:
+                places.add(_norm_place(profile))
+    return places, adapters
+
+
+def _catalog_places(group: CatalogSite) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(places, ids, adapters)`` that identify a catalog site across all its ways."""
+    places: set[str] = set()
+    ids: set[str] = {group.id.lower()}
+    adapters: set[str] = set()
+    address = _norm_place(group.address)
+    if address:
+        places.add(address)
+    for way in group.ways:
+        ids.add(way.entry.lower())
+        adapters.add(way.adapter)
+        try:
+            entry = catalog.site(way.entry)
+        except Refusal:
+            continue
+        entry_address = _norm_place(entry.address)
+        if entry_address:
+            places.add(entry_address)
+        for adapter, config in ((entry.adapter, entry.config), *entry.alternatives.items()):
+            reach = registry.reaches(adapter, config)
+            if reach is not None:
+                place = _norm_place(reach.host)
+                if place:
+                    places.add(place)
+    return places, ids, adapters
+
+
+def catalog_matches(
+    sites: Iterable[CatalogSite], saved_sites: Iterable[SiteEntry]
+) -> dict[str, SiteEntry]:
+    """Map each catalog site id to an already-saved site that reaches it, if any.
+
+    Matches across every adapter and protocol via ``registry.reaches``, normalized
+    hostnames/addresses, ``local`` adapter identity, or catalog site ids.
+    """
+    saved_list = list(saved_sites)
+    if not saved_list:
+        return {}
+    indexed = [(entry, *_site_places(entry)) for entry in saved_list]
+    matched: dict[str, SiteEntry] = {}
+    for group in sites:
+        places, ids, adapters = _catalog_places(group)
+        found = next(
+            (
+                entry
+                for entry, entry_places, entry_adapters in indexed
+                if (places and not places.isdisjoint(entry_places))
+                or ("local" in adapters and "local" in entry_adapters)
+                or entry.id.lower() in ids
+            ),
+            None,
+        )
+        if found is not None:
+            matched[group.id] = found
+    return matched
 
 
 @dataclass(frozen=True)
