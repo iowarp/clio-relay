@@ -116,12 +116,12 @@ CATALOG_ID_ERROR = "catalog.site_id"
 # Each protocol (an adapter) by name, as a person reads it, with what it does.
 PROTOCOLS = {
     "ssh": ("SSH", "Runs over an SSH connection to a login node"),
-    "worker": ("Worker", "A relay worker on the endpoint runs the work"),
+    "worker": ("Worker", "A worker on the site runs the work"),
     "tapis": ("Tapis", "Runs through a Tapis tenant such as TACC's"),
     "globus": ("Globus", "Runs on a Globus Compute endpoint"),
     "iri": ("IRI", "Runs through a facility's IRI API"),
     "sky": ("SkyPilot", "Runs on cloud machines SkyPilot launches"),
-    "local": ("Local", "Runs on the computer relay runs on"),
+    "local": ("Local", "Runs on this computer"),
 }
 # Security is the site's policy; the stored values stay guarded and open.
 SECURITY = {

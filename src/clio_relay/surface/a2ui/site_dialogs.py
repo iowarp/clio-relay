@@ -107,7 +107,7 @@ def ssh_sign_in_dialog(
         body = [
             tree.text(
                 "signin-text",
-                _("Relay could not finish signing in to {name}.", name=site.title),
+                _("Could not finish signing in to {name}.", name=site.title),
             )
         ]
         extras["status"] = {"tone": "negative", "text": message or _("Sign-in failed.")}

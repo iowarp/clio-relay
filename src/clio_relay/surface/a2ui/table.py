@@ -89,8 +89,8 @@ _SECURITY_LOOK = {"guarded": ("lock", "positive"), "open": ("lockOpen", "warning
 _STATUS = {
     "ready": ("Ready", "Answers and needs nothing from you", "check", "positive"),
     "needs_sign_in": ("Sign-in needed", "Connect it from the row's menu", "warning", "warning"),
-    "unavailable": ("Unavailable", "Relay cannot reach it now", "error", "negative"),
-    "checking": ("Checking", "Relay is reading its state now", "refresh", "neutral"),
+    "unavailable": ("Unavailable", "Cannot reach it now", "error", "negative"),
+    "checking": ("Checking", "Checking its state now", "refresh", "neutral"),
 }
 
 
@@ -147,7 +147,7 @@ def _columns(
         {
             "id": "protocol",
             "title": _("Protocol"),
-            "help": _("How relay reaches the endpoint."),
+            "help": _("How CLIO connects to the site."),
             "options": protocols,
         },
         {"id": "security", "title": _("Security"), "help": _(SECURITY_HELP), "options": security},
@@ -268,23 +268,23 @@ def endpoints_surface(
     found = inputs or DialogInputs()
     adding = add_dialog(tree, state, forms, tokens, found, add_trigger(tree, tokens))
     lead = tree.text(
-        "page-lead", _("Where relay runs jobs and services for your conversations."), "caption"
+        "page-lead", _("Where jobs and services run for your conversations."), "caption"
     )
     children = [tree.row("page-head", [lead, adding], align="center", justify="spaceBetween")]
     children.append(
         tree.add(
             "endpoints",
             TABLE,
-            label=_("Endpoints"),
+            label=_("Sites"),
             columns=_columns(forms, views, state),
             rows=[_row(view, state, tokens) for view in views],
             defaults={
-                "title": _("Defaults for new endpoints"),
+                "title": _("Defaults for new sites"),
                 "values": {column: state.default(column) for column in DEFAULTS},
                 "context": {"token": tokens.mint(SET_VALUE, DEFAULTS_SUBJECT)},
             },
             onChoose=event(SET_VALUE, {}),
-            empty=_("No endpoints yet"),
+            empty=_("No sites yet"),
         )
     )
     data: dict[str, Any] = {
