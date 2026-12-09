@@ -26,6 +26,51 @@ _GROUP_NOTES = {
     CONFIG_GROUP: "Change these in ~/.ssh/config",
 }
 
+DEFAULT_SAVED_SORT = "default"
+SAVED_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("default", "Default order"),
+    ("name", "Name (A–Z)"),
+    ("name_desc", "Name (Z–A)"),
+    ("address", "Address (A–Z)"),
+    ("user", "User (A–Z)"),
+    ("protocol", "Protocol (A–Z)"),
+)
+
+
+def _sorted_saved(saved: list[SavedItem], sort: str) -> list[SavedItem]:
+    """Return ``saved`` ordered by ``sort`` (preserving order within each group)."""
+    if sort == "name":
+        return sorted(saved, key=lambda item: item.title.casefold())
+    if sort == "name_desc":
+        return sorted(saved, key=lambda item: item.title.casefold(), reverse=True)
+    if sort == "address":
+        return sorted(
+            saved,
+            key=lambda item: (
+                not (addr := _saved_cells(item).get("address", "")),
+                addr.casefold(),
+                item.title.casefold(),
+            ),
+        )
+    if sort == "user":
+        return sorted(
+            saved,
+            key=lambda item: (
+                not (user := _saved_cells(item).get("user", "")),
+                user.casefold(),
+                item.title.casefold(),
+            ),
+        )
+    if sort == "protocol":
+        return sorted(
+            saved,
+            key=lambda item: (
+                protocol_label(item.adapter).casefold(),
+                item.title.casefold(),
+            ),
+        )
+    return list(saved)
+
 
 def _saved_cells(item: SavedItem) -> dict[str, str]:
     """Return one Saved row's cells: user, address (port and jump), protocol, key file, status."""
@@ -88,8 +133,12 @@ def saved_tab(
     value: dict[str, Any],
     on_pick: dict[str, Any],
     error: str | None,
+    sort: str = DEFAULT_SAVED_SORT,
+    sort_value: dict[str, Any] | None = None,
+    on_sort: dict[str, Any] | None = None,
 ) -> str:
-    """Add the Saved tab's column, with its picker, and return the column's id."""
+    """Add the Saved tab's column, with its sort control and picker, and return its id."""
+    ordered = _sorted_saved(saved, sort)
     shown: dict[str, Any] = {
         "items": [
             {
@@ -99,11 +148,24 @@ def saved_tab(
                 "chips": [protocol_label(item.adapter)],
                 "group": item.group,
             }
-            for item in saved
+            for item in ordered
         ]
     }
     if rich:
-        shown = _saved_table(saved)
+        shown = _saved_table(ordered)
+    children: list[str] = []
+    if ordered and sort_value is not None:
+        children.append(
+            tree.add(
+                "add-saved-sort",
+                PICKER,
+                label=_("Sort by"),
+                variant="select",
+                items=[{"value": key, "title": _(title)} for key, title in SAVED_SORT_OPTIONS],
+                value=sort_value,
+                onPick=on_sort,
+            )
+        )
     picker = tree.add(
         "add-saved-list",
         PICKER,
@@ -118,7 +180,8 @@ def saved_tab(
         error=error,
         **shown,
     )
-    return tree.column(SAVED_TAB, [picker])
+    children.append(picker)
+    return tree.column(SAVED_TAB, children)
 
 
 def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
@@ -144,4 +207,4 @@ def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
     }
 
 
-__all__ = ["saved_tab", "ssh_config_picker"]
+__all__ = ["DEFAULT_SAVED_SORT", "SAVED_SORT_OPTIONS", "saved_tab", "ssh_config_picker"]
