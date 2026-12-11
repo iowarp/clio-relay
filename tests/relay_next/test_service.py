@@ -122,6 +122,16 @@ async def test_declined_approval_cancels(relay_paths: RelayPaths, how: str) -> N
     }
 
 
+async def test_a_decline_carries_what_the_person_said(relay_paths: RelayPaths) -> None:
+    add_site(relay_paths, spend="always")
+    service = RelayService(relay_paths)
+    record = await service.start_run("fx", ECHO)
+    (ask,) = service.outstanding(record)
+    service.answer(ask.ask_id, "decline", by="test", comment="Hold the 4 and 8 node peers.")
+    final = await service.advance(record.operation_id)
+    assert service.view(final)["declined"]["comment"] == "Hold the 4 and 8 node peers."
+
+
 def test_a_decline_recorded_before_the_outcome_still_reads_as_declined() -> None:
     old = {"reason": "declined", "message": "the person declined: Run it?"}
     assert declined_outcome(old, operation_id="op_1", not_done="Nothing ran.") == {

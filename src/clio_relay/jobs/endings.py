@@ -70,10 +70,8 @@ _CAUSE_WORDS = {
     "boot_failure": "a node that failed to boot",
 }
 _PROVIDERS = {"slurm": "Slurm", "pbs": "PBS", "lsf": "LSF", "flux": "Flux", "tapis": "Tapis"}
-#: The headline of a job relay's cancel ended through its clean stop
-CANCELLED_ON_REQUEST = "cancelled on request"
 HEADLINES: dict[str, str] = {
-    "stopped": "stopped on request",
+    "stopped": "stopped on request, ended cleanly",
     "time_limit": "ended at its time limit",
     "cancelled": "was cancelled from outside",
     "failed": "failed",
@@ -234,8 +232,8 @@ def ending(
     elif step is not None:
         sentence += f" {_step_said(step, None).replace('Its step', 'As it stopped, its step', 1)}"
     headline = "did not stop cleanly" if fault else HEADLINES[how]
-    if how == "stopped" and _cancelled_by_relay(requested):
-        headline = CANCELLED_ON_REQUEST
+    if how == "stopped" and _code(termination.get("child_return_code")) not in (None, 0):
+        headline = "stopped on request"
     return {
         "how": how,
         "headline": headline,
@@ -324,25 +322,35 @@ def _sentence(
         if requested:
             parts.append(f"It had also been asked to end at {requested.get('at')}.")
     elif how == "stopped":
+        own = _code(termination.get("child_return_code"))
+        cleanly = " and ended cleanly" if own in (None, 0) else ""
         if requested and _cancelled_by_relay(requested):
             parts.append(
-                f"It was cancelled on request: relay asked it to end at {requested.get('at')}, "
-                "and it ended through JARVIS's clean stop."
+                f"It stopped on request{cleanly}: relay asked it to end at "
+                f"{requested.get('at')} (a cancel), and it ended through JARVIS's clean stop."
             )
         elif requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
             parts.append(
-                f"It stopped on request: it was asked to end at {requested.get('at')}{why}."
+                f"It stopped on request{cleanly}: it was asked to end at "
+                f"{requested.get('at')}{why}."
             )
         elif asked:
             kind, request = asked
             when = request.get("requested_at")
             at = f" at {when}" if when else ""
             parts.append(
-                f"It stopped on a request not sent from here: JARVIS recorded a {kind}{at}."
+                f"It stopped on a request not sent from here{cleanly}: JARVIS "
+                f"recorded a {kind}{at}."
             )
         if said:
             parts.append(f"{said}.")
+        if cleanly and code == 0 and status.state == JobState.COMPLETED:
+            name = _PROVIDERS.get(str((scheduler or {}).get("provider")), "the scheduler")
+            parts.append(
+                f"Because the application ended itself, {name} records a normal end "
+                "(exit 0), not a cancel."
+            )
     elif how == "cancelled":
         parts.append(f"It was cancelled from outside: {said or 'the scheduler cancelled it'}.")
     elif how == "failed":

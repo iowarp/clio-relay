@@ -116,6 +116,8 @@ _CONFIRMS: dict[str, Any] = {job_card.CONFIRM_META: job_card.CONFIRM_TOOL}
 TASK_TOOLS = frozenset({"run", "serve", "install"})
 _NOT_A_START = ("cancel", "resume", "service", "stop")
 _INLINE_ROUNDS = 16
+CARD_LOOK_S = 5.0
+"""How fresh a job's state must be for the card a cancel or stop ask carries."""
 
 _TASK_VERSIONS = frozenset(MODERN_PROTOCOL_VERSIONS)
 _text = text
@@ -520,8 +522,13 @@ class RelayServer:
         left the confirm to relay or the call ends a running job on a guarded site.
 
         A pilot's cancel asks nothing: the person's yes to the pilot covered its end.
+        The job is looked at first, so the card the ask carries is the scheduler's
+        live state, not the state of the last look.
         """
         record = self.service.operation(operation_id)
+        if not record.state.final:
+            await job_watch.current(self.service, record.site, stale_s=CARD_LOOK_S)
+            record = self.service.operation(operation_id)
         guarded = confirm.guarded_end(self.service, record)
         if (not flagged and not guarded) or record.state.final or confirm.covered_by_run(record):
             result = record_result(self.service, await self.service.cancel(operation_id))

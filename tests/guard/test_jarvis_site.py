@@ -344,10 +344,10 @@ def test_a_cancel_reads_as_a_cancel_whatever_the_compute_clock_says() -> None:
         },
     }
     end = endings.ending(JobStatus(state=JobState.COMPLETED, exit_code=0, control=control), asked)
-    assert end["how"] == "stopped" and end["headline"] == endings.CANCELLED_ON_REQUEST
+    assert end["how"] == "stopped" and end["headline"] == "stopped on request"
     assert end["application_exit_code"] == 1 and end["exit_code"] == 0
     said = end["sentence"]
-    assert said.startswith("It was cancelled on request: relay asked it to end at")
+    assert said.startswith("It stopped on request: relay asked it to end at")
     assert "ended on its own" not in said and "by 2026-12-10T17:11:56Z" not in said
     assert "ended without a signal from JARVIS with code 1, 18 s after the job saw" in said
     assert "copper_qe reached 12 steps." in said
@@ -358,6 +358,26 @@ def test_a_cancel_reads_as_a_cancel_whatever_the_compute_clock_says() -> None:
     running = JobStatus(state=JobState.RUNNING, control=late)
     assert endings.ending_window(running, 30.0, time.time()) is not None
     assert endings.ending_window(running, 30.0, time.time() - 121.0) is None
+
+
+def test_a_graceful_stop_with_a_clean_exit_reads_ended_cleanly() -> None:
+    # Copper 31555: the package's stop() wrote QE's exit file, pw.x exited 0 and
+    # Slurm recorded COMPLETED 0:0.
+    control: dict[str, Any] = {
+        "stop_request": {"status": "accepted", "requested_at": "2026-12-11T21:05:51Z"},
+        "termination": {
+            "reason": "stop_request",
+            "stop_return_code": 0,
+            "child_ended": "on_its_own",
+            "child_return_code": 0,
+        },
+    }
+    status = JobStatus(state=JobState.COMPLETED, exit_code=0, control=control)
+    end = endings.ending(status, {"at": "2026-12-11T21:05:51Z", "why": "cancel"})
+    assert end["how"] == "stopped"
+    assert end["headline"] == "stopped on request, ended cleanly"
+    assert end["sentence"].startswith("It stopped on request and ended cleanly: relay asked")
+    assert "the scheduler records a normal end (exit 0), not a cancel." in end["sentence"]
 
 
 def test_only_decisions_jarvis_replayed_are_applied() -> None:

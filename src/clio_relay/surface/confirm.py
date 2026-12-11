@@ -411,7 +411,12 @@ async def one_shot(
         used(service, ask)
         question = split_question(ask.message)[0]
         raise declined(
-            question, not_done, ask_id=ask.ask_id, operation_id=operation_id, site=site.id
+            question,
+            not_done,
+            ask_id=ask.ask_id,
+            operation_id=operation_id,
+            answer=ask.answer,
+            site=site.id,
         )
     return ask
 

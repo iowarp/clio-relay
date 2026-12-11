@@ -594,6 +594,7 @@ class RelayService:
                         declines.not_done(record),
                         ask_id=ask.ask_id,
                         operation_id=operation_id,
+                        answer=ask.answer,
                     ),
                 )
                 return self.withdraw(ended, by="decline")

@@ -79,13 +79,24 @@ DECLINED_PREFIX = "the person declined: "
 
 
 def declined(
-    question: str, not_done: str, *, ask_id: str, operation_id: str | None = None, **data: Any
+    question: str,
+    not_done: str,
+    *,
+    ask_id: str,
+    operation_id: str | None = None,
+    answer: dict[str, Any] | None = None,
+    **data: Any,
 ) -> Refusal:
     """The person said no to ``question``; ``not_done`` says what relay therefore did not do.
 
     It travels as a refusal so every call path stops the same way; the surface
     shows it as a ``declined`` outcome (:func:`declined_outcome`), not as an error.
+    ``answer`` is the ask's recorded answer: what the person said beside the no
+    (its ``comment``) rides in the outcome, so the caller reads why.
     """
+    said = (answer or {}).get("comment")
+    if isinstance(said, str) and said.strip():
+        data["comment"] = said.strip()
     return Refusal(
         RefusalReason.DECLINED,
         f"{DECLINED_PREFIX}{question}",
@@ -102,7 +113,8 @@ def declined_outcome(
 ) -> dict[str, Any] | None:
     """The typed ``declined`` outcome for a refusal's wire form, or None for any other.
 
-    It is ``{operation_id, ask_id, question, not_done}``. A record declined
+    It is ``{operation_id, ask_id, question, not_done}``, with ``comment`` when
+    the person said something beside the no. A record declined
     before the outcome was typed carries only the message, so the question is
     read from it and ``not_done`` comes from the caller.
     """
@@ -119,4 +131,6 @@ def declined_outcome(
     }
     if data.get("use_operation_id"):
         outcome["use_operation_id"] = data["use_operation_id"]
+    if data.get("comment"):
+        outcome["comment"] = data["comment"]
     return outcome
