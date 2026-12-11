@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.0.4 (2026-12-12)
+
+### Changed
+
+- Relay installs jarvis-cd `aaf97c0d`. JARVIS's record of a stop names whose
+  clock each time is: the request's `requested_at` is `requested_on`'s
+  (usually the login node), the termination's times are `received_on`'s (the
+  job's node). `termination.request_seen` keeps the request's write and the
+  job's sight of it both on the file server's clock, so a stop never reads as
+  received before it was requested.
+- A JARVIS request's time in an ending says its clock: "at ... on ares's
+  clock".
+
+### Fixed
+
+- A scheduler's end state reads in words, never its code: "Slurm says the job
+  completed" instead of "Slurm says CD", likewise "ran out of time", "was
+  cancelled", "ran out of memory", and Slurm's reasons ("because of a nonzero
+  exit code"). A failed application whose job script Slurm counts as
+  completed says so: "Slurm counts the job's script, which ended normally;
+  exit code 1 is the application's own." Slurm accounting's message and an
+  install job's end read the same way.
+
 ## 2.0.3 (2026-12-11)
 
 ### Changed

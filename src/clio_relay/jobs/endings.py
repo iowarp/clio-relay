@@ -70,6 +70,64 @@ _CAUSE_WORDS = {
     "boot_failure": "a node that failed to boot",
 }
 _PROVIDERS = {"slurm": "Slurm", "pbs": "PBS", "lsf": "LSF", "flux": "Flux", "tapis": "Tapis"}
+#: A scheduler's end state in words: Slurm's compact codes, its accounting names, PSI/J's
+_STATE_WORDS = {
+    "CD": "completed",
+    "COMPLETED": "completed",
+    "CA": "was cancelled",
+    "CANCELLED": "was cancelled",
+    "CANCELED": "was cancelled",
+    "F": "failed",
+    "FAILED": "failed",
+    "TO": "ran out of time",
+    "TIMEOUT": "ran out of time",
+    "OOM": "ran out of memory",
+    "OUT_OF_MEMORY": "ran out of memory",
+    "NF": "ended when a node failed",
+    "NODE_FAIL": "ended when a node failed",
+    "PR": "was preempted",
+    "PREEMPTED": "was preempted",
+    "DL": "passed its deadline",
+    "DEADLINE": "passed its deadline",
+    "BF": "ended when a node failed to boot",
+    "BOOT_FAIL": "ended when a node failed to boot",
+}
+#: Slurm's reasons for an ended job, in words
+_REASON_WORDS = {
+    "NonZeroExitCode": "a nonzero exit code",
+    "TimeLimit": "its time limit",
+    "JobLaunchFailure": "a failure to launch it",
+    "Prolog": "the node's prolog failing",
+    "OutOfMemory": "running out of memory",
+    "NodeDown": "a node going down",
+    "RaisedSignal": "a signal",
+    "SystemFailure": "a system failure",
+}
+
+
+def state_words(native_state: str | None) -> str | None:
+    """A scheduler's end state as a person reads it ("completed", "ran out of time"),
+    or None when relay does not know the code. ``CANCELLED by 1234`` reads as its first word.
+    """
+    if not native_state:
+        return None
+    return _STATE_WORDS.get(str(native_state).split()[0].upper())
+
+
+def scheduler_state_said(provider: str | None, native_state: str | None) -> str | None:
+    """``Slurm says the job completed``: a scheduler's end state in words, never its code.
+
+    An unknown code is named as the scheduler's own code, so it never reads as a word.
+    """
+    if not native_state:
+        return None
+    name = _PROVIDERS.get(str(provider or ""), str(provider or "the scheduler"))
+    words = state_words(native_state)
+    if words:
+        return f"{name} says the job {words}"
+    return f"{name} gives the job the end state {str(native_state).split()[0]!r}"
+
+
 HEADLINES: dict[str, str] = {
     "stopped": "stopped on request, ended cleanly",
     "time_limit": "ended at its time limit",
@@ -279,9 +337,18 @@ def stop_fault(control: Mapping[str, Any]) -> str | None:
         or termination.get("stop_window")
     )
     if termination.get("reason") == "stop_request" and not ended and cancel:
-        at = f" at {cancel['requested_at']}" if cancel.get("requested_at") else ""
+        at = f" at {_asked_at(cancel)}" if cancel.get("requested_at") else ""
         return f"the job was cancelled{at} before JARVIS recorded an end to its ppl stop"
     return None
+
+
+def _asked_at(request: Mapping[str, Any]) -> str | None:
+    """A JARVIS request's time with its clock's host, as JARVIS recorded it (``requested_on``)."""
+    when = request.get("requested_at")
+    if not when:
+        return None
+    host = request.get("requested_on")
+    return f"{when} on {host}'s clock" if host else str(when)
 
 
 def _step_said(step: Mapping[str, Any], error: str | None) -> str:
@@ -313,7 +380,7 @@ def _sentence(
             parts.append(f"It had been asked to end at {requested.get('at')}{why}.")
         elif asked:
             kind, request = asked
-            when = request.get("requested_at")
+            when = _asked_at(request)
             parts.append(f"JARVIS recorded a {kind}" + (f" at {when}." if when else "."))
         if said:
             parts.append(f"{said}.")
@@ -337,7 +404,7 @@ def _sentence(
             )
         elif asked:
             kind, request = asked
-            when = request.get("requested_at")
+            when = _asked_at(request)
             at = f" at {when}" if when else ""
             parts.append(
                 f"It stopped on a request not sent from here{cleanly}: JARVIS "
@@ -360,6 +427,12 @@ def _sentence(
             parts.append(f"It failed with exit code {code}." if code is not None else "It failed.")
             if said:
                 parts.append(f"{said}.")
+            if code and state_words((scheduler or {}).get("native_state")) == "completed":
+                name = _PROVIDERS.get(str((scheduler or {}).get("provider")), "the scheduler")
+                parts.append(
+                    f"{name} counts the job's script, which ended normally; "
+                    f"exit code {code} is the application's own."
+                )
         if requested:
             parts.append(f"It had been asked to end at {requested.get('at')}.")
     else:
@@ -379,13 +452,13 @@ def _sentence(
 def _scheduler_said(scheduler: Mapping[str, Any] | None) -> str | None:
     if not scheduler or not scheduler.get("native_state"):
         return None
-    provider = str(scheduler.get("provider") or "the scheduler")
-    name = _PROVIDERS.get(provider, provider)
-    line = f"{name} says {scheduler['native_state']}"
-    if scheduler.get("native_reason"):
-        line += f" ({scheduler['native_reason']})"
+    line = scheduler_state_said(scheduler.get("provider"), scheduler["native_state"]) or ""
+    reason = scheduler.get("native_reason")
     cause = _CAUSE_WORDS.get(str(scheduler.get("cause") or ""))
-    if cause:
+    if reason and not (cause and state_words(scheduler["native_state"])):
+        word = _REASON_WORDS.get(str(reason))
+        line += f", because of {word}" if word else f" (its reason: {reason})"
+    if cause and not state_words(scheduler["native_state"]):
         line += f", ended by {cause}"
     if scheduler.get("said"):
         line += f": {str(scheduler['said']).rstrip('.')}"
