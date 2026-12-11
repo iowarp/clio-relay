@@ -77,7 +77,7 @@ class UserConfigKeys(BaseModel):
 
 
 class StartConfig(BaseModel):
-    """How relay starts the person's own endpoint when it is offline."""
+    """How CLIO starts the person's own endpoint when it is offline."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -131,13 +131,14 @@ class GlobusConfig(BaseModel):
         default="/~/", description="Directory on the collection that relative paths start from"
     )
     local_collection: str | None = Field(
-        default=None, pattern=UUID_PATTERN, description="A collection on relay's own machine"
+        default=None, pattern=UUID_PATTERN, description="A collection on the machine CLIO runs on"
     )
     local_path: str | None = Field(
         default=None, description="Path of local_dir as that collection shows it"
     )
     local_dir: str | None = Field(
-        default=None, description="Directory on relay's machine that the local collection shares"
+        default=None,
+        description="Directory on the machine CLIO runs on that the local collection shares",
     )
     start: StartConfig | None = Field(
         default=None, description="Start the person's own endpoint when it is offline"

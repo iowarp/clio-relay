@@ -51,6 +51,8 @@ _LABELS = {
     ("globus", "endpoint"): "Globus Compute endpoint ID",
     ("ssh", "ssh_profile"): "SSH host",
     ("worker", "ssh_profile"): "SSH host",
+    ("worker", "relay_wheel"): "Worker wheel",
+    ("worker", "relay_requirement"): "Worker package",
 }
 _HOST_HELP = "An alias from ~/.ssh/config or a saved SSH host"
 _HELP = {("ssh", "ssh_profile"): _HOST_HELP, ("worker", "ssh_profile"): _HOST_HELP}

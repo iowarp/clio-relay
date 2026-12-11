@@ -71,7 +71,7 @@ def spend_ask(raw: Any) -> SpendAsk:
     try:
         value = float(text)
     except ValueError:
-        raise FormError("spend", "Choose when relay asks before it spends") from None
+        raise FormError("spend", "Choose when CLIO asks before it spends") from None
     if value <= 0:
         raise FormError("spend", "Enter a number of node-hours above 0")
     return value
@@ -93,7 +93,7 @@ def spend_choice(choice: Any, limit: Any) -> str | float | None:
     try:
         value = float(text)
     except ValueError:
-        raise FormError(SPEND_LIMIT, "Enter the node-hours above which relay asks") from None
+        raise FormError(SPEND_LIMIT, "Enter the node-hours above which CLIO asks") from None
     if value <= 0:
         raise FormError(SPEND_LIMIT, "Enter a number of node-hours above 0")
     return value

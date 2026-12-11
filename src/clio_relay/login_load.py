@@ -41,7 +41,7 @@ LOGIN_PROBE_TIMEOUT_S = 10
 
 
 class LoginLimits(BaseModel):
-    """What a long-lived relay process on a login node may use."""
+    """What a long-lived CLIO process on a login node may use."""
 
     model_config = ConfigDict(extra="forbid")
 

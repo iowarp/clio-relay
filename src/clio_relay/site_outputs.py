@@ -41,10 +41,10 @@ INSTANCE_FILE = "instance"
 """In relay's state directory: this relay instance's id, which names its run folder."""
 HELP = (
     "Where runs write their outputs (JARVIS's shared directory, and a case's run_dir), "
-    "relative to the home directory or absolute. Unset, it is this relay's own folder: "
-    "CLIO_RELAY_OUTPUTS_DIR when relay is launched with it, else clio-relay-runs/<instance "
-    "id>, so two relays never share one. It must be outside relay's own directory, which "
-    "site clean deletes; site clean keeps it unless the person asks otherwise"
+    "relative to the home directory or absolute. Unset, it is this CLIO install's own folder: "
+    "CLIO_RELAY_OUTPUTS_DIR when CLIO sets it, else clio-relay-runs/<instance id>, so two "
+    "CLIO installs never share one. It must be outside CLIO's own directory on the site, "
+    "which site clean deletes; site clean keeps it unless the person asks otherwise"
 )
 
 

@@ -112,6 +112,10 @@ class SshAdapter(BaseAdapter[SshConfig]):
             return []
         return [{"kind": "tunnel", "detail": f"ssh connection to {self.transport.who}"}]
 
+    async def release(self) -> None:
+        """Close this adapter's own held connections, as after a Test."""
+        await self.transport.close()
+
     def clean_targets(self) -> tuple[list[str], list[str]]:
         """Relay's directory on the site; Spack, JARVIS's recorded answers and a published
         resource graph stay."""

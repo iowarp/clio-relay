@@ -67,13 +67,13 @@ _EXIT_CODE = re.compile(r"exit code[:= ]+(-?\d+)", re.IGNORECASE)
 
 
 class SkyCredentials(BaseModel):
-    """Cloud keys the person typed on relay's page, handed to SkyPilot as variables."""
+    """Cloud keys the person typed on CLIO's page, handed to SkyPilot as variables."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str = Field(description="Cloud named when a key is missing, such as aws")
     env: dict[str, str] = Field(
-        description="Variable to secret name in relay's store, "
+        description="Variable to secret name in CLIO's store, "
         "such as AWS_ACCESS_KEY_ID: aws-access-key-id"
     )
 
@@ -106,7 +106,7 @@ class SkyConfig(BaseModel):
     stall_s: float = Field(
         default=1800.0,
         gt=0,
-        description="How long SkyPilot may print nothing before relay stops waiting for it",
+        description="How long SkyPilot may print nothing before CLIO stops waiting for it",
     )
 
 

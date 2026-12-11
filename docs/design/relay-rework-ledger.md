@@ -3404,3 +3404,16 @@ The v0.9.7.5 Windows walk (fresh install on D:, Web UI, released plugin with rel
 - Proof, live in that CLIO (relay built from this branch and installed in CLIO's plugin env, spawned by CLIO in its fence): the page and dialog read "Add site", "No sites yet", "Defaults for new sites", "Save site". Chameleon node → SSH with an empty host → Test showed "Enter ssh host"; typing `ares` cleared it at once (on 2.0.1 it stayed). Ares → SSH → `ares` → Test: "Reached Ares over SSH: Slurm, 3 partitions, 16.8 s". `crt-no-such-host`: ended in 8 s with "ssh said: ssh: Could not resolve hostname crt-no-such-host: Name or service not known". `ares_vpn`: ended in 4 s with "ssh said: Connection lost Connection closed by ares.cs.iit.edu port 22" (69 s on 2.0.1). Ares was only reached by Test's own `describe`.
 
 No tests run locally; ruff and pyright only.
+
+### D8: a Test closes what it opened, and the settings' help says CLIO (2.0.1)
+
+D7 left two things open: each Test built an adapter it never closed, and the advanced settings' help texts and the catalog's skill notes still said relay.
+
+- Facts, live with a fresh CLIO 0.9.7.5 home on D: and relay spawned by CLIO inside its fence on Windows, Add site → Ares → SSH → `ares` → Test five times, sampled after each Test ended:
+  - Released relay 2.0.1: every Test was Ready, and established sockets to Ares port 22 went 1, 2, 3, 4, 5. Relay's own TCP connections went 5 to 9, each new one to CLIO's egress proxy on loopback, which holds the real socket to Ares. Relay starts no ssh process (asyncssh runs inside it), so the leak is one held connection, through the proxy, per Test.
+  - This change: every Test was Ready (14.1 s to 18.3 s), sockets to Ares stayed at 0 after each of six Tests, relay's TCP stayed at 4 (two loopback pairs of its event loops), and there were no ssh processes.
+- Decision: an optional `Releases` contract, `async release()`, closes the connections an adapter instance opened and nothing else. `try_site` calls it in `finally`, so success, a refusal, the 90 s bound and a cancellation all close, bounded at 5 s and only logged if it fails. `ShutsDown` was not reused: its `shutdown` stops what runs on the site, such as a placed worker, which a look must never touch. The ssh adapter implements it by closing its transport; adapters that hold nothing need not.
+- Decision: the help texts a person reads in Edit and Defaults for new sites say CLIO, not relay: the ssh, worker and tapis settings, the outputs dir, JARVIS and its graph, the local, IRI, Globus and SkyPilot settings, and the sign-in interrupted line. The worker's `relay_wheel` and `relay_package` show as "Worker wheel" and "Worker package". Locales es, ja and el follow. The catalog's Aurora, Ares Tapis, Chameleon Tapis and DeltaAI skill notes say CLIO too; the Globus Compute endpoint named `clio-relay` keeps its name. Setting keys, the `.clio-relay` directory, `CLIO_RELAY_OUTPUTS_DIR` and the graph value `"relay"` stay as they are.
+- Left for later: a few sign-in and refusal messages (IRI, Globus, worker, ssh, the ssh transport), the identity kinds' descriptions, the defaults' queue-wait help, the MCP tool descriptions, and comments in the catalog's YAML files still say relay.
+
+No tests run locally; ruff and pyright only.

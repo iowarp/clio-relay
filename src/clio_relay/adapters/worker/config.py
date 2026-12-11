@@ -53,17 +53,17 @@ def read_rendezvous_token(adapter_state_dir: Path) -> str | None:
 
 
 class Rendezvous(BaseModel):
-    """The frps server the worker dials out to, and relay dials too."""
+    """The frps server the worker dials out to, and CLIO dials too."""
 
     model_config = ConfigDict(extra="forbid")
 
-    address: str = Field(min_length=1, description="frps address as relay reaches it")
-    port: int = Field(ge=1, le=65_535, description="frps port as relay reaches it")
+    address: str = Field(min_length=1, description="frps address as CLIO reaches it")
+    port: int = Field(ge=1, le=65_535, description="frps port as CLIO reaches it")
     protocol: Literal["tcp", "websocket", "wss"] = "wss"
     token: str | None = Field(
         default=None,
         description=(
-            "frps authentication token (stored by relay in its state as a secret; "
+            "frps authentication token (stored by CLIO as a secret; "
             "leave blank to keep a saved token)"
         ),
         json_schema_extra={"format": "password", "writeOnly": True},
@@ -113,7 +113,7 @@ class WorkerConfig(BaseModel):
         default=site_outputs.SITE_AREA,
         min_length=1,
         description=(
-            "Relay's own directory on the site, relative to the home directory or absolute: "
+            "CLIO's own directory on the site, relative to the home directory or absolute: "
             "its JARVIS, Spack, jobs and content, the same one the ssh adapter uses, so a "
             "change of adapter or link finds the same setup. Site clean deletes it, so no "
             "run's outputs belong there"
@@ -130,7 +130,7 @@ class WorkerConfig(BaseModel):
     remote_dir: str | None = Field(
         default=None,
         description="The worker's own runtime directory on the site (its program, settings "
-        "and link state), apart from relay's directory. Defaults to "
+        "and link state), apart from CLIO's directory. Defaults to "
         "~/.local/share/clio-relay/worker/<site>",
     )
     relay_wheel: str | None = Field(
@@ -145,7 +145,7 @@ class WorkerConfig(BaseModel):
     )
     frpc_url: str | None = Field(
         default=None,
-        description="Where the site fetches frpc instead of relay's pinned frp release "
+        description="Where the site fetches frpc instead of CLIO's pinned frp release "
         "(a .tar.gz, .tgz or the binary); needs frpc_sha256",
     )
     frpc_sha256: str | None = Field(
@@ -170,7 +170,7 @@ class WorkerConfig(BaseModel):
         default=IDLE_EXIT_S,
         ge=0,
         description=(
-            "The worker on the site exits after this many seconds with no request from relay, "
+            "The worker on the site exits after this many seconds with no request from CLIO, "
             "and the next sign-in places it again. 0 keeps it until it is stopped"
         ),
     )

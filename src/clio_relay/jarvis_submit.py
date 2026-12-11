@@ -138,9 +138,9 @@ HOME_ENV = "CLIO_RELAY_JARVIS_HOME"
 PIN_ENV = "CLIO_RELAY_JARVIS_PIN"
 """What the site script expects in the root's pin file (:func:`clio_relay.jarvis_site.site_pin`)."""
 JARVIS_SETTING_HELP = (
-    "Leave empty: relay runs its own pinned jarvis-cd, installed with uv under the CLIO site "
+    "Leave empty: CLIO runs its own pinned jarvis-cd, installed with uv under the CLIO site "
     "home. "
-    "Only a site that needs another jarvis names its path here, absolute or from ~/. Relay "
+    "Only a site that needs another jarvis names its path here, absolute or from ~/. CLIO "
     "never runs a jarvis found on the site's PATH"
 )
 """The description of an adapter's ``jarvis`` setting (:func:`explicit_jarvis`)."""
@@ -149,8 +149,8 @@ GRAPH_SETTING_HELP = (
     "in the person's login environment, else a graph under the CLIO site home. A site that "
     "publishes its graph elsewhere names that file here, absolute or from ~/: JARVIS reads it "
     "and records what it learns, install answers too, in its own graph under the CLIO site "
-    "home, and site clean keeps the named file. The value relay keeps relay's own graph even "
-    "where the site publishes one, so relay offers to collect it"
+    'home, and site clean keeps the named file. The value "relay" keeps CLIO\'s own graph '
+    "even where the site publishes one, so CLIO offers to collect it"
 )
 """The description of an adapter's ``jarvis_graph`` setting (:func:`published_graph`)."""
 OWN_GRAPH = "relay"  # jarvis_graph: relay's own graph over the site's; no dotfile edits
