@@ -301,6 +301,7 @@ Relay calls these when the adapter defines them:
 | `job_name(operation_id)` | The facility's job name, which relay shows |
 | `price(spec)` | What a job would cost, for the spend question on guarded sites |
 | `system_id()` | The facility's own id for the site, shown in the Compute tab |
+| `release()` | Close the connections this instance opened. The Compute page's Test and a probe build an adapter for one look and call it afterwards, on every outcome, so a held connection does not outlive them. It never stops anything on the site |
 | `stop(handle)` | Stop a package service so its package's own stop runs (`jarvis execution stop`) |
 | `install(spec, answers, *, operation_id)` | Submit `jarvis ppl install +submit` with the person's answers and return its handle. Pass the build its own walltime: `jarvis_submit.install_pipeline` of the run's pipeline as `install_command(pipeline=...)` |
 | `jarvis_home()` | The CLIO site home, as the site's shell names it. With it and `exec`, the base class sets up the site's JARVIS root (`install_jarvis`, `jarvis_submit.setup_command`) and lists and adds its packages (`site_packages`, `jarvis_submit.packages_command`), so an adapter writes neither |

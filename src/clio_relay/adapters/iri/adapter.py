@@ -63,7 +63,7 @@ class IriConfig(BaseModel):
     filesystem_resource_id: str | None = Field(
         default=None, description="Filesystem resource id; the compute resource id when empty"
     )
-    identity: str = Field(default="globus", description="Relay identity that holds the token")
+    identity: str = Field(default="globus", description="The CLIO identity that holds the token")
     resource_server: str | None = Field(
         default=None, description="Globus resource server of the facility's IRI scope"
     )
@@ -87,7 +87,7 @@ class IriConfig(BaseModel):
     stall_s: float = Field(
         default=600.0,
         gt=0,
-        description="How long a file task may stay unchanged before relay gives up",
+        description="How long a file task may stay unchanged before CLIO gives up",
     )
 
 

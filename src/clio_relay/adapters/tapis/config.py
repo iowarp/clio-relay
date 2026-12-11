@@ -31,7 +31,7 @@ class TapisConfig(BaseModel):
     authn: Literal["pki", "tms"] = Field(
         default="pki",
         description=(
-            "pki: relay makes a key pair for a host the person can reach over SSH. "
+            "pki: CLIO makes a key pair for a host the person can reach over SSH. "
             "tms: Tapis's trust manager makes and holds the key, for hosts with a second factor"
         ),
     )
@@ -39,19 +39,19 @@ class TapisConfig(BaseModel):
         default=None,
         description=(
             "The Tapis system. Defaults to clio-relay.<Tapis username>.<site id>, "
-            "the system relay registers for the person"
+            "the system CLIO registers for the person"
         ),
     )
     work_dir: str | None = Field(
         default=None,
         description=(
-            "Relay's directory on the system, as a Tapis path. Defaults to the system's "
-            "job working directory; on a host relay registered that is relay's directory "
+            "CLIO's directory on the system, as a Tapis path. Defaults to the system's "
+            "job working directory; on a host CLIO registered that is CLIO's directory "
             "on the account, ~/.clio-relay, which the ssh and worker adapters share"
         ),
     )
     client_id: str | None = Field(
-        default=None, description="Relay's OAuth client in the tenant, when not the shipped one"
+        default=None, description="CLIO's OAuth client in the tenant, when not the shipped one"
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
 

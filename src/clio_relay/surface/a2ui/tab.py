@@ -340,7 +340,7 @@ class ComputeTab(TabActions):
                     "ask_id": ask_id,
                     "mode": mode_of(ask),
                     "state": "failed",
-                    "message": "Relay restarted before sign-in finished. Try again.",
+                    "message": "Sign-in was interrupted by a restart. Try again.",
                     "prompt": None,
                 }
         return states

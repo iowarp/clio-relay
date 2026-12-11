@@ -16,6 +16,7 @@ Results are written to ``<state>/identity/probes.json``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
-from clio_relay.adapters.base import AdapterContext, SiteInfo
+from clio_relay.adapters.base import AdapterContext, Releases, SiteInfo
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.records import write_json_atomic
@@ -46,6 +47,9 @@ _NOT_CONFIGURED = {
     RefusalReason.INVALID_CONFIG,
     RefusalReason.ADAPTER_UNAVAILABLE,
 }
+
+RELEASE_S = 5.0
+"""How long closing a looked-at adapter's connections may take."""
 
 
 class ProbeResult(BaseModel):
@@ -103,7 +107,10 @@ async def try_site(
 
     With ``once``, an adapter that repeats a failed connection (``retries``) tries it
     once, so the person's Test ends with what the connection said, not after the backoff.
+    The adapter is built for this look only, so its own connections close on every
+    outcome, a cancellation included.
     """
+    adapter: object = None
     try:
         context = AdapterContext(
             site_id=entry.id,
@@ -113,11 +120,12 @@ async def try_site(
         config = entry.config
         if once and "retries" in registry.load(entry.adapter).Config.model_fields:
             config = {**config, "retries": 0}
-        adapter = registry.build(entry.adapter, config, context)
-        need = await adapter.sign_in_needed()
+        built = registry.build(entry.adapter, config, context)
+        adapter = built
+        need = await built.sign_in_needed()
         if need is not None:
             return "needs_sign_in", need.text, None
-        info = await adapter.describe()
+        info = await built.describe()
     except Refusal as refusal:
         return _classify(refusal), refusal.message, None
     except Exception as exc:
@@ -126,10 +134,20 @@ async def try_site(
             f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__,
             None,
         )
+    finally:
+        if isinstance(adapter, Releases):
+            await _release(adapter, entry.id)
     if info.facts.get("allocation") is False:
         return "missing_allocation", "no allocation on this account", info
     accounts = info.accounts
     return "ready", f"{len(accounts)} account(s)" if accounts else None, info
+
+
+async def _release(adapter: Releases, site: str) -> None:
+    try:
+        await asyncio.wait_for(adapter.release(), RELEASE_S)
+    except Exception as exc:
+        logger.warning("closing %s's connections after a look: %r", site, exc)
 
 
 async def probe_site(

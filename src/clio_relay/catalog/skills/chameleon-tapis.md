@@ -6,7 +6,7 @@ job.
 
 ## Before the first job
 
-- The person signs in to TACC once. Relay sends them to TACC's page with a short
+- The person signs in to TACC once. CLIO sends them to TACC's page with a short
   code; you never see a password or a token. If a call refuses with
   `needs_sign_in`, pass the address on to the person and wait.
 - The node must be registered in Tapis once, as the person's own system. Tapis

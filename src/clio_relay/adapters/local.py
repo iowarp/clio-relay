@@ -140,7 +140,7 @@ class LocalConfig(BaseModel):
         ),
     )
     work_dir: str | None = Field(
-        default=None, description="Where job directories go. Defaults to relay's state directory"
+        default=None, description="Where job directories go. Defaults to CLIO's state directory"
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     submit_timeout_s: float = Field(default=60, gt=0)

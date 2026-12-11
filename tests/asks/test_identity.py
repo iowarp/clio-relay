@@ -6,6 +6,7 @@ native-app client (owner blocker O10).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -20,7 +21,7 @@ import httpx
 import pytest
 
 from clio_relay import identity
-from clio_relay.adapters.base import SignInNeed
+from clio_relay.adapters.base import SignInNeed, SiteInfo
 from clio_relay.adapters.hooks import Ask
 from clio_relay.asks.provider import RelayAskProvider
 from clio_relay.identity import (
@@ -40,6 +41,7 @@ from clio_relay.identity.github import GitHubIdentity
 from clio_relay.identity.globus import GlobusIdentity
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
@@ -694,6 +696,45 @@ async def test_probe_classifies_sites(
 )
 def test_probe_refusal_states(refusal: Refusal, state: str) -> None:
     assert probe_module._classify(refusal) == state  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_a_look_closes_the_adapters_connections_on_every_outcome(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released: list[str] = []
+
+    class Looked:
+        def __init__(self, outcome: str) -> None:
+            self.outcome = outcome
+
+        async def sign_in_needed(self) -> None:
+            return None
+
+        async def describe(self) -> SiteInfo:
+            if self.outcome == "refused":
+                raise Refusal(RefusalReason.UNREACHABLE, "ssh said no")
+            if self.outcome == "hangs":
+                await asyncio.Event().wait()
+            return SiteInfo(adapter="ssh")
+
+        async def release(self) -> None:
+            released.append(self.outcome)
+
+    outcome = {"now": ""}
+
+    def build(*_args: object) -> Looked:
+        return Looked(outcome["now"])
+
+    monkeypatch.setattr(probe_module.registry, "build", build)
+    entry = SiteEntry.model_validate({"id": "s", "adapter": "ssh", "config": {}})
+    for now, state in (("ready", "ready"), ("refused", "unreachable")):
+        outcome["now"] = now
+        assert (await probe_module.try_site(entry, relay_paths))[0] == state
+    outcome["now"] = "hangs"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(probe_module.try_site(entry, relay_paths), 0.05)
+    assert released == ["ready", "refused", "hangs"]
 
 
 def test_provider_builds_nothing_until_used(relay_paths: RelayPaths) -> None:

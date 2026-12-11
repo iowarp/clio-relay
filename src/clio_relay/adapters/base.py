@@ -406,6 +406,22 @@ class ShutsDown(Protocol):
 
 
 @runtime_checkable
+class Releases(Protocol):
+    """An adapter whose instance holds connections of its own. Optional.
+
+    A caller that builds an adapter for one look (the Compute page's Test, a probe
+    after a sign-in) calls ``release`` when it is done, whatever the outcome. It
+    closes what this instance opened and nothing else: no process on the site and
+    no connection another instance or relay process holds. It must return within a
+    few seconds.
+    """
+
+    async def release(self) -> None:
+        """Close the connections this instance opened."""
+        ...
+
+
+@runtime_checkable
 class CleansSite(Protocol):
     """An adapter that can remove what relay deployed on its site. Optional.
 
@@ -724,6 +740,7 @@ __all__ = [
     "PackageRef",
     "Refusal",
     "RefusalReason",
+    "Releases",
     "STALL_S",
     "ServiceSpec",
     "ShutsDown",
