@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.3 (2026-12-11)
+
+### Changed
+
+- Relay installs jarvis-cd `d07f01e7`. A stop on request that ends the
+  pipeline with exit 0 now commits `completed` again, as its docs say. Before,
+  it fell through to `failed` with code 0, which the record refuses, so the
+  job wrote exit 1 while Slurm said COMPLETED 0:0.
+- A job that stops on request and whose application exits 0 reads "stopped on
+  request, ended cleanly". The sentence also says the scheduler records a
+  normal end (exit 0), not a cancel, so a COMPLETED in the scheduler's own
+  tools agrees with the card. An application that exits nonzero after the stop
+  reads "stopped on request", with its exit code. The operation's state stays
+  `cancelled`.
+
+### Fixed
+
+- A held service's "up since" is the scheduler's start time. Before it was
+  when relay created the operation. A job not started yet reads "submitted
+  HH:MM UTC, not started yet".
+- The job card's component follows the job's live state. JARVIS's at-submit
+  lines ("waiting", "queued", no hosts) no longer show on a running job, and a
+  cancel or stop card reads the job's state again before it is shown.
+- What the person writes beside a decline reaches the agent on every card:
+  run, serve, package review, cancel, stop, exec, files and site facts. The
+  `declined` outcome carries it as `comment`, and the result text quotes it
+  as "The person said: ...".
+
 ## 2.0.2 (2026-12-11)
 
 ### Changed

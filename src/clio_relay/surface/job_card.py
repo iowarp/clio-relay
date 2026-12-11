@@ -227,14 +227,34 @@ def _components(
     return _reported(record, found, state)
 
 
-def _reported(
-    record: OperationRecord, found: list[dict[str, Any]], state: str
-) -> list[dict[str, Any]]:
-    """Each step in the state JARVIS last wrote for it, so a crashed service shows apart."""
+def _lines(record: OperationRecord, state: str) -> dict[str, dict[str, Any]]:
+    """The latest line JARVIS wrote for each component, as of the scheduler's live state.
+
+    JARVIS writes every component ``waiting`` with reason ``queued`` and no hosts
+    at submit, from the login node, and its next lines only from inside the
+    allocation. Once the scheduler runs the job, that submit line is the queue's
+    past, not the component's state: the component follows the job's state
+    until JARVIS writes from the allocation.
+    """
     lines = {
         str(line.get("component")): line
         for line in cast(list[dict[str, Any]], (record.result or {}).get("components") or [])
     }
+    if state in ("planned", "waiting"):
+        return lines
+    return {
+        key: line
+        for key, line in lines.items()
+        if not (line.get("state") == "waiting" and line.get("reason") == "queued")
+        or line.get("hosts")
+    }
+
+
+def _reported(
+    record: OperationRecord, found: list[dict[str, Any]], state: str
+) -> list[dict[str, Any]]:
+    """Each step in the state JARVIS last wrote for it, so a crashed service shows apart."""
+    lines = _lines(record, state)
     if not lines or state == "planned":
         return found
     for item in found:
@@ -272,10 +292,7 @@ def _planned(
     else its short name.
     """
     held = state in ("running", "starting")
-    lines = {
-        str(line.get("component")): line
-        for line in cast(list[dict[str, Any]], (record.result or {}).get("components") or [])
-    }
+    lines = _lines(record, state)
     found: list[dict[str, Any]] = []
     for item in cast(list[dict[str, Any]], plan.get("components") or []):
         nodes = item.get("nodes")
@@ -388,7 +405,7 @@ def _when(value: object) -> datetime | None:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
-def _started(record: OperationRecord) -> datetime | None:
+def started(record: OperationRecord) -> datetime | None:
     """When the job itself started, not the operation.
 
     The scheduler's start for this job, as its adapter reported it (``started_at``
@@ -422,8 +439,8 @@ def held_for(record: OperationRecord) -> tuple[float | None, int | None]:
 
     The nodes are the job's charge (JARVIS's sizing), else its own request.
     """
-    started = _started(record) if record.state == OperationState.RUNNING else None
-    elapsed = max(0.0, (datetime.now(UTC) - started).total_seconds()) if started else None
+    since = started(record) if record.state == OperationState.RUNNING else None
+    elapsed = max(0.0, (datetime.now(UTC) - since).total_seconds()) if since else None
     charge = _charge(record)
     nodes = charge.nodes if charge is not None and charge.nodes else None
     if nodes is None and (job := _job(record)) is not None:
@@ -592,7 +609,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     outcome = _outcome(record)
     state = _state(record, outcome, service=record.kind == "serve")
     queue = cast(dict[str, Any], (record.result or {}).get("queue") or {})
-    started = _started(record)
+    began = started(record)
     ended = record.history[-1].at if record.state.final and record.history else None
     walltime = charge.walltime_s if charge else None
     if walltime is None and job is not None and job.attributes.duration is not None:
@@ -628,7 +645,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "account": plan.get("account") or (charge.account if charge else None),
         "qos": plan.get("qos"),
         "time_limit_s": None if walltime is None else int(walltime),
-        "started_at": started.isoformat() if started else None,
+        "started_at": began.isoformat() if began else None,
         "ended_at": ended.isoformat() if ended else None,
         "bound_ended_at": (record.result or {}).get("bound_ended_at")
         if record.kind == "serve"

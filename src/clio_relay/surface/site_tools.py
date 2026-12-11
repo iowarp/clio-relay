@@ -88,6 +88,7 @@ async def _approve(service: RelayService, planned: dict[str, Any]) -> Ask:
             split_question(ask.message)[0],
             f"Cleaned nothing on {planned['site']}.",
             ask_id=ask.ask_id,
+            answer=ask.answer,
             site=planned["site"],
         )
     return ask

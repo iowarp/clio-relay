@@ -223,8 +223,22 @@ def described(record: OperationRecord) -> str:
     result = record.result or {}
     if str(result.get("observation_failed_at") or "") > str(result.get("observed_at") or ""):
         details.append("though it could not be checked just now")
-    details.append(f"up since {record.created_at:%H:%M} UTC")
+    details.append(_since(record))
     return f"{what} ({', '.join(details)})"
+
+
+def _since(record: OperationRecord) -> str:
+    """Since when the service holds its nodes: the scheduler's start, never its submit.
+
+    The operation's own creation is when it was asked for, before any card,
+    queue or install; a service not started yet says it was submitted then.
+    """
+    from clio_relay.surface.job_card import started
+
+    found = started(record)
+    if found is None:
+        return f"submitted {record.created_at:%H:%M} UTC, not started yet"
+    return f"up since {found:%H:%M} UTC"
 
 
 class Held(NamedTuple):

@@ -51,8 +51,9 @@ DECLINED_KEY = "declined"
 
 
 def declined_text(outcome: dict[str, Any]) -> str:
-    """The line a person reads for a ``declined`` outcome."""
-    return f"Declined: {outcome['question']}\n{outcome['not_done']}"
+    """The line a person reads for a ``declined`` outcome, with what they said beside it."""
+    said = f"\nThe person said: {outcome['comment']}" if outcome.get("comment") else ""
+    return f"Declined: {outcome['question']}\n{outcome['not_done']}{said}"
 
 
 def refusal_result(refusal: Refusal) -> ToolResult:

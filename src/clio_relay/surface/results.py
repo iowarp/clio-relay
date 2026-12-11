@@ -64,13 +64,16 @@ def text(value: dict[str, Any]) -> str:
     return json.dumps(value, indent=2, sort_keys=True, default=str)
 
 
-def _comments(view: dict[str, Any]) -> str:
-    """Quote what the person said beside their answers, so the model reads it too."""
+def _comments(view: dict[str, Any], *, besides: str | None = None) -> str:
+    """Quote what the person said beside their answers, so the model reads it too.
+
+    ``besides`` is an ask whose comment is already quoted (a decline's own).
+    """
     asks: list[dict[str, Any]] = view.get("asks") or []
     return "".join(
         f'\n\nThe person {ask["state"]} "{ask["message"]}" and said: {ask["comment"]}'
         for ask in asks
-        if ask.get("comment")
+        if ask.get("comment") and ask.get("ask_id") != besides
     )
 
 
@@ -120,13 +123,14 @@ def _sealed(view: dict[str, Any]) -> str:
 def _summary(view: dict[str, Any]) -> str:
     declined: dict[str, Any] | None = view.get("declined")
     if declined:
+        said = f"\nThe person said: {declined['comment']}" if declined.get("comment") else ""
         return (
             (
                 f"Operation {view['operation_id']} on {view['site']} was declined: "
-                f"{declined['question']}\n{declined['not_done']}"
+                f"{declined['question']}\n{declined['not_done']}{said}"
             )
             + _held(view)
-            + _comments(view)
+            + _comments(view, besides=declined.get("ask_id") if said else None)
         )
     result: dict[str, Any] = view.get("result") or {}
     end: dict[str, Any] = result.get("end") or {}

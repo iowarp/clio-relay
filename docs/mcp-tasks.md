@@ -142,6 +142,7 @@ error, with `structuredContent.declined`:
 | `question` | The question, as one sentence |
 | `not_done` | What relay therefore did not do, such as "Relay submitted nothing, so the job did not run." |
 | `use_operation_id` | Only when the person chose a live operation of the same job instead of starting another (see below): that operation |
+| `comment` | Only when the person wrote something beside the decline, such as "Hold the 4 and 8 node peers.": their words. The result text quotes it as "The person said: ..." |
 
 An operation the person declined keeps the state `cancelled`, with `error`
 null, and its job card's outcome is `declined`. Its task completes rather than
@@ -237,6 +238,13 @@ why, and the sentence leads with it: for example "JARVIS's ppl stop did not
 finish within 60 s (exit 124)". It also says how late the job saw the stop
 request when that took 10 s or more, and which packages' `stop()` had
 finished, so an agent sees the cause rather than a stop that reads clean.
+
+A clean stop whose application exits 0 reads "stopped on request, ended
+cleanly". The application ended itself, so the scheduler records a normal end
+(Slurm's COMPLETED, exit 0), and the sentence says so: a person who checks the
+scheduler's own tools sees the same end the card describes. When the
+application exits nonzero after the stop, the headline is "stopped on
+request" and `result.end.application_exit_code` gives its code.
 
 When a pipeline step fails, JARVIS's own records say so: the step's progress
 record (state `failed`, in its words, such as "semba_apps.fdtd exited with

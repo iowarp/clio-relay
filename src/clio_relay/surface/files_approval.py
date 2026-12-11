@@ -107,6 +107,7 @@ async def approve(
             f"{action} on {site.title}?",
             f"Left {path} as it was.",
             ask_id=ask.ask_id,
+            answer=ask.answer,
             site=site.id,
             path=path,
         )

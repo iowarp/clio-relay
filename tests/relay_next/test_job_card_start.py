@@ -168,7 +168,7 @@ def _record(*states: tuple[OperationState, int], **result: Any) -> OperationReco
 
 
 def test_the_card_starts_with_the_job_not_with_an_install_before_it() -> None:
-    started = job_card._started  # pyright: ignore[reportPrivateUsage]
+    started = job_card.started
     run = OperationState.RUNNING
     after_install = (
         (OperationState.QUEUED, 1),
