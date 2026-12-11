@@ -11,6 +11,9 @@ if TYPE_CHECKING:
     from clio_relay.adapters.worker.adapter import WorkerAdapter
 
 _READ_CHUNK_BYTES = 4 * 1024 * 1024
+# One 4 MiB read's whole-call deadline: a link slower than about 35 KB/s, or one
+# that stops sending, fails the call here and the download asks for it again.
+_READ_S = 120.0
 
 
 class WorkerFileAccess:
@@ -35,7 +38,9 @@ class WorkerFileAccess:
         remaining = limit
         while remaining is None or remaining > 0:
             size = _READ_CHUNK_BYTES if remaining is None else min(remaining, _READ_CHUNK_BYTES)
-            encoded = await self._call("read", {"path": path, "offset": position, "limit": size})
+            encoded = await self._call(
+                "read", {"path": path, "offset": position, "limit": size}, timeout_s=_READ_S
+            )
             chunk = base64.b64decode(encoded)
             chunks.append(chunk)
             position += len(chunk)

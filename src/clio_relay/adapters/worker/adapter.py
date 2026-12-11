@@ -1066,6 +1066,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         link: WorkerLink,
         strict: bool,
     ) -> Any:
+        from clio_relay.adapters.worker.link import CallDeadline
         from clio_relay.control_channel import ChannelDropped
 
         connection = await self._connection(link=link, strict=strict)
@@ -1083,6 +1084,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             raise Refusal(
                 RefusalReason.UNREACHABLE, f"the link to the worker dropped: {exc}"
             ) from exc
+        except CallDeadline as exc:
+            # The call's own stream is closed; the link and the calls beside it stay.
+            raise Refusal(RefusalReason.UNREACHABLE, str(exc), route=path) from exc
         except Exception as exc:
             self._drop_connection(link)
             raise Refusal(

@@ -233,6 +233,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             if plan.stop_requested_at is None:
                 plan.stop_requested_at = utc_now()
                 self._save(plan)
+            asked = plan.stop_requested_at.timestamp()
             handle = await self._handle(plan, adapter, record)
             await self._close_desktop(plan)
             if handle is None:
@@ -254,10 +255,10 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 status = await adapter.status(handle)
                 if status.state.final:
                     return await self._finish(plan, adapter, status)
-                if (window := ending_window(status, grace)) is not None:
+                if (window := ending_window(status, grace, asked)) is not None:
                     # JARVIS waits for the application and ends it after its window;
                     # a cancel now would cut the clean end the package asked for.
-                    self.notes[plan.operation_id] = stopping_line(window)
+                    self.notes[plan.operation_id] = stopping_line(window, status.control)
                     return status.model_copy(update={"message": self.notes[plan.operation_id]})
             waited = time.monotonic() - started
             if waited > grace and time.monotonic() - last_cancel > CANCEL_RETRY_S:

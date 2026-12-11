@@ -134,7 +134,10 @@ def _summary(view: dict[str, Any]) -> str:
     line = f"Operation {view['operation_id']} on {view['site']} "
     if end and OperationState(view["state"]).final:
         line += f"{end['headline']} ({view['state']}"
-        if view.get("exit_code") is not None:
+        own = end.get("application_exit_code")
+        if view.get("exit_code") is not None and own is not None and own != view["exit_code"]:
+            line += f", JARVIS's exit code {view['exit_code']}, the application's {own}"
+        elif view.get("exit_code") is not None:
             line += f", exit code {view['exit_code']}"
         line += f"). {end['sentence']}"
     elif block:
