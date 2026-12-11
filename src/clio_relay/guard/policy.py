@@ -63,9 +63,8 @@ PROCEED = (
     "site's JARVIS root holds, with their parameters. Call run with "
     "`package: {name, parameters}` instead of an executable; CLIO pins the digest the "
     "site holds of it. For a package the site does not have yet (a new one written "
-    "with the JARVIS package skill), copy its repository to the site with files and "
-    f"register it with {ADD_COMMAND}. The person reviews each package once, by its "
-    "digest, before it runs."
+    f"with the JARVIS package skill), {ADD_COMMAND}. The person reviews each package "
+    "once, by its digest, before it runs."
 )
 
 
@@ -281,8 +280,8 @@ class Guard:
                 raise Refusal(
                     RefusalReason.INPUT_MISSING,
                     f"{site.title}'s JARVIS root has no {package.name} at digest {sha256}, so "
-                    "nobody can review what would run. describe(site=...) lists what it holds; "
-                    f"add a package with {ADD_COMMAND}, then run again",
+                    "nobody can review what would run. describe(site=...) lists what it holds. "
+                    f"To add the package, {ADD_COMMAND}, and run again",
                     digest=sha256,
                     package=package.name,
                 )

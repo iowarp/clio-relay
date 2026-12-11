@@ -160,4 +160,6 @@ def test_a_plan_that_submits_a_job_does_not_say_it_runs_on_the_login_node() -> N
     assert text.startswith("Submit a resource_graph job from Ares's login node?")
     assert "not on the login node" in text
     plain = ExecPlan(kind="probe", summary="Reads a file.")
-    assert _message(site, ["cat", "x"], plain).startswith("Run a probe plan on Ares's login node?")
+    plain_text = _message(site, ["cat", "x"], plain)
+    assert plain_text.startswith("Run a command on Ares's login node?")
+    assert "sha256" not in plain_text and plain_text.endswith("- Command: cat x")

@@ -82,9 +82,10 @@ APPROVAL_META = "io.iowarp/approval"
 ASK_META = "io.iowarp.clio-relay/ask"
 """The ``_meta`` key of what surrounds every ask's short question, keyed by ask id.
 
-Each entry is ``{detail, evidence}``: the rest of the producer's text (what the
-job asks for, the command, a log path) and its evidence lines, for a host to
-show behind a disclosure. The ask's ``message`` is the question sentence only.
+Each entry is ``{detail, evidence}``: the rest of the producer's prose, and its
+line items (what the job asks for, the command, a log path) one per evidence
+line (:func:`laid_out`), for a host to show behind a disclosure. The ask's
+``message`` is the question sentence only.
 """
 
 READS_ASK_META = (ASK_META, CHOICE_META)
@@ -145,11 +146,30 @@ def _fill_choices(ask: Ask) -> None:
             choice["evidence"] = list(cast(list[str], found.get("evidence") or []))
 
 
+def laid_out(detail: str | None, evidence: Sequence[str] = ()) -> tuple[str | None, list[str]]:
+    """Return ``detail``'s prose and its line items, the line items as evidence.
+
+    A host draws the detail as running text and each evidence item on its own
+    line. A paragraph that is one sentence-like line stays in the detail; a list
+    (``- `` lines) or any paragraph of several lines (a job's nodes and walltime,
+    a command, a plan's lines) gives one evidence item per line, before
+    ``evidence``, without its ``- `` marker. A detail already laid out is kept.
+    """
+    prose: list[str] = []
+    items: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", detail or ""):
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        if len(lines) == 1 and not lines[0].startswith("- "):
+            prose.append(lines[0])
+            continue
+        items.extend(line.removeprefix("- ").strip() for line in lines)
+    return "\n\n".join(prose) or None, [item for item in (*items, *evidence) if item]
+
+
 def with_ask_context(ask: Ask, *, detail: str | None = None, evidence: Sequence[str] = ()) -> None:
-    """Set what surrounds ``ask``'s short question, under :data:`ASK_META`."""
+    """Set what surrounds ``ask``'s short question, under :data:`ASK_META` (:func:`laid_out`)."""
     entry = _ask_entry(ask)
-    entry["detail"] = detail or None
-    entry["evidence"] = [item for item in evidence if item]
+    entry["detail"], entry["evidence"] = laid_out(detail, evidence)
     _fill_choices(ask)
 
 
@@ -289,8 +309,7 @@ def with_choice_context(
     if entry is None:
         return
     entry["note"] = note or None
-    entry["detail"] = detail or None
-    entry["evidence"] = [item for item in evidence if item]
+    entry["detail"], entry["evidence"] = laid_out(detail, evidence)
     known = _ask_entry(ask)
     if not known.get("detail") and not known.get("evidence"):
         known["detail"] = entry["detail"]
