@@ -204,3 +204,47 @@ def test_a_copy_that_differs_on_the_site_is_refused(tmp_path: Path) -> None:
         assert refused.value.reason == RefusalReason.UNREACHABLE
 
     asyncio.run(scenario())
+
+
+class _Drops(_NoSum):
+    """File access whose link drops once, at one read offset."""
+
+    def __init__(self, inner: LocalFileAccess, drop_at: int) -> None:
+        super().__init__(inner)
+        self.drop_at: int | None = drop_at
+        self.offsets: list[int] = []
+
+    async def read(self, path: str, *, offset: int = 0, limit: int | None = None) -> bytes:
+        self.offsets.append(offset)
+        if offset == self.drop_at:
+            self.drop_at = None
+            raise Refusal(RefusalReason.INVALID_ARGUMENTS, "the link dropped")
+        return await self.inner.read(path, offset=offset, limit=limit)
+
+
+def test_a_download_cut_short_resumes_from_its_part(tmp_path: Path) -> None:
+    """The part and its note stay; the same call goes on from the last whole chunk."""
+    store = ContentStore(tmp_path / "cas")
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "x.bin").write_bytes(b"0123456789abcdefghij")
+    access = _Drops(LocalFileAccess(site, store), drop_at=10)
+    target = tmp_path / "back.bin"
+
+    async def scenario() -> None:
+        with pytest.raises(Refusal) as cut:
+            await download(access, "x.bin", str(target), overwrite=False)  # pyright: ignore[reportArgumentType]
+        assert cut.value.data["resume_at"] == 10
+        assert "10 of 20 bytes are kept" in cut.value.message
+        part = Path(cut.value.data["part"])
+        assert part.read_bytes() == b"0123456789"
+        with part.open("ab") as handle:
+            handle.write(b"ab")  # a write cut off part way is read again
+        got = await download(access, "x.bin", str(target), overwrite=False)  # pyright: ignore[reportArgumentType]
+        assert got["resumed_at"] == 10
+        assert got["sha256"] == hashlib.sha256(b"0123456789abcdefghij").hexdigest()
+        assert access.offsets == [0, 5, 10, 10, 15, 20]
+        assert target.read_bytes() == b"0123456789abcdefghij"
+        assert not part.exists() and not part.with_name(part.name + ".json").exists()
+
+    asyncio.run(scenario())

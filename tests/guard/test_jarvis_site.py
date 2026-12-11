@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -306,12 +307,57 @@ def test_a_stop_that_did_not_finish_is_not_a_clean_stop() -> None:
     }
     end = endings.ending(JobStatus(state=JobState.CANCELLED, control=control), asked)
     assert end["stop_fault"] == "JARVIS's ppl stop did not finish within 60 s (exit 124)"
-    assert "18 s after it was written" in end["sentence"]
+    assert "after it was written" not in end["sentence"]
     assert "before any package's stop() finished" in end["sentence"]
     clean = dict(control, termination={"reason": "stop_request", "stop_return_code": 0})
     assert endings.ending(JobStatus(state=JobState.CANCELLED, control=clean), asked)["how"] == (
         "stopped"
     )
+
+
+def test_a_cancel_reads_as_a_cancel_whatever_the_compute_clock_says() -> None:
+    # Copper 31544: relay asked at 17:13:23 (login clock); the compute node's clock
+    # ran ~106 s behind, so the job saw it at 17:11:38 and ended at 17:11:56.
+    asked = {"at": "2026-12-10T17:13:23Z", "why": "cancel"}
+    control: dict[str, Any] = {
+        "stop_request": {"status": "accepted", "requested_at": "2026-12-10T17:13:23.72Z"},
+        "termination": {
+            "reason": "stop_request",
+            "signal": "TERM",
+            "seen_lag_s": -105.0,
+            "received_at": "2026-12-10T17:11:38Z",
+            "stop_return_code": 0,
+            "child_ended": "on_its_own",
+            "child_return_code": 1,
+            "stopped_at": "2026-12-10T17:11:56Z",
+        },
+        "stopped": {
+            "sentence": "Stopped on request (asked at 2026-12-10T17:13:23.72Z). "
+            "It ended on its own by 2026-12-10T17:11:56Z.",
+            "ended": "on_its_own",
+            "progress": [{"package_id": "copper_qe", "current": 12, "unit": "steps"}],
+            "checkpoint": {
+                "reported": True,
+                "after_request": False,
+                "last": {"location": "qe-case/scratch", "at": "2026-12-10T17:11:50Z"},
+            },
+        },
+    }
+    end = endings.ending(JobStatus(state=JobState.COMPLETED, exit_code=0, control=control), asked)
+    assert end["how"] == "stopped" and end["headline"] == endings.CANCELLED_ON_REQUEST
+    assert end["application_exit_code"] == 1 and end["exit_code"] == 0
+    said = end["sentence"]
+    assert said.startswith("It was cancelled on request: relay asked it to end at")
+    assert "ended on its own" not in said and "by 2026-12-10T17:11:56Z" not in said
+    assert "ended without a signal from JARVIS with code 1, 18 s after the job saw" in said
+    assert "copper_qe reached 12 steps." in said
+    assert "checkpoint after it saw the request: qe-case/scratch" in said
+    # A package's stop window is laid on relay's own clock from relay's ask.
+    window = {"until_epoch": 1_000_090.0, "packages": {"view": {"within_s": 90.0}}}
+    late = {"termination": {"received_at": "1970-01-12T13:46:40Z", "stop_window": window}}
+    running = JobStatus(state=JobState.RUNNING, control=late)
+    assert endings.ending_window(running, 30.0, time.time()) is not None
+    assert endings.ending_window(running, 30.0, time.time() - 121.0) is None
 
 
 def test_only_decisions_jarvis_replayed_are_applied() -> None:

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.2 (unreleased)
 
 ### Changed
 
@@ -39,6 +39,26 @@
   never started (the connection never opened, or its launcher failed) says that
   nothing ran, with the new cause `not_started`, instead of "lost during ... may
   have run in part".
+- A download over a worker link can no longer hang. Each call to the worker has
+  one deadline for the whole answer, not one per read, so an answer that
+  trickles in ends at the deadline. Only that call's stream closes; the link
+  and the calls beside it carry on. A chunk that misses its deadline is asked
+  for again, up to three times, then the download refuses with `unreachable`
+  and says how many bytes it kept. The same download called again resumes from
+  its `.relay-part` while the site's file is unchanged, and its result carries
+  `resumed_at`. A second download to the same target at once is refused. The
+  `files` tool reports a transfer's progress about every five seconds. This is
+  the same on every link: ssh, frp stcp and frp xtcp.
+- A download from a worker site is checked against the site's own SHA-256 of
+  the file (`verified: site`), as over ssh, instead of by its size alone. A
+  worker from before this release still answers, checked by size.
+- How a job ended no longer compares the clocks of different hosts. The compute
+  node's clock can be minutes off the login node's and relay's, so "ended on
+  its own by T" could name a time before the cancel was asked. Relay now reads
+  the ending from the order of events and from times on one clock: a job relay
+  cancelled reads "cancelled on request", says how long after the job saw the
+  request it stopped, and gives both JARVIS's exit code and the application's
+  when they differ. The wait for a stop is timed on relay's own clock.
 
 ## 2.0.1 (2026-12-08)
 

@@ -61,11 +61,24 @@ reads one back to check it.
   the agent's.
 - `verified` says how the copy was checked. `site` means the site hashed the
   file where it is (ssh runs `sha256sum` or `shasum -a 256`, local hashes it in
-  place). `read_back` means the site cannot hash, so relay read the upload back
-  and hashed it. `size` means a download was checked by its size alone. A copy
-  that does not match refuses with `unreachable` and asks for it again.
+  place, a worker hashes it on the site). `read_back` means the site cannot
+  hash, so relay read the upload back and hashed it. `size` means a download
+  was checked by its size alone. A copy that does not match refuses with
+  `unreachable` and asks for it again.
 - A download writes `<local_path>.relay-part` next to the target and moves it
-  into place only after the check, so a failed one leaves no partial file.
+  into place only after the check, so the target never holds a partial file.
+  A download that stops part way keeps the part, with a note beside it
+  (`<local_path>.relay-part.json`) naming the site file's path, size and change
+  time. Its refusal says how many bytes are kept. The same download called
+  again resumes from the last whole chunk while the site's file is unchanged,
+  and its result carries `resumed_at`; otherwise it starts from nothing. A copy
+  that fails the check drops the part. A second download to the same target
+  while one runs refuses with `invalid_arguments`.
+- Each call to the site has one deadline for the whole call, not per read. A
+  chunk that does not arrive in time is asked for again, up to three times,
+  then the download refuses with `unreachable` instead of waiting forever.
+  Other calls on the same link carry on. A download reports its progress about
+  every five seconds to a client that asked for progress.
 - On a guarded site, an upload that replaces a file asks the person first, as
   a replacing `write` does.
 - Relay opens `local_path` with its own process's permissions. A host that
@@ -96,7 +109,7 @@ asked for.
 | Direction | Where to resume |
 | --- | --- |
 | Upload | `stat` on `<path>.relay-part` gives its size, which is the next offset. A chunk at any other offset refuses, and its `resume_at` names the right one. Starting again at offset 0 throws the part away. |
-| Download | The client knows how many bytes it holds; it reads again from there. |
+| Download | By path: call the same download again; it resumes from its part. By `read`: the client knows how many bytes it holds; it reads again from there. |
 
 ## What site clean removes
 

@@ -1075,7 +1075,7 @@ def _control_message(control: Mapping[str, Any] | None, state: JobState) -> str 
     if cancel:
         return "cancelling: jarvis execution cancel asked the scheduler to end the job"
     if stop and (window := stop_window(control)) is not None:
-        return stopping_line(window)
+        return stopping_line(window, control)
     if stop:
         return "stopping: jarvis execution stop sent TERM, and JARVIS runs ppl stop"
     return None

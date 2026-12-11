@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol, runtime_checkable
 
 from clio_relay.jobs.file_rules import CHUNK_BYTES, PART_SUFFIX
-from clio_relay.jobs.handles import FileAccess
+from clio_relay.jobs.handles import FileAccess, FileEntry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 Progress = Callable[[int, int | None], Awaitable[None]]
@@ -158,10 +159,64 @@ def _check_target(target: Path, overwrite: bool) -> Path:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + PART_SUFFIX)
-        part.open("wb").close()
+        part.open("ab").close()
     except PermissionError as error:
         raise _unreadable(target, error) from error
     return part
+
+
+def _source_of(entry: FileEntry) -> dict[str, Any]:
+    """What a part copies: the site's file as it was when the part was started."""
+    modified = entry.modified.isoformat() if entry.modified else None
+    return {"path": entry.path, "size": entry.size, "modified": modified}
+
+
+def _resume_from(part: Path, source: dict[str, Any], chunk: int) -> tuple[int, Any]:
+    """The bytes a part already holds of ``source``, and their running hash.
+
+    A part resumes only when its note names the same site file, size and change
+    time; otherwise it starts again from nothing. It resumes at a whole chunk,
+    so a write cut off part way is read again.
+    """
+    note = part.with_name(part.name + _NOTE)
+    digest = hashlib.sha256()
+    try:
+        kept = json.loads(note.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = None
+    held = part.stat().st_size
+    if kept != source or not held or source.get("size") is None:
+        with part.open("wb"):
+            pass
+        note.write_text(json.dumps(source), encoding="utf-8")
+        return 0, digest
+    resume = min(held, int(source["size"])) // chunk * chunk
+    with part.open("r+b") as handle:
+        handle.truncate(resume)
+        while handle.tell() < resume:
+            digest.update(handle.read(min(chunk, resume - handle.tell())))
+    return resume, digest
+
+
+def _forget_part(part: Path) -> None:
+    part.unlink(missing_ok=True)
+    part.with_name(part.name + _NOTE).unlink(missing_ok=True)
+
+
+_NOTE = ".json"
+_DOWNLOADING: set[Path] = set()
+_READ_TRIES = 3
+
+
+async def _read_chunk(access: FileAccess, path: str, offset: int, chunk: int) -> bytes:
+    """One chunk, tried again when the site does not answer in time or the link drops."""
+    for attempt in range(_READ_TRIES):
+        try:
+            return await access.read(path, offset=offset, limit=chunk)
+        except Refusal as refusal:
+            if refusal.reason is not RefusalReason.UNREACHABLE or attempt + 1 == _READ_TRIES:
+                raise
+    raise AssertionError("unreachable")
 
 
 async def download(
@@ -172,19 +227,48 @@ async def download(
     overwrite: bool,
     progress: Progress | None = None,
 ) -> dict[str, Any]:
-    """Copy ``path`` on the site to a file on the relay host, checked against the site's hash."""
+    """Copy ``path`` on the site to a file on the relay host, checked against the site's hash.
+
+    The bytes land in ``<target>.relay-part`` first. A download that fails keeps
+    the part, and the same download later resumes from it while the site's file
+    is unchanged. Two downloads to one target at once are refused.
+    """
     target = local_path(target_path)
     entry = await access.stat(path)
     if entry.kind != "file":
         raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"{path} is not a file", path=path)
+    key = target.resolve()
+    if key in _DOWNLOADING:
+        raise Refusal(
+            RefusalReason.INVALID_ARGUMENTS,
+            f"a download to {target} is already running; wait for it to finish",
+            local_path=str(target),
+        )
+    _DOWNLOADING.add(key)
+    try:
+        return await _download(access, path, target, entry, overwrite, progress)
+    finally:
+        _DOWNLOADING.discard(key)
+
+
+async def _download(
+    access: FileAccess,
+    path: str,
+    target: Path,
+    entry: FileEntry,
+    overwrite: bool,
+    progress: Progress | None,
+) -> dict[str, Any]:
     part = await asyncio.to_thread(_check_target, target, overwrite)
     chunk = chunk_size(access)
-    digest = hashlib.sha256()
-    offset = 0
+    offset, digest = await asyncio.to_thread(_resume_from, part, _source_of(entry), chunk)
+    resumed = offset
+    if progress is not None and offset:
+        await progress(offset, entry.size)
     try:
-        with part.open("wb") as handle:
+        with part.open("ab") as handle:
             while True:
-                data = await access.read(path, offset=offset, limit=chunk)
+                data = await _read_chunk(access, path, offset, chunk)
                 await asyncio.to_thread(handle.write, data)
                 digest.update(data)
                 offset += len(data)
@@ -192,26 +276,36 @@ async def download(
                     await progress(offset, entry.size)
                 if len(data) < chunk:
                     break
-        got = digest.hexdigest()
-        found: str | None = None
-        how = "size"
-        if isinstance(access, SiteChecksum):
-            found = await access.sha256(path)
-            how = "site" if found else how
-        if (found and found.lower() != got) or (not found and offset != entry.size):
-            raise Refusal(
-                RefusalReason.UNREACHABLE,
-                f"the copy of {path} does not match the site's; download it again",
-                path=path,
-                local_path=str(target),
-            )
-        await asyncio.to_thread(os.replace, part, target)
-    finally:
-        part.unlink(missing_ok=True)
-    return {
+    except Refusal as refusal:
+        raise Refusal(
+            refusal.reason,
+            f"{refusal.message.rstrip('.')}. {offset} of {entry.size} bytes are kept in {part}; "
+            "the same download resumes from there while the site's file is unchanged",
+            **{**refusal.data, "resume_at": offset, "part": str(part)},
+        ) from refusal
+    got = digest.hexdigest()
+    found: str | None = None
+    how = "size"
+    if isinstance(access, SiteChecksum):
+        found = await access.sha256(path)
+        how = "site" if found else how
+    if (found and found.lower() != got) or (not found and offset != entry.size):
+        await asyncio.to_thread(_forget_part, part)
+        raise Refusal(
+            RefusalReason.UNREACHABLE,
+            f"the copy of {path} does not match the site's; download it again",
+            path=path,
+            local_path=str(target),
+        )
+    await asyncio.to_thread(os.replace, part, target)
+    await asyncio.to_thread(_forget_part, part)
+    moved: dict[str, Any] = {
         "path": entry.path,
         "local_path": str(target),
         "size": offset,
         "sha256": got,
         "verified": how,
     }
+    if resumed:
+        moved["resumed_at"] = resumed
+    return moved

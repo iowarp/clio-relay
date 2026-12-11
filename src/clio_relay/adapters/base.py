@@ -595,19 +595,22 @@ class BaseAdapter[ConfigT: BaseModel]:
         waits for it, capped by the job's own limit, and the status says so.
         """
         try:
+            asked = time.time()
             status = await self.stop(handle)
             deadline = time.monotonic() + STOP_WAIT_S
             while not status.state.final and time.monotonic() < deadline:
-                if (window := ending_window(status, STOP_WAIT_S)) is not None:
-                    return status.model_copy(update={"message": stopping_line(window)})
+                if (window := ending_window(status, STOP_WAIT_S, asked)) is not None:
+                    return status.model_copy(
+                        update={"message": stopping_line(window, status.control)}
+                    )
                 await asyncio.sleep(2.0)
                 status = await self.status(handle)
         except Refusal:
             return await self.cancel(handle)
         if status.state.final:
             return status
-        if (window := ending_window(status, STOP_WAIT_S)) is not None:
-            return status.model_copy(update={"message": stopping_line(window)})
+        if (window := ending_window(status, STOP_WAIT_S, asked)) is not None:
+            return status.model_copy(update={"message": stopping_line(window, status.control)})
         return await self.cancel(handle)
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:

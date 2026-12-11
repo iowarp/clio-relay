@@ -15,12 +15,21 @@ with ``stop_fault`` saying why; it never reads as a clean stop.
 The scheduler's end state decides first, relay's and JARVIS's records of a
 request next, then the job's state and exit code. Nothing is read from log
 text; the scheduler's and JARVIS's own words pass through as they said them.
+
+Three clocks meet here: relay's, the login node's (where a stop request is
+written) and the compute node's (where the job records what it saw). They can
+be minutes apart, so a sentence never sets a time from one clock against a
+time from another. Relay's own request carries relay's time; what the job did
+is told in its order of events, with a duration only between two times the job
+itself recorded. A relay cancel reads as a cancel, and the application's own
+exit code is said beside JARVIS's.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from clio_relay.jobs.handles import JobState, JobStatus
@@ -61,8 +70,8 @@ _CAUSE_WORDS = {
     "boot_failure": "a node that failed to boot",
 }
 _PROVIDERS = {"slurm": "Slurm", "pbs": "PBS", "lsf": "LSF", "flux": "Flux", "tapis": "Tapis"}
-#: A stop request the job saw this many seconds after it was written is worth saying
-SEEN_LAG_S = 10.0
+#: The headline of a job relay's cancel ended through its clean stop
+CANCELLED_ON_REQUEST = "cancelled on request"
 HEADLINES: dict[str, str] = {
     "stopped": "stopped on request",
     "time_limit": "ended at its time limit",
@@ -215,20 +224,34 @@ def ending(
         how = "failed"
     stopped = _dict(control.get("stopped")) if how == "stopped" or fault else {}
     sentence = _sentence(how, status, requested, asked, scheduler, termination, stopped, fault)
-    step = failed_step(status, recorded_progress) if how == "failed" and not fault else None
-    if step is not None:
+    step = (
+        failed_step(status, recorded_progress)
+        if how in ("failed", "stopped") and not fault
+        else None
+    )
+    if step is not None and how == "failed":
         sentence = f"{_step_said(step, status.message)} {sentence}"
+    elif step is not None:
+        sentence += f" {_step_said(step, None).replace('Its step', 'As it stopped, its step', 1)}"
+    headline = "did not stop cleanly" if fault else HEADLINES[how]
+    if how == "stopped" and _cancelled_by_relay(requested):
+        headline = CANCELLED_ON_REQUEST
     return {
         "how": how,
-        "headline": "did not stop cleanly" if fault else HEADLINES[how],
+        "headline": headline,
         "sentence": sentence,
         "requested": requested,
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
         "exit_code": status.exit_code,
+        "application_exit_code": _code(termination.get("child_return_code")),
         "failed_step": step,
         "stop_fault": fault,
     }
+
+
+def _cancelled_by_relay(requested: Mapping[str, Any] | None) -> bool:
+    return bool(requested) and (requested or {}).get("why") == "cancel"
 
 
 def stop_fault(control: Mapping[str, Any]) -> str | None:
@@ -286,8 +309,7 @@ def _sentence(
     code = status.exit_code
     parts: list[str] = []
     if fault:
-        own = bool(stopped and stopped.get("sentence"))
-        parts.append("It did not stop cleanly." if own else f"It did not stop cleanly: {fault}.")
+        parts.append(f"It did not stop cleanly: {fault}.")
         if requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
             parts.append(f"It had been asked to end at {requested.get('at')}{why}.")
@@ -302,7 +324,12 @@ def _sentence(
         if requested:
             parts.append(f"It had also been asked to end at {requested.get('at')}.")
     elif how == "stopped":
-        if requested:
+        if requested and _cancelled_by_relay(requested):
+            parts.append(
+                f"It was cancelled on request: relay asked it to end at {requested.get('at')}, "
+                "and it ended through JARVIS's clean stop."
+            )
+        elif requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
             parts.append(
                 f"It stopped on request: it was asked to end at {requested.get('at')}{why}."
@@ -334,10 +361,10 @@ def _sentence(
                 f"It had been asked to end at {requested.get('at')}; "
                 "nothing on record shows that request ended it."
             )
-    if stopped and stopped.get("sentence"):
-        parts.append(f"JARVIS says: {str(stopped['sentence']).rstrip('.')}.")
-    elif jarvis := _jarvis_said(termination):
+    if jarvis := _jarvis_said(termination):
         parts.append(jarvis)
+    if stopped:
+        parts.extend(_stop_reached(stopped, termination))
     return " ".join(parts)
 
 
@@ -369,9 +396,6 @@ def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
         "scheduler": "a signal from the scheduler",
     }.get(str(reason), str(reason))
     line = f"JARVIS received {got}" + (f" (SIG{signal})" if signal else "")
-    lag = termination.get("seen_lag_s")
-    if isinstance(lag, int | float) and not isinstance(lag, bool) and lag >= SEEN_LAG_S:
-        line += f" {_seconds(lag)} s after it was written"
     if (rc := termination.get("stop_return_code")) is not None:
         if termination.get("stop_timed_out"):
             limit = termination.get("stop_timeout")
@@ -390,12 +414,15 @@ def _jarvis_said(termination: Mapping[str, Any]) -> str | None:
     child_rc = termination.get("child_return_code")
     if ended:
         line += {
-            "on_its_own": ", and the application ended on its own",
-            "after_term": ", and the application ended after TERM",
-            "after_kill": ", and the application was killed",
+            "on_its_own": ", and the application then ended without a signal from JARVIS",
+            "after_term": ", and the application ended after JARVIS sent it TERM",
+            "after_kill": ", and JARVIS killed the application",
         }.get(str(ended), f", and the application ended ({ended})")
         if child_rc is not None:
             line += f" with code {child_rc}"
+        took = _between(termination.get("received_at"), termination.get("stopped_at"))
+        if took is not None:
+            line += f", {_seconds(round(took))} s after the job saw the request"
         if termination.get("child_reaped") is False:
             line += ", though it was still running after KILL when JARVIS last looked"
     elif termination.get("stop_return_code") is None:
@@ -426,26 +453,56 @@ def stop_window(control: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return window
 
 
-def ending_window(status: JobStatus, grace_s: float) -> dict[str, Any] | None:
+def ending_window(status: JobStatus, grace_s: float, asked_at: float) -> dict[str, Any] | None:
     """The job's live stop window, while its deadline plus ``grace_s`` has not passed.
 
+    ``asked_at`` is relay's own time (epoch seconds) of the stop request. The
+    window's length is measured on the job's clock alone (from when the job saw
+    the request to the end its packages declared), then laid on relay's clock
+    from ``asked_at``: a compute node's clock is never compared with relay's.
     Past that, JARVIS's own escalation has not ended the job, and a caller's
     usual cancel applies again.
     """
     window = stop_window(status.control)
-    if window is None or time.time() > float(window["until_epoch"]) + grace_s:
+    if window is None:
+        return None
+    span = window_span(window, _dict(_dict(status.control).get("termination")))
+    if span is None or time.time() > asked_at + span + grace_s:
         return None
     return window
 
 
-def stopping_line(window: Mapping[str, Any]) -> str:
-    """Say that the application is ending and by when, in the package's own reasons."""
+def window_span(window: Mapping[str, Any], termination: Mapping[str, Any]) -> float | None:
+    """Seconds from the job seeing the stop request to the end its packages declared.
+
+    Both ends are the job's own times, so the span holds whatever the job's clock
+    says against relay's. Without the job's receipt time, the longest window a
+    package declared stands in.
+    """
+    until = window.get("until_epoch")
+    seen = _epoch(termination.get("received_at"))
+    if isinstance(until, int | float) and not isinstance(until, bool) and seen is not None:
+        return max(0.0, float(until) - seen)
+    spans = [
+        float(within)
+        for declared in _dict(window.get("packages")).values()
+        if isinstance(within := _dict(declared).get("within_s"), int | float)
+        and not isinstance(within, bool)
+    ]
+    return max(spans) if spans else None
+
+
+def stopping_line(window: Mapping[str, Any], control: Mapping[str, Any] | None) -> str:
+    """Say that the application is ending and within how long, in the package's own reasons."""
+    termination = _dict(_dict(control).get("termination"))
     named: list[str] = []
     for package, declared in sorted(_dict(window.get("packages")).items()):
         reason = _dict(declared).get("reason")
         named.append(f"{package}" + (f" ({reason})" if reason else ""))
     who = ", ".join(named) or "the application"
-    return f"stopping: {who} said it ends by {window.get('until')}; JARVIS waits for it"
+    span = window_span(window, termination)
+    within = f"within {_seconds(round(span))} s of seeing the request" if span is not None else ""
+    return f"stopping: {who} said it ends {within or 'after a clean stop'}; JARVIS waits for it"
 
 
 def _jarvis_request(control: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]] | None:
@@ -458,6 +515,79 @@ def _jarvis_request(control: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]
 
 def _seconds(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
+def _epoch(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        found = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (found if found.tzinfo else found.replace(tzinfo=UTC)).timestamp()
+
+
+def _between(start: object, end: object) -> float | None:
+    """Seconds between two times one clock wrote, or None."""
+    first, last = _epoch(start), _epoch(end)
+    return None if first is None or last is None or last < first else last - first
+
+
+def _code(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _amount(value: object) -> str:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return _seconds(value)
+    return str(value)
+
+
+def _stop_reached(stopped: Mapping[str, Any], termination: Mapping[str, Any]) -> list[str]:
+    """How far the application got through its stop, from JARVIS's structured record.
+
+    JARVIS's own sentence sets the login node's request time against the job's
+    clock; this one compares the job's times only with each other.
+    """
+    parts: list[str] = []
+    window = _dict(stopped.get("stop_window"))
+    for package, declared in sorted(_dict(window.get("packages")).items()):
+        within = _dict(declared).get("within_s")
+        if isinstance(within, int | float) and not isinstance(within, bool):
+            reason = _dict(declared).get("reason")
+            parts.append(
+                f"{package} said it would end within {_seconds(round(within, 1))} s"
+                + (f" ({reason})." if reason else ".")
+            )
+    if stopped.get("ended") == "cancelled":
+        parts.append("It was cancelled before it ended through its own stop.")
+    for got in cast(list[Any], stopped.get("progress") or []):
+        got = _dict(got)
+        if not got.get("package_id") or got.get("current") is None:
+            continue
+        line = f"{got['package_id']} reached {_amount(got['current'])}"
+        if got.get("total") is not None:
+            line += f" of {_amount(got['total'])}"
+        parts.append(line + (f" {got['unit']}." if got.get("unit") else "."))
+    checkpoint = _dict(stopped.get("checkpoint"))
+    if checkpoint.get("reported") is False:
+        parts.append("No package reports checkpoints, so nothing says a final one was written.")
+    elif checkpoint.get("reported"):
+        last = _dict(checkpoint.get("last"))
+        where = last.get("location") or last.get("logical_name") or "a checkpoint"
+        after = _between(termination.get("received_at"), last.get("at"))
+        if after is not None:
+            parts.append(
+                f"It wrote a checkpoint after it saw the request: {where} at {last['at']}."
+            )
+        elif _epoch(termination.get("received_at")) is not None and _epoch(last.get("at")):
+            parts.append(
+                f"It wrote no checkpoint after it saw the request; the last is {where} "
+                f"at {last.get('at')}."
+            )
+        else:
+            parts.append(f"Its last checkpoint is {where} at {last.get('at')}.")
+    return parts
 
 
 def _dict(value: object) -> dict[str, Any]:

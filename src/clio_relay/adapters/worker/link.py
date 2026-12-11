@@ -72,6 +72,17 @@ class WorkerOutdated(RelayError):
     """The worker was placed by an older relay and has to be placed again."""
 
 
+class CallDeadline(RelayError):
+    """One call's answer did not arrive in full within its whole-call deadline.
+
+    Only the call's own stream is closed: the link and the calls beside it on
+    other streams carry on, so a caller may try the call again.
+    """
+
+
+_BODY_READ_BYTES: Final = 256 * 1024
+
+
 _NOT_CODE = {"__pycache__", "_build_info.json"}
 
 
@@ -264,8 +275,19 @@ class WorkerConnection:
         body: dict[str, object] | None = None,
         response_timeout_seconds: float | None = None,
     ) -> object:
-        """Send one authenticated JSON request over the link and return its answer."""
+        """Send one authenticated JSON request over the link and return its answer.
+
+        ``response_timeout_seconds`` bounds the whole call, from sending the request
+        to the answer's last byte, not each read: an answer that trickles in raises
+        :class:`CallDeadline` at the deadline instead of holding the caller.
+        """
         stream = self._take_stream()
+        deadline = (
+            None
+            if response_timeout_seconds is None
+            else time.monotonic() + response_timeout_seconds
+        )
+        label = f"{method} {path}"
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {self._api_token}",
@@ -278,11 +300,15 @@ class WorkerConnection:
             headers["Content-Type"] = "application/json"
         keep = False
         try:
-            if stream.sock is not None:
-                stream.sock.settimeout(response_timeout_seconds)
+            _arm(stream, deadline, label, response_timeout_seconds)
             stream.request(method, path, body=payload, headers=headers)
+            _arm(stream, deadline, label, response_timeout_seconds)
             response = stream.getresponse()
-            document = _read_json(response, label=f"{method} {path}")
+            document = _read_json(
+                response,
+                label=label,
+                arm=lambda: _arm(stream, deadline, label, response_timeout_seconds),
+            )
             keep = not response.will_close
             if not 200 <= response.status < 300:
                 detail = json.dumps(document, ensure_ascii=False)[:2_000]
@@ -290,6 +316,12 @@ class WorkerConnection:
                     f"the worker answered {method} {path} with {response.status}: {detail}"
                 )
             return document
+        except CallDeadline:
+            keep = False
+            raise
+        except TimeoutError as exc:
+            keep = False
+            raise _missed(label, response_timeout_seconds) from exc
         except (OSError, http.client.HTTPException) as exc:
             keep = False
             if not self.connected:
@@ -372,8 +404,46 @@ def _healthy(endpoint: ChannelEndpoint, timeout_s: float) -> None:
         stream.close()
 
 
-def _read_json(response: http.client.HTTPResponse, *, label: str) -> object:
-    data = response.read(MAX_RESPONSE_BYTES + 1)
+def _arm(
+    stream: http.client.HTTPConnection,
+    deadline: float | None,
+    label: str,
+    budget: float | None,
+) -> None:
+    """Give the stream's next reads what is left of the call's deadline, or raise."""
+    if deadline is None or stream.sock is None:
+        return
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _missed(label, budget)
+    stream.sock.settimeout(left)
+
+
+def _missed(label: str, budget: float | None) -> CallDeadline:
+    within = f" within {budget:g} s" if budget is not None else ""
+    return CallDeadline(
+        f"the worker's answer to {label} did not arrive in full{within}; the link is "
+        "still up, and only this call's stream was closed, so the call can be tried again"
+    )
+
+
+def _read_json(
+    response: http.client.HTTPResponse,
+    *,
+    label: str,
+    arm: Callable[[], None] | None = None,
+) -> object:
+    parts: list[bytes] = []
+    got = 0
+    while got <= MAX_RESPONSE_BYTES:
+        if arm is not None:
+            arm()
+        part = response.read(min(_BODY_READ_BYTES, MAX_RESPONSE_BYTES + 1 - got))
+        if not part:
+            break
+        parts.append(part)
+        got += len(part)
+    data = b"".join(parts)
     if len(data) > MAX_RESPONSE_BYTES:
         raise RelayError(f"the worker's {label} answer is over {MAX_RESPONSE_BYTES} bytes")
     try:
