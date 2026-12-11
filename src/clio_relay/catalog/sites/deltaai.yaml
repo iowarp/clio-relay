@@ -22,6 +22,6 @@ defaults:
 skill: ncsa-deltaai
 source: https://docs.ncsa.illinois.edu/systems/deltaai/en/latest/
 description: >-
-  NCSA's AI system with four NVIDIA GH200 superchips per node, under Slurm. CLIO
-  reaches it through NCSA's DeltaAI Globus Compute multi-user endpoint. Set your
+  NCSA's AI system with four NVIDIA GH200 superchips per node, under Slurm. It
+  is reached through NCSA's DeltaAI Globus Compute multi-user endpoint. Set your
   allocation, which ends in -dtai-gh, in defaults.account.

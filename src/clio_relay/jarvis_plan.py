@@ -168,8 +168,8 @@ def planned(exit_code: int | str | None, output: str) -> dict[str, Any] | None:
 
 
 NO_PLAN_ASKS = (
-    "CLIO asked the person nothing and submitted nothing: a yes submits the plan the "
-    "person saw, so CLIO raises no approval without one. Call again once JARVIS plans it"
+    "Nobody was asked and nothing was submitted: a yes submits the plan the person saw, "
+    "so no approval is raised without one. Call again once JARVIS plans it"
 )
 
 

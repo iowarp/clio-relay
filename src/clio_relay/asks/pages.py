@@ -230,9 +230,9 @@ def outcome(ask: Ask, ended: str | None = None) -> tuple[str, str] | None:
     still open: relay no longer waits on that ask.
     """
     if ask.state == "declined":
-        return "Declined", "Declined. CLIO will not go ahead."
+        return "Declined", "Declined. The work will not go ahead."
     if ask.state == "cancelled":
-        return "Stopped", "Stopped before it was answered. CLIO will not go ahead."
+        return "Stopped", "Stopped before it was answered. The work will not go ahead."
     if ask.kind == "url" and ask.completed_at is not None:
         return "Signed in", "Signed in. You can close this page."
     if ask.state == "accepted" and ask.kind != "url":
@@ -247,7 +247,7 @@ def outcome(ask: Ask, ended: str | None = None) -> tuple[str, str] | None:
     if ended is not None:
         return (
             "Stopped",
-            f"Stopped. The operation this was for is {ended}, so CLIO no longer needs it.",
+            f"Stopped. The operation this was for is {ended}, so it is no longer needed.",
         )
     return None
 

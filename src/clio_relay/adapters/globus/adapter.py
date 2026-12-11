@@ -77,7 +77,7 @@ class UserConfigKeys(BaseModel):
 
 
 class StartConfig(BaseModel):
-    """How CLIO starts the person's own endpoint when it is offline."""
+    """How the person's own endpoint is started when it is offline."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -131,14 +131,14 @@ class GlobusConfig(BaseModel):
         default="/~/", description="Directory on the collection that relative paths start from"
     )
     local_collection: str | None = Field(
-        default=None, pattern=UUID_PATTERN, description="A collection on the machine CLIO runs on"
+        default=None, pattern=UUID_PATTERN, description="A collection on this computer"
     )
     local_path: str | None = Field(
         default=None, description="Path of local_dir as that collection shows it"
     )
     local_dir: str | None = Field(
         default=None,
-        description="Directory on the machine CLIO runs on that the local collection shares",
+        description="Directory on this computer that the local collection shares",
     )
     start: StartConfig | None = Field(
         default=None, description="Start the person's own endpoint when it is offline"
@@ -225,7 +225,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
     def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider="globus",
-            message="Sign in to Globus so CLIO can use the site's Compute endpoint and collection",
+            message="Sign in to Globus to use the site's Compute endpoint and collection",
             reason="your earlier Globus sign-in has expired" if state == "expired" else None,
         )
 

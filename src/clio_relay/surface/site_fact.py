@@ -109,9 +109,9 @@ def describe_proposal(planned: dict[str, Any]) -> str:
     return (
         f"Record that {planned['key']} is {json.dumps(planned['value'])} for node "
         f"{planned['node']} on {planned['site']}? {planned['measured_by']} measured it"
-        f"{when} with: {planned['method']}.{why} CLIO writes it, with this provenance, "
-        "into the site's resource graph, and describe returns it from then on. CLIO changes "
-        "no placement and excludes no node.\n\n"
+        f"{when} with: {planned['method']}.{why} It is written, with this provenance, "
+        "into the site's resource graph, and describe returns it from then on. No placement "
+        "changes and no node is excluded.\n\n"
         f"Evidence, as given:\n{planned['evidence']}"
     )
 
@@ -120,8 +120,8 @@ def _meanings(planned: dict[str, Any]) -> tuple[str, str, str]:
     node, site = planned["node"], planned["site"]
     return (
         f"Record a fact about {node}",
-        f"CLIO records {planned['key']} for {node} in {site}'s resource graph.",
-        f"CLIO records nothing about {node}.",
+        f"Records {planned['key']} for {node} in {site}'s resource graph.",
+        f"Records nothing about {node}.",
     )
 
 
@@ -160,7 +160,7 @@ async def _approve(service: RelayService, planned: dict[str, Any]) -> Ask:
         exec_plan.used(service, ask)
         raise declined(
             split_question(ask.message)[0],
-            f"CLIO recorded nothing about {planned['node']} on {planned['site']}.",
+            f"Recorded nothing about {planned['node']} on {planned['site']}.",
             ask_id=ask.ask_id,
             site=planned["site"],
         )
@@ -178,8 +178,8 @@ async def _jarvis_argv(service: RelayService, site: SiteEntry) -> list[str]:
     except Exception as error:  # noqa: BLE001 - reported to the agent as a typed refusal
         raise Refusal(
             RefusalReason.UNREACHABLE,
-            f"CLIO could not describe {site.id} now ({error}), so it cannot find the "
-            "site's JARVIS; call describe for the reason, then site_fact again",
+            f"{site.id} could not be described now ({error}), so the site's JARVIS "
+            "cannot be found; call describe for the reason, then site_fact again",
             site=site.id,
         ) from error
     facts: dict[str, Any] = info.facts
@@ -188,8 +188,8 @@ async def _jarvis_argv(service: RelayService, site: SiteEntry) -> list[str]:
     if not isinstance(found, list) or not found:
         raise Refusal(
             RefusalReason.VERB_NOT_IMPLEMENTED,
-            f"{site.id} reports no JARVIS record (describe has no facts.jarvis.exec), so CLIO "
-            "has no resource graph to record a site fact in",
+            f"{site.id} reports no JARVIS record (describe has no facts.jarvis.exec), so there "
+            "is no resource graph to record a site fact in",
             verb=FACT_KIND,
             site=site.id,
         )
@@ -211,7 +211,7 @@ async def _record(
         f"evidence={planned['evidence']}",
         f"method={planned['method']}",
         f"measured_by={planned['measured_by']}",
-        f"recorded_by=the person, through CLIO ask {ask.ask_id}",
+        f"recorded_by=the person, through ask {ask.ask_id}",
         "+json",
     ]
     if planned.get("measured_at"):
@@ -258,7 +258,7 @@ def _answer(service: RelayService, site: str, ask_id: str, responses: dict[str, 
 def _needs_person(service: RelayService, ask: Ask) -> ToolResult:
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
-        "CLIO asks the person before it records a site fact. Open the page, or run "
+        "Recording a site fact needs the person's approval. Open the page, or run "
         "`clio-relay asks answer`, then call site_fact again with the same arguments",
         ask_id=ask.ask_id,
         asks=[

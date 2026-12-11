@@ -278,7 +278,7 @@ class Broker:
         values = cast(dict[str, Any], request)
         session = self.session(str(values.get("token", "")))
         if session is None or session.closed:
-            self._reply(conn, {"decline": True, "message": "CLIO does not know this ssh call"})
+            self._reply(conn, {"decline": True, "message": "This ssh call is not known here"})
             return
         kind_value = values.get("kind")
         text = str(values.get("prompt", ""))
@@ -291,7 +291,7 @@ class Broker:
         if not listeners:
             self._reply(
                 conn,
-                {"decline": True, "message": "CLIO has no page to ask the person on"},
+                {"decline": True, "message": "There is no page to ask the person on"},
             )
             return
         session._add(prompt)  # pyright: ignore[reportPrivateUsage]
@@ -445,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     addr = os.environ.get(ENV_ADDR, "")
     token = os.environ.get(ENV_TOKEN, "")
     if not addr or not token:
-        sys.stderr.write(f"{PROGRAM}: cannot ask CLIO ({ENV_ADDR} is not set)\n")
+        sys.stderr.write(f"{PROGRAM}: cannot ask for an answer ({ENV_ADDR} is not set)\n")
         return 1
     mode = os.environ.get("SSH_ASKPASS_PROMPT", "").lower()
     kind: PromptKind = (
@@ -454,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         status, answer = ask(prompt, addr=addr, token=token, kind=kind)
     except (OSError, ValueError) as exc:
-        sys.stderr.write(f"{PROGRAM}: could not reach CLIO: {type(exc).__name__}\n")
+        sys.stderr.write(f"{PROGRAM}: could not reach the app that asks: {type(exc).__name__}\n")
         return 1
     if status != 0:
         return status

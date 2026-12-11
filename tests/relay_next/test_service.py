@@ -236,7 +236,7 @@ async def test_interrupted_submit_with_no_job_is_submitted_again(
     again = await service.refresh(record.operation_id)
     assert again.state == OperationState.QUEUED, again
     assert again.handle is not None
-    assert any("submits it again" in (change.note or "") for change in again.history)
+    assert any("submitted again" in (change.note or "") for change in again.history)
     done = await service.wait(record.operation_id, 20, poll_s=0.1)
     assert done.state == OperationState.COMPLETED
     await service.close()
@@ -300,7 +300,7 @@ async def test_a_submit_whose_answer_is_lost_follows_the_job_it_started(
     record = await service.start_run("fx", ECHO)
     assert record.state == OperationState.SUBMITTING, record
     assert record.error is None
-    assert "lost the answer" in (record.result or {})["message"]
+    assert "The answer to the submit was lost" in (record.result or {})["message"]
     found = await service.refresh(record.operation_id)
     assert found.state == OperationState.QUEUED, found
     assert found.handle is not None

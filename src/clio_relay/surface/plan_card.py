@@ -61,7 +61,7 @@ ROUNDS = "plan_rounds"
 MAX_ROUNDS = 2
 CHANGES = "plan_changes"
 """What changed in JARVIS's plan since the yes, as the ask again listed it."""
-CHANGED = "JARVIS's plan changed since your yes, so CLIO asks again with the new plan."
+CHANGED = "JARVIS's plan changed since your yes, so here it is again with the new plan."
 SOFTWARE_FIRST = "software_first"
 """The ``record.result`` key of the install refusal JARVIS's check gave before the card.
 
@@ -74,8 +74,7 @@ UNBOUND = frozenset({"plan_sha256", "script"})
 start submits: the start adds a connector the plan did not see, so the yes binds
 no plan."""
 SERVICE_NOTE = (
-    "CLIO adds the service's connector to this job when it starts it, so the "
-    "batch script is made then."
+    "The service's connector is added to this job when it starts, so the batch script is made then."
 )
 NO_PLAN = "no_plan"
 """The data key of a refusal saying why JARVIS made no plan, so nobody was asked."""
@@ -91,7 +90,7 @@ UNPLANNED = frozenset(
     }
 )
 """Refusals that say the site, its link or JARVIS failed to plan, not that the job is refused."""
-SIGN_IN_FIRST = "CLIO signs in to the site first, and JARVIS plans the job only then"
+SIGN_IN_FIRST = "sign-in to the site comes first, and JARVIS plans the job only then"
 NOT_PLANNED = "JARVIS has not planned this job"
 PARTITION = "partition_facts"
 """The ``record.result`` key of the current facts of the partition the job runs in.
@@ -461,10 +460,7 @@ async def refused(
         message=f"{CHANGED}\n\nWhat changed:\n{listed}\n\n{message}",
         binding=binding,
         title=f"Submit the changed plan on {site.title}",
-        yes=(
-            "CLIO submits the job with the changed plan: "
-            f"{'; '.join(line.strip() for line in what)}."
-        ),
+        yes=(f"Submits the job with the changed plan: {'; '.join(line.strip() for line in what)}."),
         no="Nothing is submitted and nothing is spent.",
         plain=False,
     )
@@ -515,7 +511,7 @@ def _unkept(site: SiteEntry, plan: dict[str, Any], submitted: dict[str, Any]) ->
         RefusalReason.SUBMIT_FAILED,
         f"JARVIS on {site.title} refused the submit as off its plan, yet planning again "
         "gives that same plan: its plan and "
-        "its submit render the job differently, so CLIO stops rather than ask again. "
+        "its submit render the job differently, so it stops here rather than ask again. "
         "This is JARVIS's to fix.",
         kinds=[jarvis_plan.PLAN_CHANGED],
         plan_sha256=plan.get("plan_sha256"),

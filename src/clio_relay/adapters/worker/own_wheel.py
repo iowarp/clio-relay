@@ -66,7 +66,7 @@ def _direct_url(dist: metadata.Distribution) -> dict[str, Any] | None:
 def _unusable(how: str) -> Refusal:
     return Refusal(
         RefusalReason.INVALID_CONFIG,
-        f"CLIO on this computer was installed from {how}, which has no wheel to send to "
+        f"The install on this computer came from {how}, which has no wheel to send to "
         "the site and no index that carries its version. Set the site's relay_wheel to a "
         "clio-relay wheel, or relay_requirement to what uv installs on the site",
     )
@@ -93,7 +93,7 @@ def matches_install(wheel: Path, recorded: dict[str, str]) -> str | None:
                     continue
                 expected = recorded.get(name)
                 if expected is None:
-                    return f"{name} is in the wheel but not in CLIO's installed RECORD"
+                    return f"{name} is in the wheel but not in the installed RECORD"
                 digest = hashlib.sha256(archive.read(info)).digest()
                 got = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
                 if got != expected:
@@ -116,7 +116,7 @@ def _fetch(url: str, target: Path) -> None:
         partial.unlink(missing_ok=True)
         raise Refusal(
             RefusalReason.UNREACHABLE,
-            f"CLIO could not fetch its own wheel {url} to send to the site: {exc}",
+            f"Could not fetch this release's wheel {url} to send to the site: {exc}",
         ) from exc
     partial.replace(target)
 
@@ -155,8 +155,8 @@ def relay_install(cache_dir: Path, dist: metadata.Distribution | None = None) ->
             wheel.unlink(missing_ok=True)
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
-            f"CLIO's own wheel {url} is not the one installed on this computer ({why}), "
-            "so CLIO does not send it to the site. Set the site's relay_wheel or "
+            f"This release's wheel {url} is not the one installed on this computer ({why}), "
+            "so it is not sent to the site. Set the site's relay_wheel or "
             "relay_requirement",
         )
     return RelayInstall(wheel=wheel)

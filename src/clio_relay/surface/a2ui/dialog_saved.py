@@ -22,7 +22,7 @@ from clio_relay.surface.a2ui.surfaces import protocol_label
 
 # Where each group's computers are changed; CLIO never writes ~/.ssh/config.
 _GROUP_NOTES = {
-    CLIO_GROUP: "Change these on the CLIO hosts page",
+    CLIO_GROUP: "Change these in the saved hosts list",
     CONFIG_GROUP: "Change these in ~/.ssh/config",
 }
 
@@ -112,8 +112,8 @@ def saved_tab(
         value=value,
         onPick=on_pick,
         empty=_(
-            "Nothing saved yet. SSH hosts you save in CLIO, hosts in ~/.ssh/config "
-            "and sites you remove show here."
+            "Nothing saved yet. Saved SSH hosts, hosts in ~/.ssh/config and sites you remove "
+            "show here."
         ),
         error=error,
         **shown,

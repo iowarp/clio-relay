@@ -4,7 +4,7 @@ DeltaAI is NCSA's AI system. Each node has four NVIDIA GH200 superchips, an Arm
 Grace CPU with a Hopper GPU in each. Jobs run under Slurm. Source:
 https://docs.ncsa.illinois.edu/systems/deltaai/en/latest/
 
-## How CLIO reaches it
+## How it is reached
 
 - The site uses the `globus` adapter on NCSA's DeltaAI Globus Compute
   multi-user endpoint `eb28e239-288a-4974-8341-27c49cacb37a`. Nothing is

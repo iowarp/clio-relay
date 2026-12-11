@@ -122,7 +122,7 @@ async def test_a_failed_look_keeps_the_service_open_and_says_why(
     seen = await service.refresh(record.operation_id)
     assert not seen.state.final
     assert (seen.result or {})["message"] == (
-        "CLIO could not observe the service: RuntimeError: the job store is unreadable"
+        "The service could not be observed: RuntimeError: the job store is unreadable"
     )
     await service.close()
 

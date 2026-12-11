@@ -59,9 +59,9 @@ def local_path(value: str | None) -> Path:
 def _unreadable(path: Path, error: OSError) -> Refusal:
     return Refusal(
         RefusalReason.POLICY_REFUSED,
-        f"CLIO cannot open {path} ({error.strerror or error}). CLIO reads and writes "
-        "local files as its own process: when the host runs CLIO inside a sandbox, the "
-        "sandbox must let it reach this path",
+        f"{path} cannot be opened ({error.strerror or error}). This MCP server reads and "
+        "writes local files as its own process: when the host runs it inside a sandbox, "
+        "the sandbox must let it reach this path",
         local_path=str(path),
     )
 

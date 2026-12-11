@@ -41,10 +41,10 @@ INSTANCE_FILE = "instance"
 """In relay's state directory: this relay instance's id, which names its run folder."""
 HELP = (
     "Where runs write their outputs (JARVIS's shared directory, and a case's run_dir), "
-    "relative to the home directory or absolute. Unset, it is this CLIO install's own folder: "
-    "CLIO_RELAY_OUTPUTS_DIR when CLIO sets it, else clio-relay-runs/<instance id>, so two "
-    "CLIO installs never share one. It must be outside CLIO's own directory on the site, "
-    "which site clean deletes; site clean keeps it unless the person asks otherwise"
+    "relative to the home directory or absolute. Unset, it is this install's own folder: "
+    "CLIO_RELAY_OUTPUTS_DIR when set, else clio-relay-runs/<instance id>, so two installs "
+    "never share one. It must be outside the site directory, which site clean deletes; "
+    "site clean keeps it unless the person asks otherwise"
 )
 
 
@@ -105,7 +105,7 @@ def check_outputs_dir(outputs: str | None, *own: str | None) -> str | None:
             continue
         if found == mine or found.startswith(mine.rstrip("/") + "/") or mine == ".":
             raise ValueError(
-                f"outputs_dir {outputs} is inside CLIO's own directory {home}, which site "
+                f"outputs_dir {outputs} is inside the site directory {home}, which site "
                 "clean deletes; pick a directory outside it"
             )
     return outputs

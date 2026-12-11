@@ -11,10 +11,10 @@ __all__ = ["SchedulerChoice", "SchedulerName", "SshConfig"]
 
 
 class SshConfig(BaseModel):
-    """How CLIO reaches a site over ssh.
+    """How a site is reached over ssh.
 
     The profile is a host from the person's own ssh configuration, so their
-    agent, keys, jump hosts and options apply. CLIO holds the connection itself.
+    agent, keys, jump hosts and options apply. This computer holds the connection itself.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -34,7 +34,7 @@ class SshConfig(BaseModel):
     remote_dir: str = Field(
         default=site_outputs.SITE_AREA,
         description=(
-            "CLIO's own directory on the site, relative to the home directory or absolute: "
+            "The working directory on the site, relative to the home directory or absolute: "
             "its JARVIS, Spack, jobs and content, shared with every adapter on the account. "
             "Site clean deletes it, so no run's outputs belong there"
         ),
@@ -58,13 +58,13 @@ class SshConfig(BaseModel):
     interactive_sign_in: bool = Field(
         default=False,
         description=(
-            "The site asks for a code or password on every connection. CLIO signs in "
-            "once through an ask and reuses that connection"
+            "The site asks for a code or password on every connection. Sign-in happens "
+            "once through an ask, and that connection is reused"
         ),
     )
     askpass: str | None = Field(
         default=None,
-        description="The program ssh asks for codes and passwords. Defaults to CLIO's own",
+        description="The program ssh asks for codes and passwords. Defaults to the built-in one",
     )
     ssh_command: str = Field(default="ssh", description="The ssh program")
     scp_command: str = Field(default="scp", description="The scp program")
@@ -74,7 +74,7 @@ class SshConfig(BaseModel):
         ge=1,
         le=64,
         description=(
-            "How many calls share one held connection. CLIO uses fewer when the site "
+            "How many calls share one held connection. Fewer are used when the site "
             "refuses more (its MaxSessions)"
         ),
     )
@@ -83,14 +83,14 @@ class SshConfig(BaseModel):
         gt=0,
         description=(
             "How long one describe, status or cancel call may go without finishing before "
-            "CLIO calls it stalled. The next poll tries again. Jobs and transfers have no limit"
+            "it counts as stalled. The next poll tries again. Jobs and transfers have no limit"
         ),
     )
     retries: int = Field(
         default=5,
         ge=0,
         description=(
-            "How many times CLIO repeats a call or copy whose connection failed or dropped, "
+            "How many times a call or copy whose connection failed or dropped is repeated, "
             "waiting 2, 4, 8, 16, then 30 seconds. exec is repeated only when the "
             "connection never opened"
         ),

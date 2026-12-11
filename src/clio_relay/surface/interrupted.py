@@ -145,7 +145,7 @@ async def submit_cut_short(service: RelayService, operation_id: str) -> Operatio
     return await restart(
         service,
         operation_id,
-        "the submission was cut short and no job of it was found; CLIO submits it again",
+        "the submission was cut short and no job of it was found; it is submitted again",
     )
 
 
@@ -190,8 +190,8 @@ def answer_lost(service: RelayService, operation_id: str, exc: BaseException) ->
     """
     why = exc.message if isinstance(exc, Refusal) else f"{type(exc).__name__}: {exc}"
     note = (
-        f"CLIO lost the answer to the submit ({why}); it looks for the job on the site "
-        "before it does anything else"
+        f"The answer to the submit was lost ({why}); the job is looked for on the site "
+        "before anything else is done"
     )
     logger.warning("%s: %s", operation_id, note)
     with service.operations.locked(operation_id):
@@ -229,7 +229,7 @@ async def reconcile(
                 return _say(
                     service,
                     operation_id,
-                    "cancelling: CLIO ends it once it knows whether its submit reached the site",
+                    "cancelling: it ends once it is known whether its submit reached the site",
                 )
             return record
         if ending:
@@ -272,7 +272,7 @@ async def start_cut_short(
     age = utc_now() - record.updated_at
     if installing.state_of(record).get("kind") == "jarvis":
         return await restart(
-            service, operation_id, "installing jarvis-cd was cut short; CLIO installs it again"
+            service, operation_id, "installing jarvis-cd was cut short; it is installed again"
         )
     if not isinstance(adapter, ListsLiveJobs):
         return _wait_or_fail(service, operation_id, record, age)
@@ -288,7 +288,7 @@ async def start_cut_short(
         service,
         operation_id,
         "the install job's start was cut short and the site lists no job of it; "
-        "CLIO starts it again",
+        "it is started again",
     )
 
 

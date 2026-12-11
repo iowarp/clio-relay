@@ -67,13 +67,13 @@ _EXIT_CODE = re.compile(r"exit code[:= ]+(-?\d+)", re.IGNORECASE)
 
 
 class SkyCredentials(BaseModel):
-    """Cloud keys the person typed on CLIO's page, handed to SkyPilot as variables."""
+    """Cloud keys the person typed in, handed to SkyPilot as variables."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str = Field(description="Cloud named when a key is missing, such as aws")
     env: dict[str, str] = Field(
-        description="Variable to secret name in CLIO's store, "
+        description="Variable to secret name in the secret store on this computer, "
         "such as AWS_ACCESS_KEY_ID: aws-access-key-id"
     )
 
@@ -106,7 +106,7 @@ class SkyConfig(BaseModel):
     stall_s: float = Field(
         default=1800.0,
         gt=0,
-        description="How long SkyPilot may print nothing before CLIO stops waiting for it",
+        description="How long SkyPilot may print nothing before the wait for it stops",
     )
 
 
@@ -199,7 +199,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
             if not value:
                 raise Refusal(
                     RefusalReason.NEEDS_SIGN_IN,
-                    f"CLIO has no {credentials.provider} key {name}; add it on CLIO's page",
+                    f"No {credentials.provider} key {name} is stored; add it on the sign-in page",
                     provider=f"keyring:{name}",
                     cloud=credentials.provider,
                     secret=name,
@@ -464,7 +464,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
         message = str(reason) if reason else None
         exit_code = _exit_code(state, message)
         if state == JobState.FAILED and not _EXIT_CODE.search(message or ""):
-            message = f"{message or native}; SkyPilot reports no exit code, so CLIO records 1"
+            message = f"{message or native}; SkyPilot reports no exit code, so 1 is recorded"
         outputs: list[OutputRef] = []
         if state.final and operation_id:
             outputs, note = await self._outputs(operation_id, handle.native_id)

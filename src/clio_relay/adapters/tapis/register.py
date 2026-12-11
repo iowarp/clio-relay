@@ -148,7 +148,7 @@ class SshHost:
             f"printf '%s\\n' {shlex.quote(line)} >> ~/.ssh/authorized_keys.clio-relay && "
             "mv ~/.ssh/authorized_keys.clio-relay ~/.ssh/authorized_keys"
         )
-        self.run(script, "installing CLIO's key")
+        self.run(script, "installing the key made for this site")
 
     def remove_key(self, comment: str) -> None:
         script = (
@@ -157,7 +157,7 @@ class SshHost:
             "> ~/.ssh/authorized_keys.clio-relay && "
             "mv ~/.ssh/authorized_keys.clio-relay ~/.ssh/authorized_keys"
         )
-        self.run(script, "removing CLIO's key")
+        self.run(script, "removing the key made for this site")
 
     def has_key(self, comment: str) -> bool:
         text = self.run(
@@ -206,7 +206,7 @@ def make_key_pair(comment: str) -> KeyPair:
         shutil.rmtree(directory, ignore_errors=True)
         raise Refusal(
             RefusalReason.ADAPTER_UNAVAILABLE,
-            f"ssh-keygen could not make CLIO's key: {done.stderr.strip()}",
+            f"ssh-keygen could not make the key for this site: {done.stderr.strip()}",
         )
     return KeyPair(
         directory=directory,

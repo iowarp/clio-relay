@@ -100,7 +100,8 @@ def _message(site: SiteEntry, command: list[str], plan: ExecPlan) -> str:
         runs = f"It runs once, at low priority, for at most {PLAN_TIMEOUT_S:.0f} s."
     return (
         f"{question} {plan.summary}\n\n"
-        f"The site is guarded, so CLIO asks before a command that is not read-only. {runs}\n\n"
+        "The site is guarded, so a command that is not read-only asks for your approval first. "
+        f"{runs}\n\n"
         f"- Command: {shown}"
     )
 
@@ -162,10 +163,10 @@ async def approve(
     card = snapshot(service, site, command, plan)
     shown = shown_command(command)
     yes = (
-        f"CLIO runs this once on {site.title}'s login node, which submits "
+        f"Runs once on {site.title}'s login node, which submits "
         f"{with_article(plan.kind)} job: {shown}"
         if plan.submits
-        else f"CLIO runs this once on {site.title}'s login node: {shown}"
+        else f"Runs once on {site.title}'s login node: {shown}"
     )
     return await confirm.one_shot(
         service,

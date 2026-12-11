@@ -86,7 +86,7 @@ async def _approve(service: RelayService, planned: dict[str, Any]) -> Ask:
         exec_plan.used(service, ask)
         raise declined(
             split_question(ask.message)[0],
-            f"CLIO cleaned nothing on {planned['site']}.",
+            f"Cleaned nothing on {planned['site']}.",
             ask_id=ask.ask_id,
             site=planned["site"],
         )
@@ -115,7 +115,7 @@ def _answer(service: RelayService, site: str, ask_id: str, responses: dict[str, 
 def _needs_person(service: RelayService, ask: Ask) -> ToolResult:
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
-        "CLIO asks the person before it cleans a site. Open the page, or run "
+        "Cleaning a site needs the person's approval. Open the page, or run "
         "`clio-relay asks answer`, then call site_clean again with the same site",
         ask_id=ask.ask_id,
         asks=[

@@ -197,7 +197,7 @@ class SavedItem:
 
 
 # The Saved tab's groups, in order: what CLIO saved, the person's own file, removed endpoints.
-CLIO_GROUP = "Saved in CLIO"
+CLIO_GROUP = "Saved here"
 CONFIG_GROUP = "From ~/.ssh/config"
 REMOVED_GROUP = "Removed sites"
 

@@ -57,7 +57,7 @@ def sealed_line(plan: dict[str, Any], *, scripted: bool) -> str:
     ``scripted`` is whether the plan seals a text it submits: a batch script, or
     the job description JARVIS hands PSI/J, which writes the batch script at submit.
     """
-    done = "sealed by JARVIS; CLIO submits exactly what you approve."
+    done = "sealed; exactly what you approve is submitted."
     if not scripted:
         return f"Plan: {done}"
     if _jobspec(plan) is None:

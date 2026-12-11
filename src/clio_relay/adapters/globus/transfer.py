@@ -123,7 +123,7 @@ class SdkTransferService:
                 raise Refusal(
                     RefusalReason.UNREACHABLE,
                     f"Globus Transfer {what} stalled after {faults} faults "
-                    f"({task.get('nice_status')}); CLIO cancelled it",
+                    f"({task.get('nice_status')}); it was cancelled",
                     task_id=task_id,
                 )
             await asyncio.sleep(delay)

@@ -190,7 +190,9 @@ class TapisFiles(SiteFiles):
         """Insert ``data`` as ``path``, refusing a directory there: Tapis would write into it."""
         if await self.kind(path) == "dir":
             raise Refusal(
-                RefusalReason.PATH_EXISTS, f"{path} is a directory; CLIO writes files", path=path
+                RefusalReason.PATH_EXISTS,
+                f"{path} is a directory; only files are written",
+                path=path,
             )
         await self._call("insert", path, file=data)
 

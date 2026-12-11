@@ -30,7 +30,7 @@ TOPOLOGY_SCHEMA = "jarvis.cpu-topology.v1"
 resource graph's smallest node, or a typed unknown with its reason and the scheduler's
 configuration as unconfirmed evidence."""
 NO_TOPOLOGY = "this JARVIS does not report the cpu topology of the resource graph"
-NOT_READ = "CLIO has not read the site's resource graph with JARVIS yet"
+NOT_READ = "the site's resource graph has not been read with JARVIS yet"
 
 LIMIT_KEYS: tuple[str, ...] = (
     "max_time",

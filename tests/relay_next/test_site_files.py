@@ -117,4 +117,4 @@ async def test_protected_paths_refuse_before_the_site_is_asked(tmp_path: Path, p
     with pytest.raises(Refusal) as refused:
         await NoRootStat(tmp_path).delete(path, recursive=True)
     assert refused.value.reason == RefusalReason.INVALID_ARGUMENTS
-    assert "CLIO does not delete" in refused.value.message
+    assert "is not deleted: it is the work directory" in refused.value.message

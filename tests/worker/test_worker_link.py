@@ -177,13 +177,13 @@ def test_a_worker_another_relay_placed_is_placed_again(
 
         assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
         assert "its code is not version" in refusal.value.message
-        assert "could not replace it through the running worker" in refusal.value.message
+        assert "could not be replaced through the running worker" in refusal.value.message
 
         # The person reads why relay asks again, not only that it asks.
         need = asyncio.run(adapter.sign_in_needed())
         assert need is not None
         assert need.text.endswith(
-            ". The worker there runs code from another version of CLIO, so CLIO replaces it."
+            ". The worker there runs code from another release, so it is replaced."
         )
 
 

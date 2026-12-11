@@ -159,13 +159,13 @@ def _summary(view: dict[str, Any]) -> str:
         line += "\nIts endpoint is closed: the service has ended."
         ports = []
     if ports and block:
-        line += "\nIts address, as CLIO last saw it:"
+        line += "\nIts address, as last seen:"
     for port in ports:
         line += f"\n{port['name']}: {address(port)}"
     if ports and block:
         line += (
-            "\nCLIO can't say whether the service still answers there until it reaches "
-            "the site again."
+            "\nWhether the service still answers there can't be told until the site is "
+            "reached again."
         )
     elif ports and view["state"] == OperationState.RUNNING.value:
         line += (

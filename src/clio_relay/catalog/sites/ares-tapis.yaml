@@ -2,8 +2,8 @@ id: ares-tapis
 name: Ares (through Tapis)
 site: ares
 description: >-
-  IIT's Ares cluster, reached through TACC's Tapis. CLIO registers Ares as the
-  person's own Tapis system with one logical queue per Slurm partition and runs jobs as
+  IIT's Ares cluster, reached through TACC's Tapis. Ares is registered as the
+  person's own Tapis system with one logical queue per Slurm partition, and jobs run as
   Tapis BATCH jobs, the path Vista uses. Ares takes SSH only from inside IIT's
   network or its VPN, so Tapis at TACC cannot reach it, and this site cannot
   register until IIT opens SSH to TACC.

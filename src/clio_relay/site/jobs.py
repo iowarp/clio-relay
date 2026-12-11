@@ -107,7 +107,7 @@ class SiteJobs(SiteLogin):
         if not root.is_absolute():
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"{self.title} did not report CLIO's directory",
+                f"{self.title} did not report the site directory",
             )
         job_dir = root / "jobs" / operation_id
         existing = None if mode != "submit" else self._existing(check, root, job_dir, name)
@@ -122,14 +122,13 @@ class SiteJobs(SiteLogin):
         if detected is None:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"{self.title} did not say which scheduler it has, so CLIO will "
-                "not run the job there",
+                f"{self.title} did not say which scheduler it has, so the job is not run there",
             )
         scheduler = cast(SchedulerName, detected) if detected in _SCHEDULERS else None
         if scheduler is None and detected != "none":
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                f"{self.title} reported scheduler {detected!r}, which CLIO does not know",
+                f"{self.title} reported scheduler {detected!r}, which is not a known scheduler",
             )
         hints = (one(check, "batch_hint") or "").split()
         if scheduler is None and hints:

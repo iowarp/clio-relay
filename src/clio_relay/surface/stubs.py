@@ -139,8 +139,8 @@ class DefaultGuard:
             allowed=False,
             reason=RefusalReason.GUARD_UNAVAILABLE,
             message=(
-                f"{site.title} is guarded and no package guard is installed, so CLIO "
-                "cannot run anything there. Set the site's policy to open, or install a guard."
+                f"{site.title} is guarded and no package guard is installed, so nothing "
+                "can run there. Set the site's policy to open, or install a guard."
             ),
             data={"site": site.id},
         )

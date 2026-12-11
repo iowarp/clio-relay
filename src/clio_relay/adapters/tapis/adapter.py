@@ -248,8 +248,8 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             return found.rstrip("/") or "/"
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
-            f"the Tapis system's rootDir {found} is not a plain host path, so CLIO cannot "
-            "map its Tapis paths to the host's; use a system whose rootDir is one",
+            f"the Tapis system's rootDir {found} is not a plain host path, so its Tapis paths "
+            "cannot be mapped to the host's; use a system whose rootDir is one",
             root_dir=found,
         )
 
@@ -436,7 +436,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             if not self.context.content.has(digest):
                 raise Refusal(
                     RefusalReason.INPUT_MISSING,
-                    f"content {digest} is neither on the site nor in CLIO's store",
+                    f"content {digest} is neither on the site nor in this computer's store",
                     digest=digest,
                 )
             await files.stage(self.context.content.get(digest))
@@ -451,7 +451,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         if kind is None:
             raise Refusal(
                 RefusalReason.VERB_NOT_IMPLEMENTED,
-                "CLIO runs Tapis jobs on Slurm systems and on systems with no scheduler",
+                "Tapis jobs run only on Slurm systems and on systems with no scheduler",
                 scheduler=system.get("batchScheduler"),
                 verb="run",
             )
@@ -607,7 +607,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         if kind is None:
             raise Refusal(
                 RefusalReason.VERB_NOT_IMPLEMENTED,
-                "this Tapis system runs neither FORK nor Slurm jobs, so CLIO cannot exec there",
+                "this Tapis system runs neither FORK nor Slurm jobs, so exec cannot run there",
                 verb="exec",
             )
         files = await self._files()

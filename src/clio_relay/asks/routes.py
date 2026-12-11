@@ -74,7 +74,7 @@ def _challenge() -> Response:
     headers = dict(SECURITY_HEADERS)
     headers["WWW-Authenticate"] = REALM
     return Response(
-        "<!doctype html><title>Sign in</title><p>CLIO's operator credential is needed.</p>",
+        "<!doctype html><title>Sign in</title><p>The operator credential is needed.</p>",
         status_code=401,
         headers=headers,
     )

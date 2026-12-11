@@ -33,7 +33,7 @@ async def dial(
     where = authority(profile.host, profile.port)
     url = proxies.from_environment("ssh", profile.host, os.environ)
     if not url:
-        return None, [f"CLIO dialed {where} directly (no proxy in its environment)"]
+        return None, [f"Dialed {where} directly (no proxy in the environment)"]
     shown = url.rpartition("@")[2]
     try:
         proxy = proxies.parse(url)
@@ -53,9 +53,9 @@ async def dial(
             else str(exc)
         )
         return None, [
-            f"CLIO's proxy {shown} did not open {where} ({reason}), so CLIO dialed directly"
+            f"The proxy {shown} did not open {where} ({reason}), so it was dialed directly"
         ]
-    return sock, [f"CLIO dialed {where} through the proxy {shown}"]
+    return sock, [f"Dialed {where} through the proxy {shown}"]
 
 
 def os_error(exc: OSError) -> str:

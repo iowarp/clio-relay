@@ -61,7 +61,7 @@ DESCRIBE_TIMEOUT_S = 60.0
 PROCEED = (
     "Pick a JARVIS package for the work: describe(site=...) lists the packages the "
     "site's JARVIS root holds, with their parameters. Call run with "
-    "`package: {name, parameters}` instead of an executable; CLIO pins the digest the "
+    "`package: {name, parameters}` instead of an executable; the run pins the digest the "
     "site holds of it. For a package the site does not have yet (a new one written "
     f"with the JARVIS package skill), {ADD_COMMAND}. The person reviews each package "
     "once, by its digest, before it runs."
@@ -85,7 +85,7 @@ def _package_lines(package: PackageRef, entry: PackageEntry) -> list[str]:
         lines.append(f"  ... and {len(files) - _MAX_LISTED_FILES} more")
     if entry.requires:
         lines.append(
-            "Python requirements (its repository's pyproject.toml), which CLIO installs "
+            "Python requirements (its repository's pyproject.toml), which are installed "
             "into JARVIS's Python once approved, before JARVIS checks it: "
             + ", ".join(entry.requires)
         )

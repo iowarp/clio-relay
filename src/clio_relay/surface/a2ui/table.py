@@ -147,7 +147,7 @@ def _columns(
         {
             "id": "protocol",
             "title": _("Protocol"),
-            "help": _("How CLIO connects to the site."),
+            "help": _("How this computer connects to the site."),
             "options": protocols,
         },
         {"id": "security", "title": _("Security"), "help": _(SECURITY_HELP), "options": security},

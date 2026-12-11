@@ -105,9 +105,9 @@ class ForwardCare:
             if plan.host_key_reads >= KEY_ROUNDS:
                 plan.forward_error = Refusal(
                     RefusalReason.HOST_KEY_UNVERIFIED,
-                    f"CLIO could not read {plan.host}'s host key on the login host "
-                    f"{plan.host_key_reads} times ({refusal.message}), so it cannot check "
-                    "the node it would forward to. The job runs on; stop it, or serve again",
+                    f"Could not read {plan.host}'s host key on the login host "
+                    f"{plan.host_key_reads} times ({refusal.message}), so the node to forward "
+                    "to cannot be checked. The job runs on; stop it, or serve again",
                     site=plan.site,
                     host=plan.host,
                 ).to_dict()
@@ -126,7 +126,7 @@ class ForwardCare:
     def _forward_failed(self, plan: ServePlan, status: JobStatus) -> JobStatus:
         error = plan.forward_error or {}
         message = (
-            "the job runs on the site, but CLIO cannot bring the service to this desktop: "
+            "the job runs on the site, but the service cannot be brought to this desktop: "
             f"{error.get('message')}"
         )
         return status.model_copy(update={"message": message, "service_error": error})

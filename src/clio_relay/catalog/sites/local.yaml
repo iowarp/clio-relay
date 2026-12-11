@@ -2,7 +2,7 @@ id: local
 name: This computer
 summary: Runs jobs here, no scheduler needed
 description: >-
-  The computer CLIO runs on. Jobs run as local processes, or under a local
+  This computer. Jobs run as local processes, or under a local
   scheduler when it has one, so nothing needs a sign-in.
 adapter: local
 config: {}

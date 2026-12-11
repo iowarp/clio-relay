@@ -99,7 +99,7 @@ def test_direct_note_names_the_path_and_never_falls_back_silently() -> None:
     )
     fell_back = (
         "the direct path (xtcp) is not open (make hole error: timeout); calls go through "
-        "the rendezvous host (stcp) while CLIO keeps trying it"
+        "the rendezvous host (stcp) while it is tried again"
     )
     assert frp.direct_note([start], 10) == TRYING
     assert frp.direct_note([start, opened], 10) == "direct path (xtcp) open"
@@ -124,7 +124,7 @@ def test_forward_reports_the_direct_path_only_when_direct(tmp_path: Path) -> Non
     )
     assert forward.direct_note() == (
         "the direct path (xtcp) is not open (nathole prepare error: can not get enough "
-        "addresses); calls go through the rendezvous host (stcp) while CLIO keeps trying it"
+        "addresses); calls go through the rendezvous host (stcp) while it is tried again"
     )
     path = forward.path()
     assert path.carrying == "stcp"
