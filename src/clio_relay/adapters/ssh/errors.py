@@ -216,9 +216,9 @@ def refusal(
         return Refusal(
             RefusalReason.INTERACTIVE_AUTH_REQUIRED,
             (
-                f"{who} asks for a code or password on every connection, so the ssh "
-                "adapter cannot use it unattended. Set interactive_sign_in on the site to "
-                "sign in once through relay, or use the worker adapter. "
+                f"{who} asks for a code or password on every connection, so CLIO "
+                "cannot connect to it on its own. Turn on interactive sign-in for the site "
+                "to sign in once through CLIO, or use the worker protocol. "
                 f"ssh said: {last}"
             ),
             adapter="worker",
@@ -239,8 +239,8 @@ def refusal(
         methods = _METHODS.search(stderr.lower())
         if methods and any(m in methods.group(1) for m in _INTERACTIVE_METHODS):
             message += (
-                " The site also takes a password or code: set interactive_sign_in on the "
-                "site to sign in that way."
+                " The site also takes a password or code: turn on interactive sign-in for "
+                "the site to sign in that way."
             )
         return Refusal(RefusalReason.UNREACHABLE, f"{message} ssh said: {last}", cause=found)
     if found == "host_key_changed":

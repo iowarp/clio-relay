@@ -482,7 +482,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if link is None:
             raise Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
-                f"sign in to {self._who} so relay can place its worker",
+                f"sign in to {self._who} so CLIO can place its worker",
                 provider="ssh",
             )
         unusable = await self._unusable(link)
@@ -533,18 +533,19 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
         if link.session_owner_token is None:
             return self._outdated(
-                "its link was stored by an older relay", "was placed by an older relay"
+                "its link was stored by an older version", "was placed by an older version of CLIO"
             )
         if link.placed_by != await asyncio.to_thread(relay_code):
             # Releases can share a protocol; each still runs its own worker code.
             return self._outdated(
-                f"its code is not relay {clio_relay.__version__}'s", "runs other relay code"
+                f"its code is not version {clio_relay.__version__}'s",
+                "runs code from another version of CLIO",
             )
         if link.link_mode != self.config.link_mode:
             return Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} was placed for {link.link_mode}, and "
-                f"the site now asks for {self.config.link_mode}; sign in again so relay can "
+                f"the site now asks for {self.config.link_mode}; sign in again so CLIO can "
                 "place it for the new link",
                 provider="ssh",
                 why=f"the worker there was placed for the {link.link_mode} link, and the site "
@@ -575,7 +576,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 connection.close()
                 raise
             except WorkerOutdated as exc:
-                raise self._outdated(str(exc), "was placed by an older relay") from exc
+                raise self._outdated(str(exc), "was placed by an older version of CLIO") from exc
             except Exception as exc:  # noqa: BLE001 - every failure is the same refusal
                 last = exc
                 if attempt + 1 < attempts:
@@ -597,7 +598,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if failed is not None:
             facts["link"] = failed.path.model_dump(mode="json")
         idle = (
-            f" It exits after {self.config.idle_exit_s} s with no request from relay."
+            f" It exits after {self.config.idle_exit_s} s with no request from CLIO."
             if self.config.idle_exit_s
             else ""
         )
@@ -607,7 +608,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             raise Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} is not running: the rendezvous host "
-                f"has no worker registered for it.{idle} Sign in again so relay can place it",
+                f"has no worker registered for it.{idle} Sign in again so CLIO can place it",
                 provider="ssh",
                 why="the worker there is not running any more",
                 **facts,
@@ -615,17 +616,17 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if failed is not None and failed.path.requested == "xtcp" and failed.path.fallback:
             raise Refusal(
                 RefusalReason.PUNCH_FAILED,
-                f"relay could not reach the worker on {self.context.title}: the hole punch "
+                f"CLIO could not reach the worker on {self.context.title}: the hole punch "
                 f"failed and its {failed.path.fallback.to} fallback did not answer either "
                 f"({last})",
-                why=f"relay could not reach the worker there: the hole punch failed and its "
+                why=f"CLIO could not reach the worker there: the hole punch failed and its "
                 f"{failed.path.fallback.to} fallback did not answer either",
                 **facts,
             )
         raise Refusal(
             RefusalReason.NEEDS_SIGN_IN,
             f"the worker on {self.context.title} did not answer over its {link.link_mode} "
-            f"link ({last}).{idle} Sign in again so relay can place it",
+            f"link ({last}).{idle} Sign in again so CLIO can place it",
             provider="ssh",
             why=f"the worker there did not answer over its {link.link_mode} link",
             **facts,
@@ -635,10 +636,10 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """Refuse a worker another relay placed; ``plain`` finishes "the worker there …"."""
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            f"the worker on {self.context.title} was placed by another relay ({why}); sign in "
-            "again so relay can replace it",
+            f"the worker on {self.context.title} was placed by another version of CLIO ({why}); "
+            "sign in again so CLIO can replace it",
             provider="ssh",
-            why=f"the worker there {plain}, so relay replaces it",
+            why=f"the worker there {plain}, so CLIO replaces it",
         )
 
     def _new_connection(self, link: WorkerLink, oldest: int | None = None) -> WorkerConnection:
@@ -704,7 +705,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             await asyncio.to_thread(lock.acquire, timeout=_REPLACE_S)
         except Timeout:
             raise self._not_replaced(
-                refusal, "another relay's replacement of it did not finish"
+                refusal, "another replacement of it under way did not finish"
             ) from None
         try:
             current = self.load_link()
@@ -733,10 +734,10 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             # Replacing it would place older code, and that relay would replace it back.
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"the worker on {self.context.title} runs relay {theirs}, newer than this "
-                f"relay ({clio_relay.__version__}), so relay leaves it in place. Restart this "
-                "relay so that it runs the newer release too",
-                why=f"the worker there runs a newer relay ({theirs}) than this one",
+                f"the worker on {self.context.title} runs version {theirs}, newer than this "
+                f"CLIO's ({clio_relay.__version__}), so CLIO leaves it in place. Restart "
+                "CLIO so that it runs the newer release too",
+                why=f"the worker there runs a newer version ({theirs}) than this CLIO",
             )
         base = _base_dir(old.remote_dir)
         target = posixpath.join(base, _NEXT_SLOT) if old.remote_dir.rstrip("/") == base else base
@@ -823,7 +824,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """The sign-in, when relay could not replace the worker through the old one."""
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            f"{refusal.message}. Relay could not replace it through the running worker: {why}",
+            f"{refusal.message}. CLIO could not replace it through the running worker: {why}",
             **{**refusal.data, "replace_failed": why},
         )
 
@@ -1386,7 +1387,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         register_ssh_sign_in(self.context.site_id, starter)
         return SignInNeed(
             provider="ssh",
-            message=f"Sign in to {self._who} so relay can place its worker there",
+            message=f"Sign in to {self._who} so CLIO can place its worker there",
             url=None,
             reason=reason,
         )

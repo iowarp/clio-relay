@@ -225,7 +225,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
     def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider="globus",
-            message="Sign in to Globus so relay can use the site's Compute endpoint and collection",
+            message="Sign in to Globus so CLIO can use the site's Compute endpoint and collection",
             reason="your earlier Globus sign-in has expired" if state == "expired" else None,
         )
 

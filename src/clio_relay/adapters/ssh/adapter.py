@@ -282,7 +282,7 @@ class SshAdapter(BaseAdapter[SshConfig]):
         return SignInNeed(
             provider="ssh",
             message=(
-                f"Sign in to {self.transport.who}. Relay keeps that connection "
+                f"Sign in to {self.transport.who}. CLIO keeps that connection "
                 "and reuses it, so you sign in once"
             ),
             url=None,

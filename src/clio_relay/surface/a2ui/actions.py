@@ -461,7 +461,7 @@ class TabActions(DialogActions):
             return await self._set_protocol(site, value)
         if column == "spend":
             return await self._set_spend(site, value)
-        return self._fail(site.id, {FORM_ERROR: f"Relay cannot change {column or 'that'} here"})
+        return self._fail(site.id, {FORM_ERROR: f"{column or 'That'} cannot be changed here"})
 
     def _set_defaults(self, values: dict[str, Any]) -> Outcome:
         # A table row sends one column and its value; the Basic form sends every picker.
@@ -512,7 +512,7 @@ class TabActions(DialogActions):
         except Refusal as refusal:
             return self._fail(site.id, {FORM_ERROR: sentence(refusal.message)})
         self.state.errors.pop(site.id, None)
-        await self._saved(saved, f"Relay now {spend_sentence(ask)} on {saved.title}.")
+        await self._saved(saved, f"CLIO now {spend_sentence(ask)} on {saved.title}.")
         return Outcome(ok=True)
 
     async def _set_security(self, site: SiteEntry, value: str) -> Outcome:
@@ -534,7 +534,7 @@ class TabActions(DialogActions):
         if value in site.alternatives:
             return await self.switch_adapter(site.id, {"adapter": [value]})
         if value not in self.forms():
-            return self._fail(site.id, {FORM_ERROR: f"Relay has no protocol named {value}"})
+            return self._fail(site.id, {FORM_ERROR: f"There is no protocol named {value}"})
         try:
             config = registry.validate_config(value, {})
         except Refusal:
@@ -603,7 +603,7 @@ class TabActions(DialogActions):
         except Refusal as refusal:
             return self._fail(site_id, {FORM_ERROR: sentence(refusal.message)})
         if not url:
-            return self._fail(site_id, {FORM_ERROR: "Relay has no sign-in page to offer here"})
+            return self._fail(site_id, {FORM_ERROR: "There is no sign-in page to offer here"})
         # The tab keeps the ask, not its address: the page moves when relay restarts, and
         # an answered ask has no page to offer (:meth:ComputeTab.sign_in_links).
         self.state.sign_ins[site_id] = ask.ask_id
