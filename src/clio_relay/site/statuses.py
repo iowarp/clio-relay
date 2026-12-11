@@ -6,7 +6,7 @@ import contextlib
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from clio_relay.jobs.endings import accounted_end, queue_end
+from clio_relay.jobs.endings import accounted_end, queue_end, state_words
 from clio_relay.jobs.handles import JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.quoting import quoted
@@ -68,7 +68,7 @@ def accounted_status(lines: list[str], native_id: str | None = None) -> JobStatu
                 state=JobState.FAILED,
                 exit_code=exit_code,
                 native_state=native,
-                message=f"Slurm accounting says {state.lower()}",
+                message=f"Slurm accounting says the job {state_words(native) or state.lower()}",
                 scheduler_end=end,
             )
         return None

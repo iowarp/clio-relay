@@ -3546,3 +3546,9 @@ No tests run locally; ruff and pyright only.
   - Cancelled through relay, it read "stopped on request, ended cleanly … Because the application ended itself, the scheduler records a normal end (exit 0), not a cancel." with exit code 0. On Ares, JARVIS's `exit_code` file was 0, and Slurm said COMPLETED, 0:0.
 
 No tests run locally; ruff and pyright only.
+
+### D18: scheduler ends in words, and every stop time names its clock (2.0.4)
+
+- Gate rerun (coordinator, Wing pilot 31564 on 2.0.3's rig): the ending read "... Slurm says CD", Slurm's compact code. JARVIS's stop record for Copper 31555 held `requested_at` from the login node later than `received_at` from the compute node, so it read as received before it was requested.
+- Decision: a scheduler's end state is said in words (`endings.state_words`, `scheduler_state_said`): Slurm's compact codes, its accounting names and PSI/J's, and Slurm's reasons. An unknown code is named as the scheduler's own code. The code stays in the structured `scheduler_end`. When the application failed but Slurm counts the job script completed (PSI/J's batch script ends 0:0 and keeps the application's code in its `.ec` file), the sentence says so.
+- Decision, at the origin in jarvis-cd (relay_ready 0d259b3, main aaf97c0d): each time in a stop's record names its clock's host. Control requests and the stop file carry `requested_on`; the termination carries `received_on`; `termination.request_seen` is the request file's mtime and the job's probe, both on the file server's clock, the one pair that can be read in order. `stopped.sentence` says "asked at T on H's clock". `JARVIS_PIN` moves to aaf97c0d.

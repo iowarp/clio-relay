@@ -87,6 +87,7 @@ from clio_relay.adapters.hooks import Ask
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
 from clio_relay.jarvis_site import Unset, pin_words, root_sentence
+from clio_relay.jobs.endings import state_words
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -710,7 +711,11 @@ async def _ended(
     message = (
         quoted(output)
         or status.message
-        or f"the install job ended {status.native_state or status.state.value}"
+        or (
+            f"the install job {words}"
+            if (words := state_words(status.native_state))
+            else f"the install job ended {status.native_state or status.state.value}"
+        )
     )
     return _job_failed(service, operation_id, status, message, issues=issues, **where)
 

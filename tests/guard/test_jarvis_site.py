@@ -380,6 +380,21 @@ def test_a_graceful_stop_with_a_clean_exit_reads_ended_cleanly() -> None:
     assert "the scheduler records a normal end (exit 0), not a cancel." in end["sentence"]
 
 
+def test_a_scheduler_end_is_said_in_words_not_its_code() -> None:
+    # Wing 31564: the application aborted with exit 1; Slurm counted the script CD.
+    record = endings.scheduler_end("slurm", "31564", "CD")
+    said = endings.ending(JobStatus(state=JobState.FAILED, exit_code=1, scheduler_end=record))
+    assert "says CD" not in said["sentence"]
+    assert "Slurm says the job completed." in said["sentence"]
+    assert "exit code 1 is the application's own" in said["sentence"]
+    timed = endings.scheduler_end("slurm", "7", "TO", native_reason="TimeLimit", cause="time_limit")
+    end = endings.ending(JobStatus(state=JobState.FAILED, scheduler_end=timed))
+    assert "It ended at its time limit: Slurm says the job ran out of time." in end["sentence"]
+    failed = endings.scheduler_end("slurm", "8", "F", native_reason="NonZeroExitCode")
+    end = endings.ending(JobStatus(state=JobState.FAILED, exit_code=2, scheduler_end=failed))
+    assert "Slurm says the job failed, because of a nonzero exit code." in end["sentence"]
+
+
 def test_only_decisions_jarvis_replayed_are_applied() -> None:
     report = {
         "applied_decisions": [
