@@ -49,6 +49,9 @@
   `resumed_at`. A second download to the same target at once is refused. The
   `files` tool reports a transfer's progress about every five seconds. This is
   the same on every link: ssh, frp stcp and frp xtcp.
+- A download from a worker site is checked against the site's own SHA-256 of
+  the file (`verified: site`), as over ssh, instead of by its size alone. A
+  worker from before this release still answers, checked by size.
 - How a job ended no longer compares the clocks of different hosts. The compute
   node's clock can be minutes off the login node's and relay's, so "ended on
   its own by T" could name a time before the cancel was asked. Relay now reads

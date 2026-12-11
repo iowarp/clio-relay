@@ -61,9 +61,10 @@ reads one back to check it.
   the agent's.
 - `verified` says how the copy was checked. `site` means the site hashed the
   file where it is (ssh runs `sha256sum` or `shasum -a 256`, local hashes it in
-  place). `read_back` means the site cannot hash, so relay read the upload back
-  and hashed it. `size` means a download was checked by its size alone. A copy
-  that does not match refuses with `unreachable` and asks for it again.
+  place, a worker hashes it on the site). `read_back` means the site cannot
+  hash, so relay read the upload back and hashed it. `size` means a download
+  was checked by its size alone. A copy that does not match refuses with
+  `unreachable` and asks for it again.
 - A download writes `<local_path>.relay-part` next to the target and moves it
   into place only after the check, so the target never holds a partial file.
   A download that stops part way keeps the part, with a note beside it

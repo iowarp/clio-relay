@@ -195,6 +195,11 @@ async def _file_op(adapter: SiteAdapter, op: str, body: dict[str, Any]) -> Any:
         return await files.stage(_decode(body.get("data")))
     if op == "has":
         return await files.has(_text(body, "digest"))
+    if op == "sha256":
+        summer = cast(
+            "Callable[[str], Awaitable[str | None]] | None", getattr(files, "sha256", None)
+        )
+        return await summer(_text(body, "path")) if summer is not None else None
     raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"unknown file operation {op!r}")
 
 
