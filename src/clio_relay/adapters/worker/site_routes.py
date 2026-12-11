@@ -210,7 +210,8 @@ def register_adapter_routes(
     @app.post(f"{prefix}/describe", dependencies=[auth_dependency])
     async def adapter_describe(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            info = await _site_adapter(ctx, body).describe()
+            adapter = _site_adapter(ctx, body)
+            info = await (adapter.look() if body.get("look") is True else adapter.describe())
             return info.model_dump(mode="json")
 
         return await _answer(action)

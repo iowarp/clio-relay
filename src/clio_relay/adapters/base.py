@@ -422,6 +422,22 @@ class Releases(Protocol):
 
 
 @runtime_checkable
+class Looks(Protocol):
+    """An adapter that can look at its site quickly. Optional.
+
+    The Compute page's Test and the probe after a sign-in call ``look`` instead of
+    ``describe``: they need the site answering and its scheduler's facts (the
+    scheduler and its partitions), not the resource graph, Spack or MPI. A look
+    reads the scheduler's facts through JARVIS's scheduler-only path, as describe
+    reads the rest through JARVIS. An adapter without it is described.
+    """
+
+    async def look(self) -> SiteInfo:
+        """Return the site's scheduler and partitions, with few facts."""
+        ...
+
+
+@runtime_checkable
 class CleansSite(Protocol):
     """An adapter that can remove what relay deployed on its site. Optional.
 

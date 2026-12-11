@@ -60,6 +60,9 @@ class SiteAdapter(BaseAdapter[LocalConfig]):
     async def describe(self) -> SiteInfo:
         return await self.site.describe(address=socket.gethostname(), verbs=self.implements)
 
+    async def look(self) -> SiteInfo:
+        return await self.site.look(address=socket.gethostname(), verbs=self.implements)
+
     async def run(self, spec: JobSpec, *, operation_id: str) -> JobHandle:
         return cast(JobHandle, await self.site.submit(spec, operation_id, mode="submit"))
 

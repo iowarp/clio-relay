@@ -78,12 +78,32 @@ class SiteLogin:
 
     async def describe(self, *, address: str, verbs: Iterable[Verb]) -> SiteInfo:
         """Describe the site: its scheduler, partitions, resource graph, JARVIS and MPI."""
+        return await self._described(address, verbs, scheduler_only=False)
+
+    async def look(self, *, address: str, verbs: Iterable[Verb]) -> SiteInfo:
+        """Look at the site: it answers, and JARVIS's scheduler facts (its partitions).
+
+        What the Compute page's Test needs. JARVIS reads the scheduler alone
+        (``sched info +scheduler_only``), with no Spack, modules or resource graph.
+        """
+        info = await self._described(address, verbs, scheduler_only=True)
+        facts = {key: info.facts.get(key) for key in ("host", "os", "machine", "home")}
+        facts["look"] = "The scheduler's facts only; describe reads the rest"
+        return info.model_copy(update={"facts": facts})
+
+    async def _described(
+        self, address: str, verbs: Iterable[Verb], *, scheduler_only: bool
+    ) -> SiteInfo:
         config = self.settings
         text = await self.sh(
             scripts.describe_script(
-                config.scheduler, config.remote_dir, config.jarvis, config.jarvis_graph
+                config.scheduler,
+                config.remote_dir,
+                config.jarvis,
+                config.jarvis_graph,
+                scheduler_only=scheduler_only,
             ),
-            "describe",
+            "look" if scheduler_only else "describe",
         )
         described = describing.site_info(
             text,

@@ -226,6 +226,19 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             found = await self._describe_posix()
             if found is not None:
                 return found
+        return await self._plain(scheduler)
+
+    async def look(self) -> SiteInfo:
+        """Look at this host: JARVIS's scheduler facts alone on POSIX, as ``ssh`` does."""
+        if POSIX:
+            found = await self._describe_posix(scheduler_only=True)
+            if found is not None:
+                facts = {key: found.facts.get(key) for key in ("host", "os", "machine", "home")}
+                facts["look"] = "The scheduler's facts only; describe reads the rest"
+                return found.model_copy(update={"facts": facts})
+        return await self._plain(self.scheduler())
+
+    async def _plain(self, scheduler: SchedulerName | None) -> SiteInfo:
         queues: list[str] = []
         if scheduler == "slurm":
             result = await run_bounded(
@@ -249,17 +262,22 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             verbs=sorted(self.implements),
         )
 
-    async def _describe_posix(self) -> SiteInfo | None:
+    async def _describe_posix(self, *, scheduler_only: bool = False) -> SiteInfo | None:
         """Describe this host with the ``ssh`` adapter's script, as a worker site does.
 
         It reads JARVIS's ``sched info`` (else ``sinfo``), the resource graph
         and the MPI, so a site relay's worker reaches has the same facts as one
-        reached over ``ssh``. ``None`` when the script cannot run here.
+        reached over ``ssh``; ``scheduler_only`` reads the scheduler's facts
+        alone. ``None`` when the script cannot run here.
         """
         from clio_relay.site import describing, scripts  # noqa: PLC0415
 
         script = scripts.describe_script(
-            self.config.scheduler, self._home(), self.config.jarvis, self.config.jarvis_graph
+            self.config.scheduler,
+            self._home(),
+            self.config.jarvis,
+            self.config.jarvis_graph,
+            scheduler_only=scheduler_only,
         )
         result = await run_bounded(
             ["sh", "-c", script], timeout_s=DESCRIBE_TIMEOUT_S, max_output_bytes=1 << 20
