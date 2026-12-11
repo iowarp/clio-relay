@@ -328,11 +328,11 @@ def _srun(arguments: Sequence[str], held_jobs: Collection[str]) -> tuple[str | N
         overlap = overlap or option == "--overlap"
         index += 1
     if job is None or not overlap:
-        return "srun runs here only as `srun --jobid=<job relay holds> --overlap <command>`", []
+        return "srun runs here only as `srun --jobid=<job CLIO holds> --overlap <command>`", []
     if job not in held_jobs:
         holds = ", ".join(sorted(held_jobs)) or "none"
         return (
-            f"job {job} is not a live allocation relay holds on this site (it holds: {holds})",
+            f"job {job} is not a live allocation CLIO holds on this site (it holds: {holds})",
             [],
         )
     inner = list(arguments[index:])

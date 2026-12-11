@@ -91,7 +91,7 @@ async def test_describe_lists_packages_and_run_pins_one_named_alone(
     assert report["packages"] == [] and report["jarvis"]["set_up"] is False
     assert report["jarvis"]["at"] == {"jarvis_cd": "a" * 40, "clio_jarvis": "f38ecb74abcd"}
     assert report["jarvis"]["state"].startswith(
-        "fx has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at this relay's"
+        "fx has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at CLIO's"
     )
     setattr(service.packages, "refresh", refresh)  # noqa: B010
 
@@ -362,28 +362,28 @@ async def test_each_look_says_when_and_what_and_a_failed_look_says_so(
     assert result["native_state"] == "RUNNING"
     looked = result["observed_at"]
     assert (await tasks.task_result(first)).status_message == (
-        "relay operation is running: Slurm says RUNNING"
+        "the operation is running: Slurm says RUNNING"
     )
     text = operation_result(service.view(first)).content[0]
-    assert f"relay last looked at {looked}; Slurm says RUNNING" in getattr(text, "text", "")
+    assert f"CLIO last looked at {looked}; Slurm says RUNNING" in getattr(text, "text", "")
 
     answer[0] = RuntimeError("ssh: connection reset")
     failed = await service.refresh(record.operation_id)
     assert failed.state == OperationState.RUNNING
     assert (failed.result or {})["message"] == (
-        "relay could not observe the job: RuntimeError: ssh: connection reset"
+        "CLIO could not observe the job: RuntimeError: ssh: connection reset"
     )
     assert (failed.result or {})["observation_failed_at"]
     status = str((await tasks.task_result(failed)).status_message)
-    assert status.startswith(f"last known: running, as relay last saw it at {when(looked)}")
-    assert "relay can't reach it now" in status
+    assert status.startswith(f"last known: running, as CLIO last saw it at {when(looked)}")
+    assert "CLIO can't reach it now" in status
     assert "RuntimeError: ssh: connection reset" in status
     unseen = service.view(failed)["last_known"]
     assert unseen["current"] is False
     assert unseen["seen_at"] == looked
     text = getattr(operation_result(service.view(failed)).content[0], "text", "")
     assert "is running." not in text
-    assert f"was running when relay last saw it at {when(looked)}" in text
+    assert f"was running when CLIO last saw it at {when(looked)}" in text
     assert "last known, not current" in text
 
     answer[0] = JobStatus(state=JobState.RUNNING, native_state="RUNNING")

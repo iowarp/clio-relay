@@ -167,7 +167,7 @@ def lost(
         return Refusal(
             RefusalReason.UNREACHABLE,
             (
-                f"relay could not start {what} on {who}: the ssh call ended (exit {exit_code}) "
+                f"CLIO could not start {what} on {who}: the ssh call ended (exit {exit_code}) "
                 f"before the command started, so nothing ran.{error} It is safe to try again "
                 "once that is fixed."
             ),
@@ -256,7 +256,7 @@ def refusal(
                 + ". The machine may have been reinstalled, or someone may be in the middle. "
                 "Check the new fingerprint with the site's administrators. If it is right, "
                 f"remove the old key with `{remove}` and connect "
-                f"once with `ssh {profile}` to record the new one. Relay will not connect "
+                f"once with `ssh {profile}` to record the new one. CLIO will not connect "
                 "until then."
             ),
             cause=found,
@@ -265,7 +265,7 @@ def refusal(
         return Refusal(
             RefusalReason.UNREACHABLE,
             (
-                f"ssh has no host key on record for {profile}, and relay never accepts one "
+                f"ssh has no host key on record for {profile}, and CLIO never accepts one "
                 f"it cannot check. Connect once yourself with `ssh {profile}`, check the "
                 "fingerprint and accept it, then try again."
             ),

@@ -221,7 +221,7 @@ def frp_unusable(site: SiteServe, rendezvous: Rendezvous) -> str | None:
             return f"has no client for the site: frpc_binary {site.frpc_binary} is missing"
     if rendezvous.protocol not in VISITOR_PROTOCOLS:
         return (
-            f"uses {rendezvous.protocol}, which relay's frp visitor does not speak "
+            f"uses {rendezvous.protocol}, which CLIO's frp visitor does not speak "
             f"(it speaks {', '.join(VISITOR_PROTOCOLS)})"
         )
     try:

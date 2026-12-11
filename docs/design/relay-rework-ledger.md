@@ -3442,3 +3442,25 @@ D8 left the sign-in prompts and refusals a person reads.
   - The MCP tool descriptions and code comments stay as they are, since only the agent and developers read them.
 
 No tests run locally; ruff and pyright only.
+
+### D10: every text a person reads says CLIO (2.0.1)
+
+D9 left the asks, plans and job texts that still said relay.
+
+- Decision: every message a person can read names CLIO or says what happens, never relay. By area:
+  - Asks and plans: the guarded spend ask ("CLIO asks before every job here. Change this under Spending on the Compute page."), the exec plan card ("CLIO runs this once on …"), the files asks and transfers, the plan card, confirm's approvals and cancellations, the install, queue-switch and held-service texts.
+  - Job endings, declines, refusals and ownership; shutdown's "CLIO cannot confirm or stop it"; the observe lines, now "CLIO could not observe the …"; the ssh adapter's "listing CLIO's jobs".
+  - The sign-in pages and askpass, the identity stores, the serve plans, reports and detach texts, the forward exits, site describe, clean, jobs and facts, and the JARVIS submit, plan, report and site texts.
+- Decision: the last-known reader accepts both the old "relay could not observe the " prefix and the new one, so records written before this change still read as unobserved.
+- Left as they are, on purpose:
+  - Strings that code matches: `NOT_SIGNED_IN`'s "relay holds no signed-in connection to", the "relay: forwarding" and "relay: " prefixes of forward and the forwarder, links' `RESTARTED`, and the shell's "relay: " prefix.
+  - Logs, the warm holder's line, setting values (`jarvis_graph = "relay"`, the GS value, `by="relay"`), the "clio-relay jarvis:" prefixes and the UDP relay.
+  - The MCP tool titles and descriptions, Field descriptions, comments, docstrings and docs/adapters, since only the agent and developers read them.
+- Decision: es, ja and el need nothing. The remaining "relay" in them is only the names clio-relay and `~/.clio-relay`.
+- Facts, live with a fresh CLIO 0.9.7.5 home on D: and relay spawned by CLIO inside its fence on Windows, running this branch, with Claude Code (sonnet 5.5) as the agent and every prompt sent through the composer:
+  - "On my Ares site, run mkdir -p ~/clio-card-check on the login node." The plan card read "CLIO runs this once on Ares's login node: mkdir -p …", and its evidence read "The site is guarded, so CLIO asks before a command that is not read-only." Declined: "The command did not run."
+  - A raw Slurm job on the Secure Ares was refused, since a Secure site takes only reviewed packages; the agent's fallback through exec showed "CLIO runs this once on Ares's login node, which submits a slurm job: sbatch …". Declined; nothing ran.
+  - With Ares set to Open and Ask every time, a run of `hostname` asked "Run hostname on Ares?", "CLIO submits it to the scheduler's default queue", with the evidence ending "CLIO asks before every job here. Change this under Spending on the Compute page." Declined: "Nothing was submitted, so the job did not run."
+- Fact: the agent's own replies can still say relay. They come from the model, the tool titles such as "Describe relay, a site, or an operation" and CLIO's own texts, all outside this change.
+
+No tests run locally; ruff and pyright only.

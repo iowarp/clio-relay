@@ -916,7 +916,7 @@ class RelayService:
             record = self.operation(operation_id)
             if not record.state.final:
                 result = dict(record.result or {})
-                result["message"] = f"relay could not observe the {what}: {why}"
+                result["message"] = f"CLIO could not observe the {what}: {why}"
                 result[last_known.FAILED_AT] = utc_now().isoformat()
                 result.setdefault(OBSERVATION_FAILING_SINCE, result[last_known.FAILED_AT])
                 result[last_known.REASON] = reason

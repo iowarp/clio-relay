@@ -114,7 +114,7 @@ class SiteLogin:
         if not root.is_absolute():
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"{self.title} did not report relay's directory",
+                f"{self.title} did not report CLIO's directory",
             )
         job_dir = root / "jobs" / operation_id
         detected = one(sections, "scheduler") or "none"

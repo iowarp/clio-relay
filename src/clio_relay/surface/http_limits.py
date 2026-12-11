@@ -28,7 +28,7 @@ class _ChunkSizedSessionManager(_Base):
         # Read loosely so the check stays: a newer SDK may wrap it differently.
         limit = getattr(self, "asgi_app", None)
         if not isinstance(limit, RequestBodyLimitMiddleware):
-            raise RuntimeError("the MCP SDK no longer limits bodies where relay expects it")
+            raise RuntimeError("the MCP SDK no longer limits bodies where CLIO expects it")
         limit.max_body_size = MAX_HTTP_BODY_BYTES
         self.max_request_body_size = MAX_HTTP_BODY_BYTES
 

@@ -99,8 +99,8 @@ def _said(outcome: str, ended: list[str], left: list[str], chosen: str | None) -
     if outcome == "pending":
         one = len(left) == 1
         return (
-            f"Relay asked whether to end {_them(left)} when this job is submitted; "
-            f"relay has ended nothing yet, so {'it is' if one else 'they are'} left running."
+            f"CLIO asked whether to end {_them(left)} when this job is submitted; "
+            f"nothing has been ended yet, so {'it is' if one else 'they are'} left running."
         )
     if outcome in ("declined", "cancelled", "not_submitted"):
         why = {
@@ -108,14 +108,14 @@ def _said(outcome: str, ended: list[str], left: list[str], chosen: str | None) -
             "cancelled": "This job was cancelled before it was submitted",
             "not_submitted": "This job ended before it was submitted",
         }[outcome]
-        return f"{why}, so relay ended nothing and {_running(left)}."
+        return f"{why}, so nothing was ended and {_running(left)}."
     if chosen == "end":
-        done = f"Relay ended {_them(ended)} as this job was submitted, as the person chose"
+        done = f"CLIO ended {_them(ended)} as this job was submitted, as the person chose"
         if not ended:
             done = "The person chose to end them as this job was submitted"
         return done + (f", but could not end {_them(left)}, so {_running(left)}." if left else ".")
     basis = "as the person chose" if chosen == "keep" else "the default, as nobody chose otherwise"
-    return f"Relay left {_them(left)} running, {basis}."
+    return f"CLIO left {_them(left)} running, {basis}."
 
 
 def _settled(
@@ -222,7 +222,7 @@ def described(record: OperationRecord) -> str:
         details.append(f"holding {nodes} node{'s' if nodes != 1 else ''}")
     result = record.result or {}
     if str(result.get("observation_failed_at") or "") > str(result.get("observed_at") or ""):
-        details.append("though relay could not check it just now")
+        details.append("though CLIO could not check it just now")
     details.append(f"up since {record.created_at:%H:%M} UTC")
     return f"{what} ({', '.join(details)})"
 
@@ -261,10 +261,10 @@ async def question(service: RelayService, site: SiteEntry, record: OperationReco
     if others:
         many = len(others) > 1
         theirs = (
-            f"{'Services' if many else 'A service'} another caller of relay's started "
+            f"{'Services' if many else 'A service'} another caller of CLIO's started "
             f"(another conversation, say) {'run' if many else 'runs'} on {site.title} too: "
             f"{_listed(others)}. {'They are' if many else 'It is'} that caller's to end, "
-            f"so relay leaves {'them' if many else 'it'} running."
+            f"so CLIO leaves {'them' if many else 'it'} running."
         )
     if not own:
         return Held(theirs, [])

@@ -108,7 +108,7 @@ class _KeyringBackend:
         if module is None:
             raise Refusal(
                 RefusalReason.ADAPTER_UNAVAILABLE,
-                "relay keeps its own sign-ins in the keyring, and the keyring package "
+                "CLIO keeps its own sign-ins in the keyring, and the keyring package "
                 "is not installed",
             )
         try:
@@ -119,7 +119,7 @@ class _KeyringBackend:
             raise Refusal(
                 RefusalReason.ADAPTER_UNAVAILABLE,
                 f"the keyring refused: {type(exc).__name__}. Set CLIO_RELAY_KEYRING=file "
-                "to keep relay's sign-ins in a private file instead",
+                "to keep CLIO's sign-ins in a private file instead",
             ) from exc
 
     def get(self, name: str) -> str | None:
@@ -217,7 +217,7 @@ class _FileBackend:
     def _refusal(self, why: str) -> Refusal:
         return Refusal(
             RefusalReason.ADAPTER_UNAVAILABLE,
-            f"relay keeps its sign-ins in {self.path}, and {why}",
+            f"CLIO keeps its sign-ins in {self.path}, and {why}",
             path=str(self.path),
         )
 

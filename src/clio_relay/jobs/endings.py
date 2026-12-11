@@ -66,7 +66,7 @@ SEEN_LAG_S = 10.0
 HEADLINES: dict[str, str] = {
     "stopped": "stopped on request",
     "time_limit": "ended at its time limit",
-    "cancelled": "was cancelled outside relay",
+    "cancelled": "was cancelled outside CLIO",
     "failed": "failed",
     "completed": "completed",
 }
@@ -290,7 +290,7 @@ def _sentence(
         parts.append("It did not stop cleanly." if own else f"It did not stop cleanly: {fault}.")
         if requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
-            parts.append(f"Relay had asked it to end at {requested.get('at')}{why}.")
+            parts.append(f"CLIO had asked it to end at {requested.get('at')}{why}.")
         elif asked:
             kind, request = asked
             when = request.get("requested_at")
@@ -300,24 +300,24 @@ def _sentence(
     elif how == "time_limit":
         parts.append(f"It ended at its time limit: {said}.")
         if requested:
-            parts.append(f"Relay had also asked it to end at {requested.get('at')}.")
+            parts.append(f"CLIO had also asked it to end at {requested.get('at')}.")
     elif how == "stopped":
         if requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
             parts.append(
-                f"It stopped on request: relay asked it to end at {requested.get('at')}{why}."
+                f"It stopped on request: CLIO asked it to end at {requested.get('at')}{why}."
             )
         elif asked:
             kind, request = asked
             when = request.get("requested_at")
             at = f" at {when}" if when else ""
             parts.append(
-                f"It stopped on a request relay did not send: JARVIS recorded a {kind}{at}."
+                f"It stopped on a request CLIO did not send: JARVIS recorded a {kind}{at}."
             )
         if said:
             parts.append(f"{said}.")
     elif how == "cancelled":
-        parts.append(f"It was cancelled outside relay: {said or 'the scheduler cancelled it'}.")
+        parts.append(f"It was cancelled outside CLIO: {said or 'the scheduler cancelled it'}.")
     elif how == "failed":
         if said and scheduler and scheduler.get("cause"):
             parts.append(f"It failed: {said}.")
@@ -326,12 +326,12 @@ def _sentence(
             if said:
                 parts.append(f"{said}.")
         if requested:
-            parts.append(f"Relay had asked it to end at {requested.get('at')}.")
+            parts.append(f"CLIO had asked it to end at {requested.get('at')}.")
     else:
         parts.append(f"It completed with exit code {code if code is not None else 0}.")
         if requested:
             parts.append(
-                f"Relay had asked it to end at {requested.get('at')}; "
+                f"CLIO had asked it to end at {requested.get('at')}; "
                 "nothing on record shows that request ended it."
             )
     if stopped and stopped.get("sentence"):

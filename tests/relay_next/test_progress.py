@@ -95,7 +95,7 @@ async def test_a_reported_step_reaches_the_operation_and_the_task(
     assert view["outputs"][0]["metadata"]["provenance"] == PROVENANCE
     task = await RelayTasksExtension(service).task_result(seen)
     assert task.status_message == (
-        "relay operation is running: step 3 of 10; wrote snapshot 3; views: snapshots"
+        "the operation is running: step 3 of 10; wrote snapshot 3; views: snapshots"
     )
     await service.cancel(record.operation_id)
     await service.close()
@@ -108,7 +108,7 @@ async def test_a_task_without_steps_keeps_its_plain_status(relay_paths: RelayPat
     record = await _running(service, record.operation_id)
     assert progress_message(record) is None
     task = await RelayTasksExtension(service).task_result(record)
-    assert task.status_message == f"relay operation is {record.state.value}"
+    assert task.status_message == f"the operation is {record.state.value}"
     await service.cancel(record.operation_id)
     await service.close()
 

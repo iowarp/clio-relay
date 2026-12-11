@@ -190,7 +190,7 @@ def framed(script: str, marker: bytes) -> tuple[str, bytes]:
     reader = (
         f"relay_script=$(dd bs=1 count={len(payload)} 2>/dev/null); "
         f"case $relay_script in *{end}) ;; *) "
-        "echo relay: the script reached the site cut short, so none of it ran >&2; "
+        "echo the script reached the site cut short, so none of it ran >&2; "
         f"exit {CUT_SHORT};; esac; "
         f"echo {marker.decode()}{START.decode()} >&2; "
         f'eval "${{relay_script%{end}}}"'

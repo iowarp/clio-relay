@@ -131,7 +131,7 @@ class _PacedConnection(QuicConnection):
             raise RuntimeError(
                 "this aioquic keeps its flow control differently (no "
                 + ", ".join(missing)
-                + "); relay's direct path cannot bound what it receives"
+                + "); CLIO's direct path cannot bound what it receives"
             )
         self.unread: dict[int, int] = {}
         self.withheld = False

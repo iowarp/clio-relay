@@ -540,7 +540,7 @@ def _jarvis_env(home: str, jarvis: str, graph: str = "") -> str:
 # (jarvis_installs), without jarvis-cd's builtin; every call leaves builtin out too.
 _SET_UP = (
     '[ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ] '
-    '|| { echo "relay has not set up JARVIS on this site yet" >&2; exit 69; }\n'
+    '|| { echo "CLIO has not set up JARVIS on this site yet" >&2; exit 69; }\n'
     + jarvis_graph.NO_BUILTIN
 )
 

@@ -105,7 +105,7 @@ def check_outputs_dir(outputs: str | None, *own: str | None) -> str | None:
             continue
         if found == mine or found.startswith(mine.rstrip("/") + "/") or mine == ".":
             raise ValueError(
-                f"outputs_dir {outputs} is inside relay's own directory {home}, which site "
+                f"outputs_dir {outputs} is inside CLIO's own directory {home}, which site "
                 "clean deletes; pick a directory outside it"
             )
     return outputs

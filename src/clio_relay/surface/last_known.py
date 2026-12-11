@@ -25,7 +25,7 @@ WHY = "observation_failed_why"
 KEYS = (FAILED_AT, OBSERVATION_FAILING_SINCE, REASON, WHY)
 """The result keys a look that works clears."""
 
-_OLD_PREFIX = "relay could not observe the "
+_OLD_PREFIXES = ("relay could not observe the ", "CLIO could not observe the ")
 
 
 def failure(error: Exception | str) -> tuple[str, str]:
@@ -65,7 +65,7 @@ def last_known(result: Mapping[str, Any] | None) -> dict[str, Any] | None:
         # A record a relay before this one wrote kept only the message.
         said = found.get("message")
         why = said if isinstance(said, str) else ""
-        if why.startswith(_OLD_PREFIX):
+        if why.startswith(_OLD_PREFIXES):
             why = why.split(": ", 1)[-1]
     return {
         "current": False,
@@ -80,16 +80,16 @@ def last_known(result: Mapping[str, Any] | None) -> dict[str, Any] | None:
 def as_of(block: Mapping[str, Any], recorded_at: object = None) -> str:
     """Say when the last known state is from: ``relay last saw it at T``."""
     if block.get("seen_at"):
-        return f"relay last saw it at {when(block['seen_at'])}"
+        return f"CLIO last saw it at {when(block['seen_at'])}"
     if recorded_at:
-        return f"relay recorded it at {when(recorded_at)} and has not seen it since"
-    return "relay has not seen it yet"
+        return f"CLIO recorded it at {when(recorded_at)} and has not seen it since"
+    return "CLIO has not seen it yet"
 
 
 def cannot_see(block: Mapping[str, Any]) -> str:
     """Say why relay can't see it now and since when."""
     why = f": {block['why']}" if block.get("why") else ""
-    return f"relay can't reach it now (since {when(block['unseen_since'])}){why}"
+    return f"CLIO can't reach it now (since {when(block['unseen_since'])}){why}"
 
 
 def lead(state: str, block: Mapping[str, Any], recorded_at: object = None) -> str:

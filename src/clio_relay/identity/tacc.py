@@ -226,8 +226,8 @@ class TaccIdentity:
         if not self.settings.client_id:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "relay has no OAuth client for the TACC tenant yet. Create one with your "
-                "TACC account (the tapis adapter page, 'your OAuth client', shows how) and "
+                "CLIO has no OAuth client for the TACC tenant yet. Create one with your "
+                "TACC account (the Tapis guide, 'your OAuth client', shows how) and "
                 "set CLIO_RELAY_TACC_CLIENT_ID and CLIO_RELAY_TACC_CLIENT_KEY",
                 provider=PROVIDER,
             )

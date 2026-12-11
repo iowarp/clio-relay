@@ -53,15 +53,15 @@ def classify_exit(lines: list[str], host: str | None) -> Refusal | None:
     if any(mark in text for mark in NOT_SIGNED_IN):
         return Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            "the site signs in with a code, and relay's signed-in connection to it is "
-            "gone (relay restarted, or the connection dropped). Sign in again, then serve again",
+            "the site signs in with a code, and CLIO's signed-in connection to it is "
+            "gone (CLIO restarted, or the connection dropped). Sign in again, then serve again",
             host=host,
             detail=last,
         )
     if any(mark in text for mark in HOST_KEY_FAILED):
         return Refusal(
             RefusalReason.HOST_KEY_UNVERIFIED,
-            f"ssh could not verify {node}'s host key, so relay did not connect to it. "
+            f"ssh could not verify {node}'s host key, so CLIO did not connect to it. "
             "Neither the login host's known_hosts files nor this desktop's list a key "
             f"that matches it. Ask the site's admins for {node}'s key, or connect to it "
             "once through the login host to check and accept it, then serve again",
@@ -79,7 +79,7 @@ def classify_exit(lines: list[str], host: str | None) -> Refusal | None:
     if any(mark in text for mark in LOGIN_REFUSED):
         return Refusal(
             RefusalReason.UNREACHABLE,
-            f"{node} refused relay's ssh login through the login host: {last}",
+            f"{node} refused CLIO's ssh login through the login host: {last}",
             host=host,
             detail=last,
         )

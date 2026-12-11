@@ -190,8 +190,8 @@ class WorkerConnection:
         protocol = status.get("worker_protocol")
         if not isinstance(protocol, int) or not self._oldest <= protocol <= WORKER_PROTOCOL:
             raise WorkerOutdated(
-                f"the worker for {self._cluster} was placed by an older relay "
-                f"(protocol {status.get('worker_protocol')!r}, this relay speaks "
+                f"the worker for {self._cluster} was placed by an older version of CLIO "
+                f"(protocol {status.get('worker_protocol')!r}; this version speaks "
                 f"{WORKER_PROTOCOL}); sign in again to place a current one"
             )
         expected = {

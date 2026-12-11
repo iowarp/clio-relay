@@ -418,7 +418,7 @@ def check_wrappable(spec: ServiceSpec) -> None:
         if item.name == SERVE_DIR or item.name.startswith(f"{SERVE_DIR}/"):
             raise Refusal(
                 RefusalReason.INVALID_SPEC,
-                f"input {item.name!r} is inside {SERVE_DIR}/, which relay uses",
+                f"input {item.name!r} is inside {SERVE_DIR}/, which CLIO uses",
             )
     if job.steps():
         for port in spec.ports:
@@ -426,7 +426,7 @@ def check_wrappable(spec: ServiceSpec) -> None:
                 raise Refusal(
                     RefusalReason.INVALID_SPEC,
                     f"port {port.name!r}: a package service cannot take a secret, because "
-                    "secrets reach only relay's wrapper and JARVIS starts the package",
+                    "secrets reach only CLIO's wrapper and JARVIS starts the package",
                     field="protection",
                 )
         return
@@ -540,7 +540,7 @@ def site_files(plan: ServePlan) -> dict[str, bytes]:
                 raise Refusal(
                     RefusalReason.INVALID_CONFIG,
                     f"site {plan.site!r} has no frp client: set its serve frpc (a site path), "
-                    "or frpc_binary (a local frpc built for the site, which relay copies in)",
+                    "or frpc_binary (a local frpc built for the site, which CLIO copies in)",
                     site=plan.site,
                 )
             try:

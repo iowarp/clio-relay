@@ -76,7 +76,7 @@ if TYPE_CHECKING:
 CARD_KIND = "job_card"
 EXEC_CONFIRM_KIND = "exec_confirm"
 CANCEL_KIND = "cancel_confirm"
-_LEFT_TO_RELAY = "Your host left this call's confirm to relay: this is the one question for it."
+_LEFT_TO_RELAY = "Your host left this call's confirm to CLIO: this is the one question for it."
 REVIEW_FIRST = "review_first"
 """The ``record.result`` key of a package job whose own asks wait on its reviews or sign-in.
 
@@ -366,7 +366,7 @@ def _meanings(
     """A submit approval's title, and what approving and declining it do."""
     cost = cost_text(charge) if spends else None
     queue = f"the {charge.queue} queue" if charge.queue else "the scheduler's default queue"
-    yes = f"Relay submits it to {queue}" + (f"; it may use {cost}." if cost else ".")
+    yes = f"CLIO submits it to {queue}" + (f"; it may use {cost}." if cost else ".")
     return f"{action} on {site.title}", yes, "Nothing is submitted and nothing is spent."
 
 
@@ -457,9 +457,9 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
         binding=binding,
         message=message,
         title=f"Run a command on {site.title}",
-        yes=f"Relay runs this command once on {site.title}'s login side: {shown_command(command)}",
+        yes=f"CLIO runs this command once on {site.title}'s login side: {shown_command(command)}",
         plain=False,
-        not_done="Relay did not run the command.",
+        not_done="The command did not run.",
     )
 
 
@@ -519,7 +519,7 @@ async def cancel_confirm(
     why = (
         _LEFT_TO_RELAY
         if flagged
-        else f"{site.title} is guarded, so relay asks before it ends a running job."
+        else f"{site.title} is guarded, so CLIO asks before it ends a running job."
     )
     if record.kind == "serve" and record.state == OperationState.RUNNING:
         # The one offer to end a service: it says what ends and what the person gets back.
@@ -543,15 +543,15 @@ async def cancel_confirm(
         message=message,
         title=f"{verb.capitalize()} {what} on {site.title}",
         yes=(
-            f"Relay {verb}s {what}{native}: its programs end and its nodes are released."
+            f"CLIO {verb}s {what}{native}: its programs end and its nodes are released."
             if ending
-            else f"Relay {verb}s {what}{native}."
+            else f"CLIO {verb}s {what}{native}."
         ),
         plain=False,
         not_done=(
-            "Relay did not stop it, so the service keeps running."
+            "CLIO did not stop it, so the service keeps running."
             if ending
-            else f"Relay did not {verb} it, so it goes on."
+            else f"CLIO did not {verb} it, so it goes on."
         ),
         operation_id=record.operation_id,
         meta={job_card.JOB_META: snapshot} if snapshot else None,
@@ -559,14 +559,14 @@ async def cancel_confirm(
 
 
 _LEADS = {
-    "exec_plan": "the site is guarded, so relay asks the person before it runs a command "
+    "exec_plan": "the site is guarded, so CLIO asks the person before it runs a command "
     "that is not read-only",
 }
 
 
 def needs_person(service: RelayService, ask: Ask, again: str) -> ToolResult:
     """The typed refusal for a one-shot ask a client cannot show; ``again`` says how to go on."""
-    lead = _LEADS.get(str(ask.binding.get("kind")), "relay asks the person first")
+    lead = _LEADS.get(str(ask.binding.get("kind")), "CLIO asks the person first")
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
         f"{lead}. Open the page, or run `clio-relay asks answer`, then {again}",

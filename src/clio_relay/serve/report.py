@@ -47,7 +47,7 @@ def job_path(plan: ServePlan, name: str) -> str:
     if not plan.job_dir:
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
-            f"adapter {plan.adapter} gave no job_dir in its handle; relay cannot read serve/",
+            f"{plan.adapter} gave no job_dir in its handle; CLIO cannot read serve/",
         )
     return f"{plan.job_dir.rstrip('/')}/{SERVE_DIR}/{name}"
 

@@ -136,15 +136,15 @@ def test_a_missing_jarvis_says_whose_it_is() -> None:
     assert stale.data["pin"] == "a" * 40 + " f38ecb74abcd"
     assert stale.data["installable"] == JARVIS_PIN
     assert stale.message.startswith(
-        "lab has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at this "
-        "relay's jarvis-cd bbbbbbbb with clio-jarvis dae7f4d8abcd; relay sets its own up "
+        "lab has JARVIS at jarvis-cd aaaaaaaa with clio-jarvis f38ecb74abcd, not at "
+        "CLIO's jarvis-cd bbbbbbbb with clio-jarvis dae7f4d8abcd; CLIO sets its own up "
         "beside it and leaves that one as it is. "
     )
     absent = missing_jarvis('{"missing":"jarvis","tried":"/h/j"}', site="lab")
     assert absent.reason == RefusalReason.ADAPTER_UNAVAILABLE
     assert absent.data["installable"] == JARVIS_PIN
     assert "pin" not in absent.data
-    assert absent.message.startswith("lab has no JARVIS root that relay set up; ")
+    assert absent.message.startswith("lab has no JARVIS root that CLIO set up; ")
 
 
 def test_a_refusal_keeps_jarvis_typed_issues_even_pretty_printed() -> None:

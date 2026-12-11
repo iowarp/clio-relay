@@ -216,7 +216,7 @@ def refusal(issues: list[dict[str, Any]], *, site: str) -> Refusal:
     message = (
         f"JARVIS on {site} needs a person to confirm {fact} before it submits"
         f"{': ' + said if said else ''}. Investigate with the issue's probes, propose a "
-        f"value, and once the person confirms, answer through relay's JARVIS exec "
+        f"value, and once the person confirms, answer through CLIO's JARVIS exec "
         f"({ANSWER} <issue_id> ...); then run again"
     )
     return Refusal(

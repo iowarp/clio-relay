@@ -70,7 +70,7 @@ def site_info(
     where = f"on {job['nodes']} compute nodes for up to {job['time']}" if job else "here"
     source = first("graph_source") or ("setting" if graph_setting else "relay")
     summary = (
-        f"Relay's network collection job runs {where} with JARVIS and collects the "
+        f"CLIO's network collection job runs {where} with JARVIS and collects the "
         "networks it sees "
         + (
             "into the site's resource graph."
@@ -98,8 +98,8 @@ def site_info(
             graph[key] = one[key]
     if "unused" in one:
         graph["unused_note"] = (
-            "Files a former relay or JARVIS kept beside this graph; nothing reads them, "
-            "and relay deletes none"
+            "Files an older CLIO or JARVIS kept beside this graph; nothing reads them, "
+            "and CLIO deletes none"
         )
     proposals = graph_offers.offers(
         jarvis_submit.graph_report("\n".join(sections.get("proposals", []))),
@@ -114,18 +114,18 @@ def site_info(
     if source == "site":
         graph["note"] = (
             "The site publishes this resource graph ($JARVIS_RESOURCE_GRAPH) and every "
-            "relay JARVIS call reads it alone. A gap in it is filled by a proposal the "
+            "CLIO JARVIS call reads it alone. A gap in it is filled by a proposal the "
             "person confirms into it"
         )
         if "graph" not in sections:
             graph["note"] += (
-                ". Its net section is read with relay's JARVIS, so net shows once "
-                "relay has set up JARVIS on the site; null until then is not empty"
+                ". Its net section is read with CLIO's JARVIS, so net shows once "
+                "CLIO has set up JARVIS on the site; null until then is not empty"
             )
     form = net.get("form") if net else None
     if source != "site" or (net is not None and form != "v1"):
         unset = (
-            "The site's jarvis_graph setting is relay: relay's own graph, whatever the "
+            "The site's jarvis_graph setting is relay: CLIO's own graph, whatever the "
             "site publishes. "
             if graph_setting == jarvis_submit.OWN_GRAPH
             else "The site's jarvis_graph setting names this graph. "
@@ -135,7 +135,7 @@ def site_info(
             else "The site publishes no resource graph ($JARVIS_RESOURCE_GRAPH is unset). "
         )
         lands = (
-            "into relay's own graph"
+            "into CLIO's own graph"
             if source == "relay"
             else "as a proposal the person then confirms into the graph"
         )
@@ -144,7 +144,7 @@ def site_info(
             "pipeline": pipeline,
             "plan": {"kind": "resource_graph", "summary": summary, "submits": job is not None},
             "note": (
-                unset + "Relay's network collection job collects the networks on compute "
+                unset + "CLIO's network collection job collects the networks on compute "
                 f"nodes, {lands}; run this with exec (and this plan on a guarded site) once "
                 "the person approves, then describe again"
             ),
@@ -199,7 +199,7 @@ def _node_facts(sections: dict[str, list[str]]) -> dict[str, Any] | None:
         "unknown": report.get("unknown"),
         "note": (
             "Facts the person confirmed about single nodes, each with who measured it, how, "
-            "when and the evidence. Relay acts on none of them; propose one with site_fact"
+            "when and the evidence. CLIO acts on none of them; propose one with site_fact"
         ),
     }
 
@@ -218,12 +218,12 @@ def _sched_facts(
                 "source": "sinfo",
                 "observed_at": utc_now().isoformat(),
                 "note": (
-                    "relay has not set up JARVIS on this site yet, so the partitions are "
+                    "CLIO has not set up JARVIS on this site yet, so the partitions are "
                     "the sinfo query JARVIS's sched info reads, as of observed_at; "
                     "JARVIS's report replaces them once it is set up"
                 ),
             }
-        return {"note": "relay has not set up JARVIS on this site yet; a package job asks to"}
+        return {"note": "CLIO has not set up JARVIS on this site yet; a package job asks to"}
     return {"note": "jarvis sched info gave no report", "detail": quoted(text) or None}
 
 
@@ -237,7 +237,7 @@ def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str,
         "note": (
             "exec_read + sched info|rg facts show|rg nodefacts show|rg skill list|show NAME "
             "+json: no plan. "
-            "exec_read + spack find|info|spec, named bare: relay's Spack at spack_root. "
+            "exec_read + spack find|info|spec, named bare: CLIO's Spack at spack_root. "
             "exec + rg facts answer|rg skill set|rg net set|spack prepare --root <spack_root> "
             "--site_spack <root> +json, once the person agrees; a guarded site asks a plan"
         ),

@@ -568,7 +568,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         if plan is None:
             raise Refusal(
                 RefusalReason.OPERATION_NOT_FOUND,
-                f"no service {operation_id} on this relay host",
+                f"no service {operation_id} on this computer",
                 operation_id=operation_id,
             )
         return plan
@@ -689,7 +689,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             plan.ready_at = utc_now()
             self._save(plan)
         if plan.desktop_closed_at is not None:
-            message = "running; relay's desktop ports were closed by shutdown"
+            message = "running; CLIO's desktop ports were closed by shutdown"
             return status.model_copy(update={"message": message}), None
         blocked = await self._keys_blocked(plan, adapter, status)
         if blocked is not None:
@@ -712,8 +712,8 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
         if plan.forward_lasting is False:
             notes.append(
-                "the desktop forward ends with this relay process, because the host holds "
-                "every process relay starts; the next relay process starts it again"
+                "the desktop forward ends with this CLIO process, because the host holds "
+                "every process CLIO starts; the next CLIO process starts it again"
             )
         link = forward.path()
         shown = link.requested == "xtcp" or (link.event is not None and link.state != "up")

@@ -199,7 +199,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
             if not value:
                 raise Refusal(
                     RefusalReason.NEEDS_SIGN_IN,
-                    f"relay has no {credentials.provider} key {name}; add it on relay's page",
+                    f"CLIO has no {credentials.provider} key {name}; add it on CLIO's page",
                     provider=f"keyring:{name}",
                     cloud=credentials.provider,
                     secret=name,
@@ -464,7 +464,7 @@ class SkyAdapter(BaseAdapter[SkyConfig]):
         message = str(reason) if reason else None
         exit_code = _exit_code(state, message)
         if state == JobState.FAILED and not _EXIT_CODE.search(message or ""):
-            message = f"{message or native}; SkyPilot reports no exit code, so relay records 1"
+            message = f"{message or native}; SkyPilot reports no exit code, so CLIO records 1"
         outputs: list[OutputRef] = []
         if state.final and operation_id:
             outputs, note = await self._outputs(operation_id, handle.native_id)

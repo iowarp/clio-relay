@@ -50,7 +50,7 @@ def local_path(value: str | None) -> Path:
     if not path.is_absolute():
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS,
-            "local_path is a path on the relay host: give it absolute, or under ~",
+            "local_path is a path on this computer: give it absolute, or under ~",
             local_path=value,
         )
     return path
@@ -59,8 +59,8 @@ def local_path(value: str | None) -> Path:
 def _unreadable(path: Path, error: OSError) -> Refusal:
     return Refusal(
         RefusalReason.POLICY_REFUSED,
-        f"relay cannot open {path} ({error.strerror or error}). Relay reads and writes "
-        "local files as its own process: when the host runs relay inside a sandbox, the "
+        f"CLIO cannot open {path} ({error.strerror or error}). CLIO reads and writes "
+        "local files as its own process: when the host runs CLIO inside a sandbox, the "
         "sandbox must let it reach this path",
         local_path=str(path),
     )
@@ -71,7 +71,7 @@ def _open_source(path: Path) -> tuple[BinaryIO, int]:
         if not path.is_file():
             raise Refusal(
                 RefusalReason.PATH_NOT_FOUND,
-                f"{path} is not a file on the relay host",
+                f"{path} is not a file on this computer",
                 local_path=str(path),
             )
         handle = path.open("rb")
@@ -152,7 +152,7 @@ def _check_target(target: Path, overwrite: bool) -> Path:
     if target.exists() and not overwrite:
         raise Refusal(
             RefusalReason.PATH_EXISTS,
-            f"{target} exists on the relay host; pass overwrite to replace it",
+            f"{target} exists on this computer; pass overwrite to replace it",
             local_path=str(target),
         )
     try:
