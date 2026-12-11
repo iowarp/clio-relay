@@ -123,7 +123,7 @@ class SdkTransferService:
                 raise Refusal(
                     RefusalReason.UNREACHABLE,
                     f"Globus Transfer {what} stalled after {faults} faults "
-                    f"({task.get('nice_status')}); relay cancelled it",
+                    f"({task.get('nice_status')}); CLIO cancelled it",
                     task_id=task_id,
                 )
             await asyncio.sleep(delay)
@@ -249,8 +249,8 @@ class GlobusFiles(SiteFiles):
         if self.local_collection is None or self.local_path is None or self.local_dir is None:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "reading and writing files through Globus needs a collection on relay's "
-                "machine; set local_collection, local_path and local_dir in the site's "
+                "reading and writing files through Globus needs a collection on this "
+                "computer; set local_collection, local_path and local_dir in the site's "
                 "globus settings",
             )
         return self.local_collection, self.local_path, self.local_dir

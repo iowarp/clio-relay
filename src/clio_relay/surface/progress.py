@@ -99,7 +99,7 @@ def observation_line(view: dict[str, Any]) -> str | None:
     if block:
         parts.append(f"Last known, as of {when(observed)}" if observed else "Last known")
     elif observed:
-        parts.append(f"relay last looked at {observed}")
+        parts.append(f"CLIO last looked at {observed}")
     step = result.get("progress")
     if isinstance(step, dict) and cast(dict[str, Any], step).get("step") is not None:
         shown = cast(dict[str, Any], step)

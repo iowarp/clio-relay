@@ -143,7 +143,7 @@ def probe_windows(pid: int) -> tuple[Probe, str]:
             return "gone", ""
         return "unknown", (
             f"process {pid} cannot be opened (Windows error {error}); it may run as another "
-            "user or outside this sandbox, so relay cannot confirm or stop it"
+            "user or outside this sandbox, so CLIO cannot confirm or stop it"
         )
     try:
         code = wintypes.DWORD()
@@ -176,7 +176,7 @@ def _probe(pid: int, word: str) -> tuple[Probe, str]:
     except ProcessLookupError:
         return "gone", ""
     except PermissionError:
-        return "unknown", f"process {pid} belongs to another user; relay cannot confirm or stop it"
+        return "unknown", f"process {pid} belongs to another user; CLIO cannot confirm or stop it"
     except OSError as exc:
         return "unknown", f"process {pid} cannot be checked: {exc}"
     line = _cmdline(pid)
@@ -218,7 +218,7 @@ async def _http_stop(record: dict[str, Any]) -> str | None:
     origin = record.get("origin")
     token = record.get("stop_token")
     if not isinstance(origin, str) or not isinstance(token, str):
-        return "its record has no stop route (a relay server from before the route existed)"
+        return "its record has no stop route (a CLIO server from before the route existed)"
     import httpx
 
     cert = record.get("tls_cert")
@@ -357,7 +357,7 @@ async def _stop_servers(paths: RelayPaths, failures: list[Any]) -> list[dict[str
                     "site": LOCAL,
                     "kind": "local_server",
                     "pid": pid,
-                    "detail": "this relay server; it exits once it has answered",
+                    "detail": "this CLIO server; it exits once it has answered",
                 }
             )
             with contextlib.suppress(RuntimeError):

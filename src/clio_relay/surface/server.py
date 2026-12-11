@@ -209,7 +209,7 @@ class RelayTasksExtension(ServerExtension):
             shown = record.state.value if record.state.final or service_done(record) else "starting"
             return f"the service is {shown}: {latest}"
         note = latest_note(record)
-        return f"relay operation is {record.state.value}" + (f": {note}" if note else "")
+        return f"the operation is {record.state.value}" + (f": {note}" if note else "")
 
     def _fields(self, record: OperationRecord) -> dict[str, Any]:
         return {
@@ -395,7 +395,7 @@ class RelayServer:
         )
         refusal = Refusal(
             RefusalReason.NEEDS_SIGN_IN if url_only else RefusalReason.NEEDS_APPROVAL,
-            "relay needs the person before it can go on. Open the page, or run "
+            "CLIO needs the person before it can go on. Open the page, or run "
             f"`clio-relay asks answer`, then {again}",
             operation_id=record.operation_id,
             asks=shown,

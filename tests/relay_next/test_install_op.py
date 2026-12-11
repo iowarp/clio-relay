@@ -335,7 +335,7 @@ def test_the_install_ask_names_each_method_jarvis_resolved() -> None:
     assert "not installed" not in message
     refusal = jarvis_report.install_needed(report, site="Ares")
     assert "JARVIS installs 3 package(s)" in refusal.message
-    assert "relay asks them" in refusal.message
+    assert "CLIO asks them" in refusal.message
 
 
 def test_the_install_ask_names_the_provider_spack_picked_for_each_virtual() -> None:

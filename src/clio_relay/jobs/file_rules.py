@@ -46,7 +46,7 @@ def check_relative(path: str) -> None:
     if normal == ".." or normal.startswith("../"):
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS,
-            "a relative path must stay inside relay's work directory",
+            "a relative path must stay inside CLIO's work directory",
             path=path,
         )
 
@@ -77,6 +77,6 @@ def protected_refusal(path: str) -> Refusal:
     """The refusal for deleting the work directory, the home directory or ``/``."""
     return Refusal(
         RefusalReason.INVALID_ARGUMENTS,
-        f"relay does not delete {path}: it is the work directory, the home directory or /",
+        f"CLIO does not delete {path}: it is the work directory, the home directory or /",
         path=path,
     )

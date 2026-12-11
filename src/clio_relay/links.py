@@ -170,7 +170,7 @@ class LinkPath(BaseModel):
             said = f": {gap.error}" if gap is not None and gap.cleared_at is None else ""
             return (
                 f"the {self.requested} link lost its connection"
-                f"{f' at {at}' if at else ''}{said}; relay is connecting again on the "
+                f"{f' at {at}' if at else ''}{said}; CLIO is connecting again on the "
                 "same desktop port"
             )
         if self.state == "down" and gap is not None and gap.cleared_at is None:
@@ -189,7 +189,7 @@ class LinkPath(BaseModel):
             because = f" ({self.fallback.reason})" if self.fallback.reason else ""
             return (
                 f"the direct path (xtcp) is not open{because}; calls go through the "
-                "rendezvous host (stcp) while relay keeps trying it"
+                "rendezvous host (stcp) while CLIO keeps trying it"
             )
         if self.carrying == "xtcp":
             return "direct path (xtcp) open"

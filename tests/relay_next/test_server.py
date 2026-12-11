@@ -347,7 +347,7 @@ def test_form_elicitation_decline_is_declined(relay_paths: RelayPaths, mode: str
             assert view["error"] is None
             assert set(view["declined"]) == {"operation_id", "ask_id", "question", "not_done"}
             assert view["declined"]["not_done"] == (
-                "Relay submitted nothing, so the job did not run."
+                "Nothing was submitted, so the job did not run."
             )
 
     asyncio.run(scenario())

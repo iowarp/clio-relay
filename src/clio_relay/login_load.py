@@ -157,7 +157,7 @@ def direct_refused(hints: Sequence[str], *, site: str) -> Refusal:
     shown = ", ".join(hints)
     return Refusal(
         RefusalReason.INVALID_CONFIG,
-        f"{site} shows a batch system ({shown}), but relay found no scheduler it can submit "
+        f"{site} shows a batch system ({shown}), but CLIO found no scheduler it can submit "
         "to, so it will not run the job on this host, which may be a login node. Set the "
         "site's scheduler (such as scheduler: slurm), or scheduler: none to run jobs on "
         "this host on purpose",

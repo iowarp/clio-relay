@@ -771,7 +771,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 native_state="unknown",
                 message=(
                     f"{argv[0]} no longer lists job {native_id} and it wrote no exit code, "
-                    "so relay cannot tell how it ended; cancel ends the operation"
+                    "so CLIO cannot tell how it ended; cancel ends the operation"
                 ),
             )
         state = _PSIJ_STATES.get(observed.state.name, JobState.RUNNING)

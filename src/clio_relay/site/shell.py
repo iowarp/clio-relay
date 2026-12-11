@@ -123,7 +123,7 @@ class LocalShell:
                 return result
             raise Refusal(
                 RefusalReason.TIMEOUT,
-                f"{what} on {self.who} did not answer; relay will try again",
+                f"{what} on {self.who} did not answer; CLIO will try again",
             )
         if not result.remote_exit:
             ended = "did not run to its end" if result.remote_start else "did not start"

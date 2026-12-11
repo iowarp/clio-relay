@@ -34,7 +34,7 @@ PINNED: dict[tuple[str, str], tuple[str, str]] = {
 }
 
 NO_PIN = (
-    "relay has no pinned frpc for this site's platform; set site_frpc (a site path), "
+    "CLIO has no pinned frpc for this site's platform; set site_frpc (a site path), "
     "frpc_url and frpc_sha256, or frpc_binary"
 )
 

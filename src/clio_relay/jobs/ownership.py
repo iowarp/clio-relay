@@ -130,8 +130,8 @@ class ServeLease:
         """What a process that only reports an operation says about it."""
         running = "running" if self.alive(owner.serve) else "not running"
         return (
-            f"relay {owner.version} owns this operation ({running}); "
-            f"this relay ({self.version}) only reports it"
+            f"CLIO version {owner.version} owns this operation ({running}); "
+            f"this version ({self.version}) only reports it"
         )
 
     def shown(self, owner: Owner | None, *, final: bool) -> dict[str, str] | None:

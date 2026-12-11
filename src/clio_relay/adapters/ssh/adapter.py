@@ -144,12 +144,12 @@ class SshAdapter(BaseAdapter[SshConfig]):
         result = await self.transport.ssh(
             jobs_script(known, roots),
             timeout_s=self.config.command_timeout_s,
-            what="listing relay's jobs",
+            what="listing CLIO's jobs",
         )
         if result.exit_code != 0:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"listing relay's jobs on {self.context.title} failed "
+                f"listing CLIO's jobs on {self.context.title} failed "
                 f"(exit {result.exit_code}): {quoted(result.error_text(), 'no output')}",
             )
         return parse_live(result.text())

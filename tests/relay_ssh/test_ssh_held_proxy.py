@@ -121,7 +121,7 @@ async def test_a_failed_dial_says_how_relay_dialed(
         closed = await _run(connection, "echo one")
         text = closed.stderr.decode()
         assert errors.cause(text, closed.exit_code) == "network", text
-        assert "Connection refused\nrelay dialed 127.0.0.1:" in text
+        assert "Connection refused\nCLIO dialed 127.0.0.1:" in text
         assert "directly (no proxy in its environment) ([" in text
 
         monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.port}")
@@ -130,9 +130,9 @@ async def test_a_failed_dial_says_how_relay_dialed(
         refused = (await _run(connection, "echo one")).stderr.decode()
         assert refused.startswith("ssh: Could not resolve hostname site.invalid")
         assert (
-            f"relay's proxy http://127.0.0.1:{proxy.port} did not open site.invalid:{site.port}"
+            f"CLIO's proxy http://127.0.0.1:{proxy.port} did not open site.invalid:{site.port}"
             f" (refused CONNECT site.invalid:{site.port}: HTTP/1.1 403 Forbidden),"
-            " so relay dialed directly"
+            " so CLIO dialed directly"
         ) in refused
     finally:
         await connection.close()

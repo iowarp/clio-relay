@@ -205,7 +205,7 @@ def _page(title: str, body: str) -> str:
 
 
 def _outcome_page(ask: Ask) -> str:
-    title, text = outcome(ask) or ("Relay", "Done. You can close this page.")
+    title, text = outcome(ask) or ("CLIO", "Done. You can close this page.")
     return _page(title, f"<p>{html.escape(ask_text(ask))}</p><p>{html.escape(text)}</p>")
 
 
@@ -241,7 +241,7 @@ def _form(ask: Ask, page: str, form: str) -> str:
         "<button name='action' value='decline'>Decline</button>"
     )
     return _page(
-        "Relay needs you",
+        "CLIO needs you",
         body + f"<form method='post'>{hidden}{choice}{buttons}</form>",
     )
 

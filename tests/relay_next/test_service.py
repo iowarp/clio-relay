@@ -118,7 +118,7 @@ async def test_declined_approval_cancels(relay_paths: RelayPaths, how: str) -> N
         "operation_id": record.operation_id,
         "ask_id": ask.ask_id,
         "question": split_question(ask.message)[0],
-        "not_done": "Relay submitted nothing, so the job did not run.",
+        "not_done": "Nothing was submitted, so the job did not run.",
     }
 
 

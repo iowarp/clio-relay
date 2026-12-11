@@ -78,7 +78,7 @@ def refuse_builtin(name: str) -> None:
     if name.partition(".")[0] == JARVIS_BUILTIN:
         raise Refusal(
             RefusalReason.POLICY_REFUSED,
-            f"{name} is one of jarvis-cd's builtin packages, which relay does not run. Read "
+            f"{name} is one of jarvis-cd's builtin packages, which CLIO does not run. Read "
             "it only as a reference, and use a clio-jarvis package for the application or "
             "write a generic one with the jarvis-package skill",
             package=name,
@@ -128,10 +128,10 @@ def root_sentence(site: str, unset: Unset) -> str:
     want = pin_words(unset.want)
     if unset.at:
         return (
-            f"{site} has JARVIS at {pin_words(unset.at)}, not at this relay's {want}; relay "
+            f"{site} has JARVIS at {pin_words(unset.at)}, not at CLIO's {want}; CLIO "
             "sets its own up beside it and leaves that one as it is"
         )
-    return f"{site} has no JARVIS root that relay set up; relay sets one up at {want}"
+    return f"{site} has no JARVIS root that CLIO set up; CLIO sets one up at {want}"
 
 
 INSTALL_FUNCTIONS = r"""relay_install() (
@@ -252,7 +252,7 @@ except ImportError:
     try:
         import tomli as tomllib
     except ImportError:
-        print("this Python has no tomllib, so relay checks no requirements of " + path,
+        print("this Python has no tomllib, so CLIO checks no requirements of " + path,
               file=sys.stderr)
         sys.exit(0)
 with open(path, "rb") as f:
@@ -302,7 +302,7 @@ relay_requires() (
   home=$1 dir=$2 mode=$3 program=$4 named=$5
   [ -f "$dir/pyproject.toml" ] || exit 0
   py=$(relay_python "$home" "$program" "$named") || {
-    printf '%s\n' "relay finds no Python for $program, so it reads no requirements of $dir" >&2
+    printf '%s\n' "CLIO finds no Python for $program, so it reads no requirements of $dir" >&2
     exit 0
   }
   "$py" -c "$relay_requires_py" "$dir/pyproject.toml" "$mode"
@@ -314,14 +314,14 @@ relay_requirements() (
   if [ -n "$named" ]; then
     printf '%s %s %s\n' "the site's JARVIS $program lacks the Python requirements of" \
       "${dir##*/}: $(printf '%s' "$missing" | tr '\n' ' ')" \
-      "Install them there, or remove the site's jarvis setting so relay uses its own." >&2
+      "Install them there, or remove the site's jarvis setting so CLIO uses its own." >&2
     exit 1
   fi
   py=$(relay_python "$home" "$program" "$named")
   wanted=$(relay_requires "$home" "$dir" all "$program" "$named") || exit 1
   uv=$(command -v uv 2>/dev/null) || uv="$home/bin/uv"
   [ -x "$uv" ] || {
-    printf '%s\n' "relay has no uv to install ${dir##*/}'s requirements" >&2
+    printf '%s\n' "CLIO has no uv to install ${dir##*/}'s requirements" >&2
     exit 1
   }
   old=$IFS
@@ -463,7 +463,7 @@ def parse_packages(text: str) -> list[dict[str, Any]] | Unset:
         raise Refusal(
             RefusalReason.UNREACHABLE,
             "the site's jarvis printed no document for `jarvis repo list +json`; "
-            "set the site up again so its jarvis-cd is at relay's pin",
+            "set the site up again so its jarvis-cd is at CLIO's pinned version",
         )
     described = _described(listing)
     for each in found:
@@ -496,7 +496,8 @@ def _described(text: str) -> dict[str, dict[str, Any]]:
         raise Refusal(
             RefusalReason.UNREACHABLE,
             f"the site's `jarvis repo list +json` document is {schema or 'not an object'!s}, "
-            "not jarvis.repos.v1; set the site up again so its jarvis-cd is at relay's pin",
+            "not jarvis.repos.v1; set the site up again so its jarvis-cd is at CLIO's "
+            "pinned version",
         )
     document = cast(dict[str, Any], document)
     found: dict[str, dict[str, Any]] = {}

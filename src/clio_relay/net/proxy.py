@@ -254,7 +254,7 @@ async def _login(wire: _Wire) -> None:
         if status != 0:
             raise ProxyError(f"the proxy at {proxy.shown} refused the user name and password")
     elif method != 0:
-        raise ProxyError(f"the proxy at {proxy.shown} accepts no way to log in that relay offers")
+        raise ProxyError(f"the proxy at {proxy.shown} accepts no way to log in that CLIO offers")
 
 
 async def _bound(wire: _Wire, doing: str) -> tuple[str, int]:
@@ -275,7 +275,7 @@ async def _bound(wire: _Wire, doing: str) -> tuple[str, int]:
         raw = await wire.exactly(length + 2)
         host = raw[:length].decode("idna")
     else:
-        raise ProxyError(f"the proxy at {proxy.shown} sent an address relay cannot read")
+        raise ProxyError(f"the proxy at {proxy.shown} sent an address CLIO cannot read")
     return host, struct.unpack(">H", raw[-2:])[0]
 
 

@@ -22,7 +22,7 @@ class QuietReports:
     async def __call__(self, idle_s: float, next_s: float) -> None:
         self._stalls.append(idle_s)
         note = (
-            f"no output for {idle_s:.0f} s; the command is still running; relay checks "
+            f"no output for {idle_s:.0f} s; the command is still running; CLIO checks "
             f"again in {next_s:.0f} s; cancel the call to stop it"
         )
         if self._read_only:

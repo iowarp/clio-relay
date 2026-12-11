@@ -139,7 +139,7 @@ def test_a_flagged_run_asks_once_with_its_card(
 
     asyncio.run(scenario())
     params = _the_card(person)
-    assert "left this call's confirm to relay" in params.message
+    assert "left this call's confirm to CLIO" in params.message
     (asked,) = RelayService(relay_paths).asks.all()
     assert params.message == ask_text(asked) != asked.message
     card = _job_on(params, mode, rounds)
@@ -256,7 +256,7 @@ def test_a_flagged_exec_asks_once_for_that_command(relay_paths: RelayPaths, answ
                 assert view["ask_id"]
             else:
                 assert not result.is_error
-                assert view["declined"]["not_done"] == "Relay did not run the command."
+                assert view["declined"]["not_done"] == "The command did not run."
                 assert view["declined"]["operation_id"] is None
             plain = await client.call_tool("exec", {"site": "fx", "command": ["echo", "hi"]})
             assert _structured(plain)["stdout"] == "hi\n"

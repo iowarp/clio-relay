@@ -164,15 +164,15 @@ def test_a_plan_keeps_how_the_site_script_sized_slurm_cpus_from_the_graph() -> N
     evidence = jarvis_plan.sized({jarvis_plan.SIZED_KEY: {**unknown, "scheduler_reports": reports}})
     assert evidence is not None and "reports 2 threads per core on compute (unconfirmed" in evidence
     # Before a plan exists the ask still says the sizing is not known, and why.
-    unplanned = {**unknown, "cpus_per_task": None, "unknown": "not known yet: relay signs in"}
+    unplanned = {**unknown, "cpus_per_task": None, "unknown": "not known yet: CLIO signs in"}
     assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: unplanned}) == (
-        "Slurm CPUs per rank for 20 cores per rank: not known yet: relay signs in"
+        "Slurm CPUs per rank for 20 cores per rank: not known yet: CLIO signs in"
     )
     assert jarvis_plan.changes(plan, {**plan, jarvis_plan.SIZED_KEY: unknown})
     # An unknown value leaves its clause out rather than reading "None".
     bare = {**unplanned, "cores_per_rank": None}
     assert jarvis_plan.sized({jarvis_plan.SIZED_KEY: bare}) == (
-        "Slurm CPUs per rank: not known yet: relay signs in"
+        "Slurm CPUs per rank: not known yet: CLIO signs in"
     )
     first = {key: value for key, value in plan.items() if key != jarvis_plan.SIZED_KEY}
     assert "(was: not sized)" in "\n".join(jarvis_plan.changes(first, plan))

@@ -126,11 +126,11 @@ def _planned(remove: bool) -> dict[str, Any]:
 
 def test_the_clean_ask_names_the_outputs_it_keeps_or_deletes() -> None:
     kept = describe_plan(_planned(False))
-    assert "It keeps what relay's runs and file uploads wrote" in kept
+    assert "It keeps what CLIO's runs and file uploads wrote" in kept
     assert "/home/u/clio-cases/tgv (11.0 GB)" in kept
     assert "remove_outputs" in kept
     removed = describe_plan(_planned(True))
-    assert "It also deletes what relay's runs and file uploads wrote" in removed
+    assert "It also deletes what CLIO's runs and file uploads wrote" in removed
 
 
 def test_files_relay_wrote_are_listed_unless_a_target_or_an_output_holds_them() -> None:

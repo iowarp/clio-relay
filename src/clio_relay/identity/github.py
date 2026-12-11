@@ -47,8 +47,8 @@ class GitHubIdentity(OAuthIdentity):
         if not client_id:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "relay has no GitHub OAuth app to sign in with. Set "
-                "CLIO_RELAY_GITHUB_CLIENT_ID, or let the host hand relay a GitHub grant file",
+                "CLIO has no GitHub OAuth app to sign in with. Set "
+                "CLIO_RELAY_GITHUB_CLIENT_ID, or let the host hand CLIO a GitHub grant file",
                 provider=self.name,
             )
         return client_id

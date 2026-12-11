@@ -127,7 +127,7 @@ if [ -n "$cores" ]; then
   rm -f "$job/relay.cores.json"
   if [ -n "$py" ]; then
     "$py" -c "$CORES_PY" "$pipeline" "$G" "$GS" "$cores" > "$job/relay.cores.json.tmp" \
-      || fail 66 "relay could not size the Slurm CPUs of $pipeline"
+      || fail 66 "CLIO could not size the Slurm CPUs of $pipeline"
   else
     printf '{"schema_version":"clio-relay.cores.v1","cores_per_rank":%s,"cpus_per_task":%s,%s}\n' \
       "$cores" "$cores" '"threads_per_core":null,"unknown":"the site has no Python to read it"' \

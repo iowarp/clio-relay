@@ -243,7 +243,7 @@ async def test_decline_on_the_page_cancels(relay_paths: RelayPaths) -> None:
     assert _state(service, ask.ask_id).state == "declined"
     reopened = httpx.get(url, timeout=30)
     assert reopened.status_code == 200
-    assert "Declined. Relay will not go ahead." in reopened.text and "<form" not in reopened.text
+    assert "Declined. CLIO will not go ahead." in reopened.text and "<form" not in reopened.text
     assert ask.operation_id is not None
     final = await service.advance(ask.operation_id)
     assert final.state == OperationState.CANCELLED

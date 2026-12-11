@@ -13,15 +13,15 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import declined_outcome
 
 _NOT_DONE = {
-    "run": "Relay submitted nothing, so the job did not run.",
-    "install": "Relay installed nothing and submitted no install job.",
-    "serve": "Relay started nothing, so the service did not start.",
+    "run": "Nothing was submitted, so the job did not run.",
+    "install": "Nothing was installed and no install job was submitted.",
+    "serve": "Nothing was started, so the service did not start.",
 }
 
 
 def not_done(record: OperationRecord) -> str:
     """Say what relay did not do because the person declined ``record``'s ask."""
-    return _NOT_DONE.get(str(record.kind), "Relay did nothing.")
+    return _NOT_DONE.get(str(record.kind), "Nothing was done.")
 
 
 def outcome(record: OperationRecord) -> dict[str, Any] | None:

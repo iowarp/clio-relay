@@ -180,7 +180,7 @@ def test_ports_ready_on_two_nodes_name_no_host(tmp_path: Path) -> None:
             "package service cannot take a secret",
         ),
         ({"executable": "x", "launcher": "mpirun"}, "one wrapper process"),
-        ({"executable": "x", "inputs": [{"name": "serve/x", "sha256": DIGEST}]}, "relay uses"),
+        ({"executable": "x", "inputs": [{"name": "serve/x", "sha256": DIGEST}]}, "CLIO uses"),
     ],
 )
 def test_wrapper_refuses_what_it_cannot_wrap(job: dict[str, object], words: str) -> None:

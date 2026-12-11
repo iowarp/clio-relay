@@ -992,7 +992,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             return [stopped]
         return [
             stopped,
-            {"kind": f"{link.link_mode} link", "detail": "relay's link to the worker"},
+            {"kind": f"{link.link_mode} link", "detail": "CLIO's link to the worker"},
         ]
 
     def clean_targets(self) -> tuple[list[str], list[str]]:

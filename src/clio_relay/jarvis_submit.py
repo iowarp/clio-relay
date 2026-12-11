@@ -293,8 +293,8 @@ def explicit_jarvis(value: str) -> str:
         return ""
     if not value.startswith(("/", "~/")):
         raise ValueError(
-            f"jarvis must be a path (absolute or ~/...), not {value!r}: relay never runs a "
-            "jarvis found on the site's PATH. Leave it empty to use relay's pinned jarvis-cd"
+            f"jarvis must be a path (absolute or ~/...), not {value!r}: CLIO never runs a "
+            "jarvis found on the site's PATH. Leave it empty to use CLIO's pinned jarvis-cd"
         )
     return value
 
@@ -697,7 +697,7 @@ def _resolved(key: str, value: CustomValue, paths: Mapping[str, str], package: s
         raise Refusal(
             RefusalReason.INVALID_SPEC,
             f"{key} is {value!r}, a placeholder path nothing on the site expands; "
-            f"set {key} to the input's name {name!r} and relay puts its absolute path in",
+            f"set {key} to the input's name {name!r} and CLIO puts its absolute path in",
             package=package,
         )
     return value
@@ -1337,7 +1337,7 @@ def refuses(refusal: Refusal) -> bool:
 
 SETUP_STEP = (
     "For that, call install(site=..., package={name: ...}) with the package you mean "
-    "to run: it asks the person, brings the site's JARVIS root to relay's pin and ends; "
+    "to run: it asks the person, brings the site's JARVIS root to CLIO's pinned version and ends; "
     "then call run or install again"
 )
 """The setup step a run, serve, install or describe names when the root is not at the pin."""
@@ -1365,7 +1365,7 @@ def missing_jarvis(text: str, *, site: str) -> Refusal:
         return Refusal(
             RefusalReason.ADAPTER_UNAVAILABLE,
             f"the jarvis setting of {site} names {tried}, which is not a program there. Fix "
-            f"the path, or clear the setting to use relay's pinned jarvis-cd {JARVIS_PIN[:8]}",
+            f"the path, or clear the setting to use CLIO's pinned jarvis-cd {JARVIS_PIN[:8]}",
             missing="jarvis",
             tried=tried,
             explicit=True,
@@ -1413,7 +1413,7 @@ def setup_result(exit_code: int | None, output: str, *, site: str) -> str:
                     return path
     raise Refusal(
         RefusalReason.INSTALL_FAILED,
-        f"relay could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: "
+        f"CLIO could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: "
         f"{quoted(output, 'no output')}",
         missing="jarvis",
         exit_code=exit_code,
@@ -1445,8 +1445,8 @@ def not_run_here(adapter: str) -> Refusal:
     """A package job sent to an adapter that cannot hand it to ``jarvis ppl submit``."""
     return Refusal(
         RefusalReason.ADAPTER_UNAVAILABLE,
-        f"the {adapter} adapter does not run JARVIS packages: a package job goes through "
-        "jarvis ppl submit, and relay does not run a package inside an allocation itself",
+        f"a {adapter} site does not run JARVIS packages: a package job goes through "
+        "jarvis ppl submit, and CLIO does not run a package inside an allocation itself",
         adapter=adapter,
         needs=f"jarvis ppl submit through the {adapter} adapter",
     )

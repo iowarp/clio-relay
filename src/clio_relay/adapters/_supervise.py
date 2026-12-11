@@ -68,7 +68,7 @@ def supervise(job_dir: Path) -> int:
                 start_new_session=POSIX,
             )
         except OSError as exc:
-            stderr.write(f"relay: cannot start {job['executable']}: {exc}\n".encode())
+            stderr.write(f"CLIO could not start {job['executable']}: {exc}\n".encode())
             code = 127 if isinstance(exc, FileNotFoundError) else 126
             (job_dir / "exit_code").write_text(str(code), encoding="utf-8")
             write_state(job_dir, state="failed", exit_code=code, ended_at=_now())

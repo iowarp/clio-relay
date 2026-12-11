@@ -55,7 +55,7 @@ def resolved(argv: Sequence[str], env: Mapping[str, str] | None = None) -> list[
 def missing(command: str) -> str:
     """Say that ``command`` could not be found, for a refusal or an error."""
     return (
-        f"relay cannot find {command} on this machine's PATH; install it or configure its full path"
+        f"CLIO cannot find {command} on this machine's PATH; install it or configure its full path"
     )
 
 

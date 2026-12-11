@@ -83,7 +83,7 @@ async def approve(
         ask = found[0]
     else:
         message = (
-            f"{action} on {site.title}? The site is guarded, so relay asks before it "
+            f"{action} on {site.title}? The site is guarded, so CLIO asks before it "
             "deletes or replaces a file."
         )
         ask = await service.ask_provider.approve(
@@ -93,12 +93,12 @@ async def approve(
             binding=binding,
             title=f"{action} on {site.title}",
             yes=(
-                f"Relay deletes {path}{' and everything under it' if recursive else ''} "
+                f"CLIO deletes {path}{' and everything under it' if recursive else ''} "
                 f"on {site.title}."
                 if op == "delete"
-                else f"Relay replaces {path} on {site.title}."
+                else f"CLIO replaces {path} on {site.title}."
             ),
-            no=f"Relay leaves {path} as it was.",
+            no=f"CLIO leaves {path} as it was.",
         )
     if ask.state == "pending":
         raise NeedsPerson(ask)
@@ -106,7 +106,7 @@ async def approve(
         used(service, ask)
         raise declined(
             f"{action} on {site.title}?",
-            f"Relay left {path} as it was.",
+            f"CLIO left {path} as it was.",
             ask_id=ask.ask_id,
             site=site.id,
             path=path,

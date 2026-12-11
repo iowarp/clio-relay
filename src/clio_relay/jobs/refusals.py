@@ -115,7 +115,7 @@ def declined_outcome(
         "operation_id": data.get("operation_id") or operation_id,
         "ask_id": data.get("ask_id"),
         "question": question,
-        "not_done": data.get("not_done") or not_done or "Relay did nothing.",
+        "not_done": data.get("not_done") or not_done or "Nothing was done.",
     }
     if data.get("use_operation_id"):
         outcome["use_operation_id"] = data["use_operation_id"]

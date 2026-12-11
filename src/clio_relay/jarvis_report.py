@@ -469,7 +469,7 @@ def _placement_meaning(issue: Mapping[str, Any], constraint: str) -> tuple[str, 
         wait = (
             f"about {queue['wait']} in the queue now"
             if queue.get("measured") and queue.get("wait")
-            else "a queue wait relay cannot measure here"
+            else "a queue wait CLIO cannot measure here"
         )
         return (
             "Compute node job",
@@ -666,7 +666,7 @@ def install_needed(report: Mapping[str, Any], *, site: str, walltime: str | None
     message = (
         f"JARVIS's check finds no installed {found or 'copy of the software'} on {site}; "
         f"JARVIS installs {len(summary['build'])} package(s) once the person approves, "
-        "and relay asks them"
+        "and CLIO asks them"
     )
     if not summary["build"] and choice_issues(report):
         kinds = sorted({str(issue.get("kind")) for issue in choice_issues(report)})

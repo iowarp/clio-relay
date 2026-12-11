@@ -82,5 +82,5 @@ def write_lines(site: str) -> str:
         f': > "$P/{REPO}/__init__.py"; : > "{package}/__init__.py"\n'
         f'printf %s {quote(PKG_SOURCE)} > "{package}/pkg.py" || exit 73\n'
         'JARVIS_ROOT="$R" "$JB" repo add "$P" +force >/dev/null 2>&1 '
-        '|| { echo "JARVIS did not register relay\'s network collection package" >&2; exit 70; }\n'
+        '|| { echo "JARVIS did not register CLIO\'s network collection package" >&2; exit 70; }\n'
     )
