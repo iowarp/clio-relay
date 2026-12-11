@@ -138,9 +138,9 @@ class SshTransport:
             raise Refusal(
                 RefusalReason.INTERACTIVE_AUTH_REQUIRED,
                 (
-                    f"Interactive sign-in on {self.who} needs CLIO to hold "
-                    f"the signed-in connection, and {reason}, which only the system ssh "
-                    "can use. Sign in with a key CLIO can read, or use the worker protocol"
+                    f"Interactive sign-in on {self.who} needs the signed-in connection "
+                    f"held here, and {reason}, which only the system ssh "
+                    "can use. Sign in with a key that can be read here, or use the worker protocol"
                 ),
                 adapter="worker",
                 cause="openssh_only",
@@ -263,7 +263,7 @@ class SshTransport:
         if result.timed_out:
             raise Refusal(
                 RefusalReason.TIMEOUT,
-                f"{what} on {self.who} did not answer; CLIO will try again",
+                f"{what} on {self.who} did not answer; it will be tried again",
             )
         local_programs = (self.config.ssh_command, self.config.scp_command)
         # Only the spawn failure in ``run_process`` writes exactly this; a remote

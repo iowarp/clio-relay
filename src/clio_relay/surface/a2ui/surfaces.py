@@ -406,7 +406,7 @@ def spend_text(ask: SpendAsk) -> str:
 
 
 def spend_sentence(ask: SpendAsk) -> str:
-    """Return what CLIO does before it spends, as the rest of a sentence about CLIO."""
+    """Return what a site does before it spends, as the rest of a sentence about the site."""
     if ask == "always":
         return "asks before every job"
     if ask == "never":
@@ -497,9 +497,9 @@ def last_known_note(view: SiteView) -> str | None:
     word = _(_STATUS.get(str(last), str(last))).lower()
     seen_at = view.status.get("seen_at")
     if not seen_at:
-        return _("Last known: {state}, from the last check. CLIO is checking it now", state=word)
+        return _("Last known: {state}, from the last check. Checking it now", state=word)
     return _(
-        "Last known: {state}, as of {time}. CLIO is checking it now",
+        "Last known: {state}, as of {time}. Checking it now",
         state=word,
         time=when(seen_at),
     )
@@ -536,7 +536,7 @@ def summary(views: list[SiteView], notice: str = "") -> str:
         if site.alternatives:
             line += f", or {', '.join(protocol_name(name) for name in site.alternatives)}"
         line += f". Security is {security_name(site.policy)}."
-        line += f" CLIO {spend_sentence(site.spend.ask)}. {status_text(view)}."
+        line += f" It {spend_sentence(site.spend.ask)}. {status_text(view)}."
         if note := last_known_note(view):
             line += f" {note}."
         if view.probe:

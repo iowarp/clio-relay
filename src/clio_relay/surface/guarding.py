@@ -170,12 +170,12 @@ def approval_message(
     ask = site.spend.ask
     if isinstance(ask, str) or not known:
         why = (
-            "CLIO asks before every job here."
+            "Every job here asks for your approval."
             if ask == "always"
-            else "CLIO asks when it cannot tell a job's cost."
+            else "A job whose cost is unknown asks for your approval."
         )
     else:
-        why = f"CLIO asks above {ask:g} node-hours here."
+        why = f"A job above {ask:g} node-hours here asks for your approval."
     change = "Change this under Spending on the Compute page."
     return "\n".join(
         [
@@ -234,7 +234,7 @@ async def review_asks(
                     message=review["message"],
                     binding=binding,
                     title=_review_title(review["binding"], site),
-                    yes="CLIO runs what was reviewed.",
+                    yes="Only what was reviewed runs.",
                     no="Nothing runs and nothing is spent.",
                     plain=False,
                 )

@@ -113,7 +113,7 @@ refuse() {
 # relay's pin, by its real path, never through a link another relay could move
 # (jarvis_site.INSTALL_FUNCTIONS), or the one an earlier step of this job used while it is
 # still at the pin, so a job's steps and its stop all run the install it began on.
-[ -n "$site" ] || refuse "" '' "there is no CLIO site home here"
+[ -n "$site" ] || refuse "" '' "there is no site directory here"
 root=$(cat "$job/relay.root" 2>/dev/null) || root=
 found=$(cat "$job/relay.jarvis" 2>/dev/null) || found=
 if [ -z "$pin" ] || [ -z "$root" ] || [ ! -x "$found" ] \
@@ -131,7 +131,7 @@ if [ -n "$jarvis" ]; then
   [ -f "$found" ] && [ -x "$found" ] \
     || refuse "$found" ',"explicit":true' "the site's jarvis setting $found is not a program"
 else
-  [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "CLIO has not set up jarvis-cd at $site"
+  [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "jarvis-cd is not set up at $site"
 fi
 got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
 [ -z "$pin" ] || [ "$got" = "$pin" ] || refuse "$found" \

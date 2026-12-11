@@ -318,15 +318,11 @@ def test_a_site_that_cannot_be_read_leaves_the_others(
             host = Host(client)
             await host.open()
             assert {"s-fx", "s-broken"} <= host.visible("relay-sites")
-            assert "CLIO could not read this site's state (RuntimeError)" in host.text(
-                "relay-sites"
-            )
+            assert "Could not read this site's state (RuntimeError)" in host.text("relay-sites")
             result = await host.press("relay-sites", "s-fx-probe-button")
             assert not result.is_error
-            assert result.structured_content["notice"] == (
-                "That did not work: CLIO hit RuntimeError."
-            )
-            assert "That did not work: CLIO hit RuntimeError." in host.text("relay-sites")
+            assert result.structured_content["notice"] == "That did not work: RuntimeError."
+            assert "That did not work: RuntimeError." in host.text("relay-sites")
 
     asyncio.run(scenario())
 

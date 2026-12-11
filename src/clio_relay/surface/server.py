@@ -395,7 +395,7 @@ class RelayServer:
         )
         refusal = Refusal(
             RefusalReason.NEEDS_SIGN_IN if url_only else RefusalReason.NEEDS_APPROVAL,
-            "CLIO needs the person before it can go on. Open the page, or run "
+            "This needs the person before it can go on. Open the page, or run "
             f"`clio-relay asks answer`, then {again}",
             operation_id=record.operation_id,
             asks=shown,

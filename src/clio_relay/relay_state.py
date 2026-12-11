@@ -64,7 +64,7 @@ def refuse_relay_state(adapter: Any, job: JobSpec, site_id: str) -> None:
     if outputs and under(outputs if outputs.startswith(("/", "~")) else f"~/{outputs}", targets):
         raise Refusal(
             RefusalReason.INVALID_SPEC,
-            f"{site_id}'s outputs_dir {outputs} is inside CLIO's own directories "
+            f"{site_id}'s outputs_dir {outputs} is inside the site directories "
             f"({', '.join(targets)}), which site clean deletes. Set it to a directory outside them",
             site=site_id,
             outputs_dir=outputs,
@@ -75,7 +75,7 @@ def refuse_relay_state(adapter: Any, job: JobSpec, site_id: str) -> None:
     instead = f" Use the site's outputs directory, {outputs}, instead." if outputs else ""
     raise Refusal(
         RefusalReason.INVALID_SPEC,
-        f"the job names {', '.join(inside)}, inside CLIO's own directories on {site_id} "
+        f"the job names {', '.join(inside)}, inside the site directories on {site_id} "
         f"({', '.join(targets)}), which site clean deletes. A run's inputs and outputs "
         f"belong outside them.{instead}",
         site=site_id,

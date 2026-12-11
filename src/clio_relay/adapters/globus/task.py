@@ -170,7 +170,7 @@ def relay_task(payload: "dict[str, Any]") -> "dict[str, Any]":  # noqa: C901, PL
             )
         except OSError as exc:
             code = 127 if isinstance(exc, FileNotFoundError) else 126
-            stderr.write(f"CLIO could not start {argv[0]}: {exc}\n".encode())
+            stderr.write(f"Could not start {argv[0]}: {exc}\n".encode())
             return report(
                 write_state(state="failed", exit_code=code, message=f"cannot start {argv[0]}")
             )

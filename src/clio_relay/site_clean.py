@@ -212,9 +212,9 @@ def still_running(
     named += [operation_id for operation_id in running if operation_id not in seen]
     return Refusal(
         RefusalReason.POLICY_REFUSED,
-        f"CLIO's jobs still run on {site_id}: {', '.join(named)}. Their directories are "
-        "among what goes, so the clean removes nothing while they run. Cancel them with "
-        "CLIO's cancel (the cancel tool, or clio-relay cancel OPERATION), or wait for "
+        f"Jobs started from here still run on {site_id}: {', '.join(named)}. Their "
+        "directories are among what goes, so the clean removes nothing while they run. "
+        "Cancel them (the cancel tool, or clio-relay cancel OPERATION), or wait for "
         "them to end, then clean again",
         site=site_id,
         operations=sorted({*running, *seen}),
@@ -410,9 +410,9 @@ def _outputs_line(planned: dict[str, Any]) -> str:
         shown.append(f"{len(outputs) - _LISTED_OUTPUTS} more")
     named = ", ".join(shown)
     if planned.get("remove_outputs"):
-        return f" It also deletes what CLIO's runs and file uploads wrote: {named}."
+        return f" It also deletes what the runs and file uploads wrote: {named}."
     return (
-        f" It keeps what CLIO's runs and file uploads wrote: {named}. To delete those too, "
+        f" It keeps what the runs and file uploads wrote: {named}. To delete those too, "
         "clean again with remove_outputs."
     )
 
@@ -460,7 +460,7 @@ def describe_plan(planned: dict[str, Any]) -> str:
         else ""
     )
     return (
-        f"Clean {planned['site']}? CLIO stops its processes there, then deletes "
+        f"Clean {planned['site']}? This stops the processes started there from here, then deletes "
         f"{', '.join(planned['targets'])} on the site, keeping {keeping}. The next use "
         f"places the worker and JARVIS again.{_outputs_line(planned)}{waiting}"
     )
@@ -471,8 +471,9 @@ def plan_meanings(planned: dict[str, Any]) -> tuple[str, str, str]:
     site = planned["site"]
     return (
         f"Clean {site}",
-        f"CLIO stops its processes on {site} and deletes {', '.join(planned['targets'])}.",
-        f"CLIO cleans nothing on {site}.",
+        f"The processes started from here on {site} stop, and "
+        f"{', '.join(planned['targets'])} are deleted.",
+        f"Nothing is cleaned on {site}.",
     )
 
 

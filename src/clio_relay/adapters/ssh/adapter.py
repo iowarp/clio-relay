@@ -144,12 +144,12 @@ class SshAdapter(BaseAdapter[SshConfig]):
         result = await self.transport.ssh(
             jobs_script(known, roots),
             timeout_s=self.config.command_timeout_s,
-            what="listing CLIO's jobs",
+            what="listing the jobs started from here",
         )
         if result.exit_code != 0:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
-                f"listing CLIO's jobs on {self.context.title} failed "
+                f"listing the jobs started from here on {self.context.title} failed "
                 f"(exit {result.exit_code}): {quoted(result.error_text(), 'no output')}",
             )
         return parse_live(result.text())
@@ -282,8 +282,8 @@ class SshAdapter(BaseAdapter[SshConfig]):
         return SignInNeed(
             provider="ssh",
             message=(
-                f"Sign in to {self.transport.who}. CLIO keeps that connection "
-                "and reuses it, so you sign in once"
+                f"Sign in to {self.transport.who}. That connection is kept "
+                "and reused, so you sign in once"
             ),
             url=None,
             reason=reason,

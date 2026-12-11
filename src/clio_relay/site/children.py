@@ -116,8 +116,8 @@ def killed_for_memory(what: str, who: str, cap: Path | None) -> str:
     return (
         f"{what} on {who} was killed for memory on the login node ({limit}, the site's "
         "login_limits.memory_mb): the kernel stopped this call's largest process to keep "
-        "CLIO within it. The worker is still running. Call again: CLIO now starts its "
-        "calls there only when the memory left holds them"
+        "the worker's calls within it. The worker is still running. Call again: calls "
+        "there now start only when the memory left holds them"
     )
 
 

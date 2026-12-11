@@ -47,7 +47,7 @@ class Tree:
     def add(self, component_id: str, component: str, **props: Any) -> str:
         """Add one component and return its id."""
         if component not in COMPONENTS:
-            raise ValueError(f"{component} is not in CLIO's catalog")
+            raise ValueError(f"{component} is not in the component catalog")
         if component_id in self._ids:
             raise ValueError(f"component id {component_id!r} is used twice")
         self._ids.add(component_id)

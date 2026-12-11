@@ -65,8 +65,8 @@ class GlobusIdentity(OAuthIdentity):
         if not client_id:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "CLIO has no Globus native-app client to sign in with. Set "
-                "CLIO_RELAY_GLOBUS_CLIENT_ID, or let the host hand CLIO a Globus grant file",
+                "There is no Globus native-app client to sign in with. Set "
+                "CLIO_RELAY_GLOBUS_CLIENT_ID, or let the host hand over a Globus grant file",
                 provider=self.name,
             )
         return client_id

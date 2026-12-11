@@ -147,11 +147,11 @@ class PageCore:
         return response(
             404,
             "This address does not work",
-            "<p>It was already used, or it is not one of CLIO's.</p>",
+            "<p>It was already used, or it was not made here.</p>",
         )
 
     def _done(self, ask: Ask) -> PageResponse:
-        title, text = self._outcome(ask) or ("CLIO", "Done. You can close this page.")
+        title, text = self._outcome(ask) or ("Done", "Done. You can close this page.")
         return response(200, title, f"<p>{e(ask.message)}</p><p>{e(text)}</p>")
 
     def _outcome(self, ask: Ask) -> tuple[str, str] | None:
@@ -187,7 +187,7 @@ class PageCore:
                 + _button("decline", "Decline")
                 + "</form>"
             )
-            return response(200, "CLIO asks for approval", body)
+            return response(200, "Approval needed", body)
         if ask.kind == "choose":
             choices = option_rows(ask)
             body = (
@@ -198,7 +198,7 @@ class PageCore:
                 + _button("decline", "Decline")
                 + "</form>"
             )
-            return response(200, "CLIO asks you to choose", body)
+            return response(200, "Choose one", body)
         return self._render_url(ask, intro, fields)
 
     def _decline_form(self, fields: str) -> str:
@@ -208,7 +208,7 @@ class PageCore:
         item = self.owner.signins.get(ask)
         failed = f"<p><strong>{e(item.message)}</strong></p>" if item.message else ""
         refresh: int | None = None
-        title = "CLIO needs you to sign in"
+        title = "Sign-in needed"
         if item.mode == "identity":
             identity = self.owner.identities().get(item.provider)
             label = identity.title if identity is not None else item.provider
@@ -261,7 +261,7 @@ class PageCore:
                 f"{_button('code', 'Finish sign-in')}</form>"
             )
             return "".join(parts), None
-        parts.append(f"<p class='note'>CLIO is waiting for {e(label)}.</p>")
+        parts.append(f"<p class='note'>Waiting for {e(label)}.</p>")
         return "".join(parts), 5
 
     def _prompts(self, item: SignIn, fields: str) -> tuple[str, int | None]:
@@ -277,7 +277,7 @@ class PageCore:
             pid = f"<input type='hidden' name='prompt_id' value='{e(prompt.prompt_id)}'>"
             text = f"<p><strong>{e(prompt.text or 'The site asks for an answer.')}</strong></p>"
             if prompt.kind == "notice":
-                parts.append(text + "<p class='note'>CLIO goes on once that is done.</p>")
+                parts.append(text + "<p class='note'>The work goes on once that is done.</p>")
                 continue
             has_input = True
             if prompt.kind == "confirm":
@@ -315,7 +315,7 @@ class PageCore:
         if check != "ok" or not self.tokens.check_form(ask_id, token, fields.get("csrf", "")):
             return self._unknown()
         if not origin_ok(headers, allowed_origins):
-            return response(403, "Refused", "<p>This did not come from CLIO's page.</p>")
+            return response(403, "Refused", "<p>This did not come from the page that asked.</p>")
         ask = self.owner.context.asks.get(ask_id)
         if ask is None:
             return self._unknown()
@@ -384,7 +384,7 @@ class PageCore:
         elif action == "done":
             await signins.confirm(ask)
         else:
-            return response(400, "Bad request", "<p>CLIO did not understand that.</p>")
+            return response(400, "Bad request", "<p>That request was not understood.</p>")
         current = self.owner.context.asks.get(ask.ask_id) or ask
         if self.finished(current):
             return self._done(current)
@@ -401,7 +401,7 @@ class PageCore:
         item = await self.owner.signins.callback(dict(params))
         if item is None:
             return response(
-                404, "Nothing is waiting", "<p>CLIO is not waiting for this sign-in.</p>"
+                404, "Nothing is waiting", "<p>Nothing is waiting for this sign-in.</p>"
             )
         if item.state == "done":
             return response(200, "Signed in", "<p>Signed in. You can close this page.</p>")

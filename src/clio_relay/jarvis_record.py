@@ -45,7 +45,7 @@ def install_progress(record: Mapping[str, Any]) -> JobProgress | None:
             "it then reuses that install"
         )
     elif phase == BUILD_REFUSED_PHASE:
-        message = "refused: JARVIS would not build outside an allocation; CLIO does not retry"
+        message = "refused: JARVIS would not build outside an allocation; this is not retried"
     elif isinstance(current, str) and current:
         message = f"{phase}: {current}"
     else:

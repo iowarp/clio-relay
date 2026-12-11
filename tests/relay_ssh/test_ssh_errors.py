@@ -128,7 +128,7 @@ def test_a_host_whose_address_has_no_name_says_so_and_quotes_ssh() -> None:
     """A Host whose HostName DNS can't find is not an unknown Host."""
     stderr = (
         "ssh: Could not resolve hostname inner: No such host is known.\n"
-        "CLIO's proxy http://127.0.0.1:1 did not open inner:22, so CLIO dialed directly\n"
+        "The proxy http://127.0.0.1:1 did not open inner:22, so it was dialed directly\n"
     )
     refused = errors.refusal(
         stderr, 255, profile="lab-node", who="lab-node", what="describe", sign_in=False

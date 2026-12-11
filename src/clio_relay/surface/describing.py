@@ -96,7 +96,7 @@ async def package_listing(service: RelayService, site: SiteEntry) -> dict[str, A
             return {"packages": [], "jarvis": setup}
         note["jarvis"] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
     except Refusal as refusal:
-        note["packages_note"] = f"the last listing CLIO read; listing now failed: {refusal.message}"
+        note["packages_note"] = f"the last listing read; listing now failed: {refusal.message}"
     reviewed = getattr(service.guard, "reviewed", None)
     listed: list[dict[str, Any]] = []
     for entry in service.packages.all(site.id):

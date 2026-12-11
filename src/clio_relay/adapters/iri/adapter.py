@@ -63,7 +63,7 @@ class IriConfig(BaseModel):
     filesystem_resource_id: str | None = Field(
         default=None, description="Filesystem resource id; the compute resource id when empty"
     )
-    identity: str = Field(default="globus", description="The CLIO identity that holds the token")
+    identity: str = Field(default="globus", description="The identity that holds the token")
     resource_server: str | None = Field(
         default=None, description="Globus resource server of the facility's IRI scope"
     )
@@ -87,7 +87,7 @@ class IriConfig(BaseModel):
     stall_s: float = Field(
         default=600.0,
         gt=0,
-        description="How long a file task may stay unchanged before CLIO gives up",
+        description="How long a file task may stay unchanged before giving up on it",
     )
 
 
@@ -267,7 +267,7 @@ class IriAdapter(BaseAdapter[IriConfig]):
     def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider=self.config.identity,
-            message=f"Sign in so CLIO can use the IRI API at {self.config.base_url}"
+            message=f"Sign in to use the IRI API at {self.config.base_url}"
             + (f" (scope {self.config.scope})" if self.config.scope else ""),
             reason="your earlier sign-in has expired" if state == "expired" else None,
         )

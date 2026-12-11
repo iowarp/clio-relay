@@ -138,19 +138,18 @@ HOME_ENV = "CLIO_RELAY_JARVIS_HOME"
 PIN_ENV = "CLIO_RELAY_JARVIS_PIN"
 """What the site script expects in the root's pin file (:func:`clio_relay.jarvis_site.site_pin`)."""
 JARVIS_SETTING_HELP = (
-    "Leave empty: CLIO runs its own pinned jarvis-cd, installed with uv under the CLIO site "
-    "home. "
-    "Only a site that needs another jarvis names its path here, absolute or from ~/. CLIO "
-    "never runs a jarvis found on the site's PATH"
+    "Leave empty: the pinned jarvis-cd runs, installed with uv under the site directory. "
+    "Only a site that needs another jarvis names its path here, absolute or from ~/. A jarvis "
+    "found on the site's PATH never runs"
 )
 """The description of an adapter's ``jarvis`` setting (:func:`explicit_jarvis`)."""
 GRAPH_SETTING_HELP = (
     "Leave empty: JARVIS uses the resource graph the site publishes as $JARVIS_RESOURCE_GRAPH "
-    "in the person's login environment, else a graph under the CLIO site home. A site that "
+    "in the person's login environment, else a graph under the site directory. A site that "
     "publishes its graph elsewhere names that file here, absolute or from ~/: JARVIS reads it "
-    "and records what it learns, install answers too, in its own graph under the CLIO site "
-    'home, and site clean keeps the named file. The value "relay" keeps CLIO\'s own graph '
-    "even where the site publishes one, so CLIO offers to collect it"
+    "and records what it learns, install answers too, in its own graph under the site "
+    'directory, and site clean keeps the named file. The value "relay" keeps the graph in '
+    "the site directory even where the site publishes one, so collecting it is offered"
 )
 """The description of an adapter's ``jarvis_graph`` setting (:func:`published_graph`)."""
 OWN_GRAPH = "relay"  # jarvis_graph: relay's own graph over the site's; no dotfile edits
@@ -293,8 +292,8 @@ def explicit_jarvis(value: str) -> str:
         return ""
     if not value.startswith(("/", "~/")):
         raise ValueError(
-            f"jarvis must be a path (absolute or ~/...), not {value!r}: CLIO never runs a "
-            "jarvis found on the site's PATH. Leave it empty to use CLIO's pinned jarvis-cd"
+            f"jarvis must be a path (absolute or ~/...), not {value!r}: a jarvis found on "
+            "the site's PATH is never run. Leave it empty to use the pinned jarvis-cd"
         )
     return value
 
@@ -697,7 +696,7 @@ def _resolved(key: str, value: CustomValue, paths: Mapping[str, str], package: s
         raise Refusal(
             RefusalReason.INVALID_SPEC,
             f"{key} is {value!r}, a placeholder path nothing on the site expands; "
-            f"set {key} to the input's name {name!r} and CLIO puts its absolute path in",
+            f"set {key} to the input's name {name!r} and its absolute path is put in",
             package=package,
         )
     return value
@@ -1337,7 +1336,7 @@ def refuses(refusal: Refusal) -> bool:
 
 SETUP_STEP = (
     "For that, call install(site=..., package={name: ...}) with the package you mean "
-    "to run: it asks the person, brings the site's JARVIS root to CLIO's pinned version and ends; "
+    "to run: it asks the person, brings the site's JARVIS root to the pinned version and ends; "
     "then call run or install again"
 )
 """The setup step a run, serve, install or describe names when the root is not at the pin."""
@@ -1365,7 +1364,7 @@ def missing_jarvis(text: str, *, site: str) -> Refusal:
         return Refusal(
             RefusalReason.ADAPTER_UNAVAILABLE,
             f"the jarvis setting of {site} names {tried}, which is not a program there. Fix "
-            f"the path, or clear the setting to use CLIO's pinned jarvis-cd {JARVIS_PIN[:8]}",
+            f"the path, or clear the setting to use the pinned jarvis-cd {JARVIS_PIN[:8]}",
             missing="jarvis",
             tried=tried,
             explicit=True,
@@ -1413,7 +1412,7 @@ def setup_result(exit_code: int | None, output: str, *, site: str) -> str:
                     return path
     raise Refusal(
         RefusalReason.INSTALL_FAILED,
-        f"CLIO could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: "
+        f"Could not set up JARVIS (jarvis-cd {JARVIS_PIN[:8]}) on {site}: "
         f"{quoted(output, 'no output')}",
         missing="jarvis",
         exit_code=exit_code,
@@ -1446,7 +1445,7 @@ def not_run_here(adapter: str) -> Refusal:
     return Refusal(
         RefusalReason.ADAPTER_UNAVAILABLE,
         f"a {adapter} site does not run JARVIS packages: a package job goes through "
-        "jarvis ppl submit, and CLIO does not run a package inside an allocation itself",
+        "jarvis ppl submit, and a package is not run inside an allocation any other way",
         adapter=adapter,
         needs=f"jarvis ppl submit through the {adapter} adapter",
     )

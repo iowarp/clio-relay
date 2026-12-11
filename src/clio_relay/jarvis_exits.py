@@ -156,7 +156,7 @@ def step_failed(
     host = str(found.get("host") or "") or site
     default = RefusalReason.INSTALL_FAILED if install else RefusalReason.SUBMIT_FAILED
     reason, words = _STEPS.get(
-        step, (default, "CLIO's site script on {host} stopped before JARVIS ran")
+        step, (default, "The site script on {host} stopped before JARVIS ran")
     )
     code = str(exit_code) if exit_code is not None else ""
     extra = {"scheduler": "jarvis"} if step in ("install_submit", "submit") else {}
@@ -301,7 +301,7 @@ def build_refused(text: str, *, site: str) -> Refusal:
         RefusalReason.POLICY_REFUSED,
         f"JARVIS on {site} refused to {what}{named} outside an allocation: the site's "
         "build placement is an install job, or the login host had no room for JARVIS's "
-        "limits. CLIO does not retry this; installing again asks JARVIS where it builds",
+        "limits. This is not retried; installing again asks JARVIS where it builds",
         kind=refused.get("kind") or "build_outside_allocation",
         what=what,
         packages=packages,

@@ -447,7 +447,7 @@ class ComputeTab(TabActions):
                 return await self._read_site_now(site, identities)
         except TimeoutError:
             logger.warning("reading site %s for the tab took over %gs", site.id, SITE_READ_S)
-            detail = f"CLIO could not read this site's state within {SITE_READ_S:g} s"
+            detail = f"Could not read this site's state within {SITE_READ_S:g} s"
             return SiteView(
                 site=site,
                 status={"state": "unavailable", "detail": detail},
@@ -468,7 +468,7 @@ class ComputeTab(TabActions):
                 reviewed = await self._reviewed(site)
             except Exception as exc:  # one site that cannot be read must not hide the others
                 logger.warning("reading site %s for the tab", site.id, exc_info=True)
-                detail = f"CLIO could not read this site's state ({type(exc).__name__})"
+                detail = f"Could not read this site's state ({type(exc).__name__})"
                 return SiteView(
                     site=site,
                     status={"state": "unavailable", "detail": detail},
@@ -830,7 +830,7 @@ class ComputeTab(TabActions):
                 outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
-                self.state.notice = f"That did not work: CLIO hit {type(exc).__name__}."
+                self.state.notice = f"That did not work: {type(exc).__name__}."
                 outcome = Outcome(ok=False)
             if action in (
                 surfaces.SWITCH_ADAPTER,
@@ -910,7 +910,7 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
         reaches: Annotated[
             Any,
-            PydanticField(description="Where the button connects; CLIO reads it, relay does not"),
+            PydanticField(description="Where the button connects; for the page, not used here"),
         ] = None,
     ) -> ToolResult:
         # A table row adds row, column and value; a picker adds value.
@@ -951,7 +951,9 @@ def _reaches_tool(server: FastMCP[Any], tab: ComputeTab) -> None:
     server.tool(
         name=surfaces.REACHES,
         title="Say where a test connects",
-        description="Where a Compute page button's test or probe connects. Only CLIO calls this.",
+        description=(
+            "Where a Compute page button's test or probe connects. Only the page calls this."
+        ),
         app=AppConfig(visibility=["app"]),
         annotations=PAGE_ONLY,
     )(where)
@@ -966,7 +968,7 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
         TAB_URI,
         name="compute-tab",
         title="Compute",
-        description="The person's sites, for CLIO's Compute page",
+        description="The person's sites, for the Compute page",
         mime_type=MIME_TYPE,
         annotations=mcp_types.Annotations(audience=["user"]),
     )

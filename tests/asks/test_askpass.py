@@ -145,7 +145,7 @@ def test_helper_with_a_wrong_token_declines(
     _env(monkeypatch, "helper-site", tmp_path)
     monkeypatch.setenv(askpass.ENV_TOKEN, "not-a-token")
     assert askpass.main(["Password: "]) == 1
-    assert "does not know" in capsys.readouterr().err
+    assert "is not known here" in capsys.readouterr().err
     assert person.seen == []
 
 

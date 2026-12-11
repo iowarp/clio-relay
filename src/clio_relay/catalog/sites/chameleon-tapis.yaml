@@ -5,8 +5,8 @@ site_name: Chameleon node
 summary: A leased node with a floating IP
 featured: 4
 description: >-
-  A leased Chameleon node with a floating IP, reached through TACC's Tapis. CLIO
-  registers the node as the person's own Tapis system and runs jobs there as FORK jobs.
+  A leased Chameleon node with a floating IP, reached through TACC's Tapis. The
+  node is registered as the person's own Tapis system, and jobs run there as FORK jobs.
 source: https://chameleoncloud.readthedocs.io/en/latest/getting-started/index.html
 address: null
 adapter: tapis

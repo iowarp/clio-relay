@@ -89,7 +89,7 @@ class Lifetime:
     note: str
 
 
-ENDS_WITH_RELAY = "the next CLIO process starts it again"
+ENDS_WITH_RELAY = "the next process starts it again"
 
 
 class Process(Protocol):
@@ -153,7 +153,7 @@ class Detached:
 def spawn(argv: list[str], env: dict[str, str], cwd: Path, log: Path) -> Detached:
     """Start ``argv`` so that it outlives relay's process; raises ``OSError`` when it cannot."""
     if not sys.executable:
-        raise OSError("CLIO's Python is unknown, so it cannot start a lasting process")
+        raise OSError("the running Python is unknown, so it cannot start a lasting process")
     cwd.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
     spec_path = cwd / f".launch-{token}.json"
@@ -216,19 +216,19 @@ def _lifetime(route: Literal["wmi", "breakaway", "session"], process: Detached) 
             return Lifetime(
                 False,
                 "in_job",
-                "it ends with this CLIO process: the host runs CLIO in a job that lets "
+                "it ends with this process: the host runs the app in a job that lets "
                 f"no process leave it; {ENDS_WITH_RELAY}",
             )
-        return Lifetime(True, route, "it outlives this CLIO process: it is outside every job")
+        return Lifetime(True, route, "it outlives this process: it is outside every job")
     init = _sandbox_init()
     if init is not None:
         return Lifetime(
             False,
             "pid_namespace",
-            "it ends with this CLIO process: CLIO runs in a sandbox of its own "
+            "it ends with this process: the app runs in a sandbox of its own "
             f"(its first process is {init}), which ends every process in it; {ENDS_WITH_RELAY}",
         )
-    return Lifetime(True, "session", "it outlives this CLIO process: it runs in its own session")
+    return Lifetime(True, "session", "it outlives this process: it runs in its own session")
 
 
 SANDBOX_INITS = frozenset({"bwrap"})

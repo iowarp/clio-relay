@@ -96,7 +96,7 @@ async def files_call(
     if args.path and args.path.startswith("relay://"):
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS,
-            "relay:// names a CLIO resource, not a file on the site; describe(site=...) "
+            "relay:// names an MCP resource, not a file on the site; describe(site=...) "
             "returns the site's guide as skill.text",
             path=args.path,
         )
@@ -317,8 +317,8 @@ def _answer(
 def _needs_person(service: RelayService, ask: Ask) -> ToolResult:
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
-        "the site is guarded, so CLIO asks the person before it deletes or replaces "
-        "a file. Open the page, or run `clio-relay asks answer`, then call files "
+        "the site is guarded, so deleting or replacing a file needs the person's "
+        "approval. Open the page, or run `clio-relay asks answer`, then call files "
         "again with the same arguments",
         ask_id=ask.ask_id,
         asks=[

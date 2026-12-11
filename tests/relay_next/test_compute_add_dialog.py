@@ -298,7 +298,7 @@ def test_the_saved_tab_lists_known_hosts_and_removed_endpoints(
             await host.add()
             items = host.items("add-saved-list")
             assert [item["value"] for item in items] == ["clio:mine", "host:lab"]
-            assert [item["group"] for item in items] == ["Saved in CLIO", "From ~/.ssh/config"]
+            assert [item["group"] for item in items] == ["Saved here", "From ~/.ssh/config"]
             assert items[0]["subtitle"] == "mine.example.org"
             assert items[1]["subtitle"] == "me@lab.example.org"
             assert all(item["chips"] == ["SSH"] for item in items)
@@ -366,7 +366,7 @@ def test_a_reader_on_schemas_0_9_1_gets_the_saved_table_and_a_shaded_limit(
                 "key",
             ]
             assert picker["groups"] == [
-                {"title": "Saved in CLIO", "note": "Change these on the CLIO hosts page"},
+                {"title": "Saved here", "note": "Change these in the saved hosts list"},
                 {
                     "title": "From ~/.ssh/config",
                     "note": "Change these in ~/.ssh/config",

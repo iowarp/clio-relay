@@ -191,7 +191,7 @@ def test_direct_note_reads_the_visitors_own_xtcp_lines() -> None:
     assert frp.direct_note([start, opened], 10) == "direct path (xtcp) open"
     assert frp.direct_note([start, failed], 10) == (
         "the direct path (xtcp) is not open (make hole error: wait detect message error: i/o "
-        "timeout); calls go through the rendezvous host (stcp) while CLIO keeps trying it"
+        "timeout); calls go through the rendezvous host (stcp) while it is tried again"
     )
     assert "calls go through the rendezvous host (stcp)" in frp.direct_note(
         [start, failed, fell], 10

@@ -41,7 +41,7 @@ LOGIN_PROBE_TIMEOUT_S = 10
 
 
 class LoginLimits(BaseModel):
-    """What a long-lived CLIO process on a login node may use."""
+    """What a long-lived process on a login node may use."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -157,8 +157,8 @@ def direct_refused(hints: Sequence[str], *, site: str) -> Refusal:
     shown = ", ".join(hints)
     return Refusal(
         RefusalReason.INVALID_CONFIG,
-        f"{site} shows a batch system ({shown}), but CLIO found no scheduler it can submit "
-        "to, so it will not run the job on this host, which may be a login node. Set the "
+        f"{site} shows a batch system ({shown}), but no scheduler was found that jobs can be "
+        "submitted to, so the job is not run on this host, which may be a login node. Set the "
         "site's scheduler (such as scheduler: slurm), or scheduler: none to run jobs on "
         "this host on purpose",
         batch_hints=list(hints),

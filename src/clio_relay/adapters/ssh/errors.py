@@ -167,7 +167,7 @@ def lost(
         return Refusal(
             RefusalReason.UNREACHABLE,
             (
-                f"CLIO could not start {what} on {who}: the ssh call ended (exit {exit_code}) "
+                f"Could not start {what} on {who}: the ssh call ended (exit {exit_code}) "
                 f"before the command started, so nothing ran.{error} It is safe to try again "
                 "once that is fixed."
             ),
@@ -216,9 +216,9 @@ def refusal(
         return Refusal(
             RefusalReason.INTERACTIVE_AUTH_REQUIRED,
             (
-                f"{who} asks for a code or password on every connection, so CLIO "
-                "cannot connect to it on its own. Turn on interactive sign-in for the site "
-                "to sign in once through CLIO, or use the worker protocol. "
+                f"{who} asks for a code or password on every connection, so it cannot "
+                "be reached unattended. Turn on interactive sign-in for the site "
+                "to sign in once, or use the worker protocol. "
                 f"ssh said: {last}"
             ),
             adapter="worker",
@@ -256,7 +256,7 @@ def refusal(
                 + ". The machine may have been reinstalled, or someone may be in the middle. "
                 "Check the new fingerprint with the site's administrators. If it is right, "
                 f"remove the old key with `{remove}` and connect "
-                f"once with `ssh {profile}` to record the new one. CLIO will not connect "
+                f"once with `ssh {profile}` to record the new one. No connection is made "
                 "until then."
             ),
             cause=found,
@@ -265,8 +265,8 @@ def refusal(
         return Refusal(
             RefusalReason.UNREACHABLE,
             (
-                f"ssh has no host key on record for {profile}, and CLIO never accepts one "
-                f"it cannot check. Connect once yourself with `ssh {profile}`, check the "
+                f"ssh has no host key on record for {profile}, and one that cannot be checked "
+                f"is never accepted. Connect once yourself with `ssh {profile}`, check the "
                 "fingerprint and accept it, then try again."
             ),
             cause=found,

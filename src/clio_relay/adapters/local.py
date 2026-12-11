@@ -140,7 +140,7 @@ class LocalConfig(BaseModel):
         ),
     )
     work_dir: str | None = Field(
-        default=None, description="Where job directories go. Defaults to CLIO's state directory"
+        default=None, description="Where job directories go. Defaults to the state directory"
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     submit_timeout_s: float = Field(default=60, gt=0)
@@ -771,7 +771,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 native_state="unknown",
                 message=(
                     f"{argv[0]} no longer lists job {native_id} and it wrote no exit code, "
-                    "so CLIO cannot tell how it ended; cancel ends the operation"
+                    "so there is no telling how it ended; cancel ends the operation"
                 ),
             )
         state = _PSIJ_STATES.get(observed.state.name, JobState.RUNNING)

@@ -25,5 +25,5 @@ skill: alcf-aurora
 source: https://docs.alcf.anl.gov/aurora/running-jobs-aurora/
 description: >-
   ALCF's exascale system, 10,624 nodes with six Intel Data Center GPU Max 1550 each,
-  under PBS. CLIO runs jobs through your own Globus Compute endpoint on an Aurora
+  under PBS. Jobs run through your own Globus Compute endpoint on an Aurora
   login node. Configure it once, then set config.endpoint and defaults.account.

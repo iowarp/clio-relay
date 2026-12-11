@@ -363,7 +363,7 @@ def _meanings(action: str, site: SiteEntry, charge: Charge) -> tuple[str, str, s
     so the yes says only where the job goes.
     """
     queue = f"the {charge.queue} queue" if charge.queue else "the scheduler's default queue"
-    yes = f"CLIO submits it to {queue}."
+    yes = f"Goes to {queue}."
     return f"{action} on {site.title}", yes, "Nothing is submitted and nothing is spent."
 
 
@@ -452,7 +452,7 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
         binding=binding,
         message=message,
         title=f"Run a command on {site.title}",
-        yes=f"CLIO runs this command once on {site.title}'s login node: {shown}",
+        yes=f"Runs once on {site.title}'s login node: {shown}",
         plain=False,
         not_done="The command did not run.",
     )
@@ -514,7 +514,7 @@ async def cancel_confirm(
     why = (
         ""
         if flagged
-        else f"\n\n{site.title} is guarded, so CLIO asks before it ends a running job."
+        else f"\n\n{site.title} is guarded, so ending a running job asks for your approval first."
     )
     if record.kind == "serve" and record.state == OperationState.RUNNING:
         # The one offer to end a service: it says what ends and what the person gets back.
@@ -538,30 +538,32 @@ async def cancel_confirm(
         message=message,
         title=f"{verb.capitalize()} {what} on {site.title}",
         yes=(
-            f"CLIO {verb}s {what}{native}: its programs end and its nodes are released."
+            f"{verb.capitalize()}s {what}{native}: its programs end and its nodes are released."
             if ending
-            else f"CLIO {verb}s {what}{native}."
+            else f"{verb.capitalize()}s {what}{native}."
         ),
         plain=False,
         not_done=(
-            "CLIO did not stop it, so the service keeps running."
+            "The service was not stopped, so it keeps running."
             if ending
-            else f"CLIO did not {verb} it, so it goes on."
+            else f"It was not {_DONE.get(verb, verb + 'ed')}, so it goes on."
         ),
         operation_id=record.operation_id,
         meta={job_card.JOB_META: snapshot} if snapshot else None,
     )
 
 
+_DONE = {"cancel": "cancelled", "stop": "stopped"}
+
 _LEADS = {
-    "exec_plan": "the site is guarded, so CLIO asks the person before it runs a command "
-    "that is not read-only",
+    "exec_plan": "the site is guarded, so running a command that is not read-only needs "
+    "the person's approval",
 }
 
 
 def needs_person(service: RelayService, ask: Ask, again: str) -> ToolResult:
     """The typed refusal for a one-shot ask a client cannot show; ``again`` says how to go on."""
-    lead = _LEADS.get(str(ask.binding.get("kind")), "CLIO asks the person first")
+    lead = _LEADS.get(str(ask.binding.get("kind")), "This needs the person's approval first")
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
         f"{lead}. Open the page, or run `clio-relay asks answer`, then {again}",

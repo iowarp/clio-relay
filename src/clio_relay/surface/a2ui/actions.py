@@ -512,7 +512,7 @@ class TabActions(DialogActions):
         except Refusal as refusal:
             return self._fail(site.id, {FORM_ERROR: sentence(refusal.message)})
         self.state.errors.pop(site.id, None)
-        await self._saved(saved, f"CLIO now {spend_sentence(ask)} on {saved.title}.")
+        await self._saved(saved, f"{saved.title} now {spend_sentence(ask)}.")
         return Outcome(ok=True)
 
     async def _set_security(self, site: SiteEntry, value: str) -> Outcome:

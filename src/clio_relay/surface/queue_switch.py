@@ -183,7 +183,7 @@ async def consider(
                 description=(
                     "Has room now"
                     + (f" ({_room(item)})" if _room(item) else "")
-                    + "; the same job keeps its place in CLIO and starts when "
+                    + "; the same job keeps its place here and starts when "
                     f"{item['partition']} runs it, under that partition's limits."
                 ),
             )
@@ -204,7 +204,7 @@ async def consider(
         f"{f'It needs {needs} node{_s(needs)}. ' if isinstance(needs, int) else ''}{names} "
         f"{'has' if len(fitting) == 1 else 'have'} room for it now. Keep job "
         f"{handle.native_id} waiting in {partition}, or move it to {there}? Moving keeps "
-        "the job and its place in CLIO; it starts when that partition runs it."
+        "the job and its place here; it starts when that partition runs it."
     )
     ask = await service.ask_provider.choose(
         site=site,
@@ -261,7 +261,7 @@ async def advance(
     site = service.site(record.site)
     adapter = service.adapter_named(site, record.adapter)
     if handle is None:
-        _resume(service, operation_id, "the job CLIO asked about is gone", stage="gone")
+        _resume(service, operation_id, "the job the question was about is gone", stage="gone")
         return await service.refresh(operation_id)
     if ask is None or ask.state == "pending":
         try:

@@ -295,15 +295,15 @@ async def ask_install(
         )
         if unset.at:
             how = (
-                f"CLIO sets up jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with clio-jarvis "
-                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} in a directory of its own under the CLIO "
-                "home on the site, for this version's jobs. The JARVIS already there stays as it "
-                "is for the jobs that use it; CLIO removes an install only once nothing "
-                "has used it for 14 days and no process or job names it"
+                f"Sets up jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with clio-jarvis "
+                f"{jarvis_submit.CLIO_JARVIS_REF[:12]} in a directory of its own under the site "
+                "directory, for this version's jobs. The JARVIS already there stays as it is "
+                "for the jobs that use it; an install is removed only once nothing has used "
+                "it for 14 days and no process or job names it"
             )
         else:
             how = (
-                "CLIO installs uv under the CLIO home on the site, "
+                "Installs uv under the site directory, "
                 f"installs jarvis-cd {jarvis_submit.JARVIS_PIN[:8]} with uv's own Python, "
                 "sets up a JARVIS root beside it and clones clio-jarvis "
                 f"{jarvis_submit.CLIO_JARVIS_REF[:12]} into it"
@@ -515,7 +515,8 @@ def _pins_moved(
     does not go on with packages nobody approved.
     """
     message = (
-        f"CLIO set up its own JARVIS on {site.title}, and the packages it holds differ "
+        f"JARVIS was set up on {site.title} in a directory of its own, and the packages it "
+        "holds differ "
         f"from what this job pinned: {'; '.join(moved)}. Install or run the job again, so "
         "it is checked and asked for with the packages the site holds now"
     )

@@ -54,9 +54,7 @@ def resolved(argv: Sequence[str], env: Mapping[str, str] | None = None) -> list[
 
 def missing(command: str) -> str:
     """Say that ``command`` could not be found, for a refusal or an error."""
-    return (
-        f"CLIO cannot find {command} on this machine's PATH; install it or configure its full path"
-    )
+    return f"Cannot find {command} on this computer's PATH; install it or configure its full path"
 
 
 # Windows refuses to start, or deletes, a file its antivirus flags.

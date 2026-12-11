@@ -130,7 +130,7 @@ class ServeLease:
         """What a process that only reports an operation says about it."""
         running = "running" if self.alive(owner.serve) else "not running"
         return (
-            f"CLIO version {owner.version} owns this operation ({running}); "
+            f"Release {owner.version} owns this operation ({running}); "
             f"this version ({self.version}) only reports it"
         )
 

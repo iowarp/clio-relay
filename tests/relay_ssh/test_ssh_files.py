@@ -156,7 +156,7 @@ async def test_delete_follows_the_rules(files: SshFileAccess, home: Path, tmp_pa
     for kept in (".", "~", "~/", "/", f"{home}/relay/"):
         refused = await refusal(files.delete(kept, recursive=True))
         assert refused.reason == RefusalReason.INVALID_ARGUMENTS, kept
-        assert "does not delete" in refused.message
+        assert "is not deleted" in refused.message
     assert (home / "relay").is_dir()
     empty = await refusal(files.delete(""))
     assert empty.reason == RefusalReason.INVALID_ARGUMENTS

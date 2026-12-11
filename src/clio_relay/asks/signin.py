@@ -205,7 +205,7 @@ class SignIns:
     async def _start_identity(self, item: SignIn) -> None:
         identity = self.owner.identities().get(item.provider)
         if identity is None:
-            self._fail(item, f"CLIO has no {item.provider} sign-in")
+            self._fail(item, f"There is no {item.provider} sign-in set up")
             return
         ctx = self._context(item)
         try:
@@ -228,7 +228,7 @@ class SignIns:
 
         def new_step(fresh: SignInStep) -> None:
             item.step = fresh
-            item.message = "The code expired, so CLIO asked for a new one."
+            item.message = "The code expired, so a new one was asked for."
 
         def error(refusal: Refusal) -> None:
             item.message = refusal.message
@@ -255,7 +255,7 @@ class SignIns:
     async def _start_askpass(self, item: SignIn) -> None:
         start = askpass.starter(item.site)
         if start is None:
-            self._fail(item, f"CLIO has no way to start a sign-in to {item.site}")
+            self._fail(item, f"There is no way to start a sign-in to {item.site}")
             return
         session = askpass.broker().new_session(item.site, item.operation_id)
         session.ask_id = item.ask_id
@@ -296,7 +296,7 @@ class SignIns:
             if why is not None:
                 logger.info("the sign-in to %s stops: %s", item.site, why)
                 item.state = "failed"
-                item.message = f"CLIO stopped the sign-in: {why}."
+                item.message = f"The sign-in was stopped: {why}."
                 work.cancel()
                 return
             await asyncio.sleep(_WATCH_S)
@@ -349,7 +349,7 @@ class SignIns:
     async def _finish_identity(self, item: SignIn, params: dict[str, str]) -> None:
         identity = self.owner.identities().get(item.provider)
         if identity is None:
-            self._fail(item, f"CLIO has no {item.provider} sign-in")
+            self._fail(item, f"There is no {item.provider} sign-in set up")
             return
         try:
             result = await identity.callback(self._context(item), params)

@@ -396,7 +396,7 @@ def test_a_spend_ask_seals_the_plan_and_says_its_sizing_as_the_card_does(
             "Batch script directives: #SBATCH --nodes=3; #SBATCH --cpus-per-task=40; "
             "#SBATCH --exclusive"
         ) in text
-        assert "Plan and batch script: sealed by JARVIS" in text
+        assert "Plan and batch script: sealed; exactly what you approve is submitted." in text
         assert "sha256" not in text
         assert text.count("Slurm CPUs per rank") == 1
         seen = service.view(service.operation(record.operation_id))
@@ -433,7 +433,7 @@ def test_a_sign_in_holds_the_spend_ask_until_jarvis_can_plan_it(
         await service.advance(record.operation_id)
         (spend,) = service.outstanding(service.operation(record.operation_id))
         assert spend.binding["plan_sha256"] == "5eed"
-        assert "sealed by JARVIS; CLIO submits exactly what you approve." in ask_text(spend)
+        assert "sealed; exactly what you approve is submitted." in ask_text(spend)
         assert jarvis.submitted == []
         await service.close()
 
