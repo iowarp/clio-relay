@@ -163,6 +163,9 @@ class SshAdapter(BaseAdapter[SshConfig]):
     async def describe(self) -> SiteInfo:
         return await self.site.describe(address=self.config.ssh_profile, verbs=self.implements)
 
+    async def look(self) -> SiteInfo:
+        return await self.site.look(address=self.config.ssh_profile, verbs=self.implements)
+
     async def price(self, spec: JobSpec) -> Charge:
         """Return the most ``spec`` may use, in node-hours (RL25)."""
         return pricing.charge(self.context.site_id, spec)

@@ -1107,7 +1107,14 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     # --- verbs --------------------------------------------------------------
 
     async def describe(self) -> SiteInfo:
-        reported = await self.call("/describe", {}, timeout_s=120)
+        return await self._described({})
+
+    async def look(self) -> SiteInfo:
+        """Look at the site; a worker from before ``look`` describes it in full."""
+        return await self._described({"look": True})
+
+    async def _described(self, body: dict[str, Any]) -> SiteInfo:
+        reported = await self.call("/describe", body, timeout_s=120)
         info = SiteInfo.model_validate(reported)
         facts = dict(info.facts)
         facts["ssh_profile"] = self.config.ssh_profile

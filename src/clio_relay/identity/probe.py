@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
-from clio_relay.adapters.base import AdapterContext, Releases, SiteInfo
+from clio_relay.adapters.base import AdapterContext, Looks, Releases, SiteInfo
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.records import write_json_atomic
@@ -125,7 +125,7 @@ async def try_site(
         need = await built.sign_in_needed()
         if need is not None:
             return "needs_sign_in", need.text, None
-        info = await built.describe()
+        info = await (built.look() if isinstance(built, Looks) else built.describe())
     except Refusal as refusal:
         return _classify(refusal), refusal.message, None
     except Exception as exc:
