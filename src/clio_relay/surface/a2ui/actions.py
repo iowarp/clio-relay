@@ -184,7 +184,7 @@ class TabActions(DialogActions):
         errors: dict[str, str] = {}
         common = site_values(ADD_FIELDS, as_dict(values.get("site")), errors)
         if not common.get("id") and "site.id" not in errors:
-            errors["site.id"] = "Enter an endpoint ID"
+            errors["site.id"] = "Enter a site ID"
         config = config_values(
             adapter,
             as_dict(as_dict(values.get("config")).get(adapter)),
@@ -214,7 +214,7 @@ class TabActions(DialogActions):
             if refusal.data.get("existing"):
                 return self._fail(ADD_SURFACE, {FORM_ERROR: f"{refusal.message}: edit it"})
             if refusal.reason is RefusalReason.SITE_EXISTS:
-                message = f"An endpoint named {common['id']} exists"
+                message = f"A site named {common['id']} exists"
                 return self._fail(ADD_SURFACE, {"site.id": message})
             return self._fail(ADD_SURFACE, {FORM_ERROR: refusal.message})
         if pasted_token:
@@ -227,20 +227,16 @@ class TabActions(DialogActions):
         catalog_id = first(values.get("id"))
         site_id = str(values.get("site_id") or "").strip() or None
         if not catalog_id:
-            return self._fail(
-                ADD_SURFACE, {CATALOG_SITE_ERROR: "Choose an endpoint from the catalog"}
-            )
+            return self._fail(ADD_SURFACE, {CATALOG_SITE_ERROR: "Choose a site from the catalog"})
         try:
             added = self.service.sites.add_from_catalog(catalog.site(catalog_id), site_id)
         except ValidationError:
-            message = "An endpoint ID takes lowercase letters, digits, - and _"
+            message = "A site ID takes lowercase letters, digits, - and _"
             return self._fail(ADD_SURFACE, {CATALOG_ID_ERROR: message})
         except Refusal as refusal:
             if refusal.reason is RefusalReason.SITE_EXISTS:
                 taken = refusal.data.get("site") or site_id or catalog_id
-                return self._fail(
-                    ADD_SURFACE, {CATALOG_ID_ERROR: f"An endpoint named {taken} exists"}
-                )
+                return self._fail(ADD_SURFACE, {CATALOG_ID_ERROR: f"A site named {taken} exists"})
             return self._fail(ADD_SURFACE, {CATALOG_ERROR: sentence(refusal.message)})
         self._close_add()
         await self._saved(added, f"Added {added.title}.")
@@ -451,7 +447,7 @@ class TabActions(DialogActions):
         return Outcome(ok=True, resend={SITES_SURFACE: ("/switch",)})
 
     async def set_value(self, subject: str, values: dict[str, Any]) -> Outcome:
-        """Change a default, or one endpoint's protocol, security or spending, from a picker."""
+        """Change a default, or one site's protocol, security or spending, from a picker."""
         if subject == DEFAULTS_SUBJECT:
             return self._set_defaults(values)
         site = self._site(subject)
@@ -489,7 +485,7 @@ class TabActions(DialogActions):
                     pass
                 else:
                     continue
-            self.state.notice = "Relay has no such default for new endpoints."
+            self.state.notice = "There is no such default for new sites."
             return Outcome(ok=False, resend={SITES_SURFACE: ("/defaults",)})
         try:
             saved = self.service.sites.set_defaults(

@@ -2,7 +2,7 @@
 
 The add dialog keeps its draft in the page's state, so a re-render shows what
 the person picked. Test tries the endpoint the draft stands for without saving
-it; Save endpoint adds it only when the last test passed on that same draft.
+it; Save site adds it only when the last test passed on that same draft.
 Adding and removing raise a toast with Undo, and a removed endpoint stays
 offered in the Saved tab.
 """
@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TEST_TIMEOUT_S = 90.0
-"""How long Test waits for an endpoint to answer before it calls it unreachable."""
+"""How long Test waits for a site to answer before it calls it unreachable."""
 _DRAFT_KEYS = (
     "tab",
     "site",
@@ -302,7 +302,7 @@ class DialogActions:
         started = time.monotonic()
         try:
             state, detail, info = await asyncio.wait_for(
-                try_site(entry, self.service.paths), TEST_TIMEOUT_S
+                try_site(entry, self.service.paths, once=True), TEST_TIMEOUT_S
             )
         except TimeoutError:
             state, detail, info = "unreachable", None, None

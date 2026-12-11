@@ -97,16 +97,23 @@ def _classify(refusal: Refusal) -> ProbeState:
 
 
 async def try_site(
-    entry: SiteEntry, paths: RelayPaths
+    entry: SiteEntry, paths: RelayPaths, *, once: bool = False
 ) -> tuple[ProbeState, str | None, SiteInfo | None]:
-    """Try one site, saved or not: its state, what that means, and what it said of itself."""
+    """Try one site, saved or not: its state, what that means, and what it said of itself.
+
+    With ``once``, an adapter that repeats a failed connection (``retries``) tries it
+    once, so the person's Test ends with what the connection said, not after the backoff.
+    """
     try:
         context = AdapterContext(
             site_id=entry.id,
             state_dir=paths.adapter_dir(entry.id, entry.adapter),
             content=ContentStore(paths.content_dir),
         )
-        adapter = registry.build(entry.adapter, entry.config, context)
+        config = entry.config
+        if once and "retries" in registry.load(entry.adapter).Config.model_fields:
+            config = {**config, "retries": 0}
+        adapter = registry.build(entry.adapter, config, context)
         need = await adapter.sign_in_needed()
         if need is not None:
             return "needs_sign_in", need.text, None
@@ -114,7 +121,11 @@ async def try_site(
     except Refusal as refusal:
         return _classify(refusal), refusal.message, None
     except Exception as exc:
-        return "unreachable", type(exc).__name__, None
+        return (
+            "unreachable",
+            f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__,
+            None,
+        )
     if info.facts.get("allocation") is False:
         return "missing_allocation", "no allocation on this account", info
     accounts = info.accounts
@@ -127,8 +138,8 @@ async def probe_site(
     origin: Literal["sites", "catalog"],
     paths: RelayPaths,
 ) -> ProbeResult:
-    """Probe one site."""
-    state, detail, _info = await try_site(entry, paths)
+    """Probe one site, trying its connection once."""
+    state, detail, _info = await try_site(entry, paths, once=True)
     return ProbeResult(site=entry.id, identity=identity, origin=origin, state=state, detail=detail)
 
 

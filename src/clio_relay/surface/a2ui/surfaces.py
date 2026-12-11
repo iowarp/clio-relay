@@ -169,7 +169,7 @@ SPEND_LIMIT_FIELD = Field(
 SKILL = Field("skill", "Skill", "text", help="A skill name, or the path of your own Markdown skill")
 NAME = Field("name", "Name", "text")
 ADD_FIELDS = (
-    Field("id", "Endpoint ID", "text", help="Lowercase letters, digits, - and _", required=True),
+    Field("id", "Site ID", "text", help="Lowercase letters, digits, - and _", required=True),
     NAME,
     POLICY,
     SPEND,
@@ -406,7 +406,7 @@ def spend_text(ask: SpendAsk) -> str:
 
 
 def spend_sentence(ask: SpendAsk) -> str:
-    """Return what relay does before it spends, as the rest of a sentence about relay."""
+    """Return what CLIO does before it spends, as the rest of a sentence about CLIO."""
     if ask == "always":
         return "asks before every job"
     if ask == "never":
@@ -490,18 +490,16 @@ def status_text(view: SiteView) -> str:
 
 
 def last_known_note(view: SiteView) -> str | None:
-    """Say a stored status is last known while relay reads the site, or ``None``."""
+    """Say a stored status is last known while CLIO reads the site, or ``None``."""
     last = view.status.get("last_state")
     if not last:
         return None
     word = _(_STATUS.get(str(last), str(last))).lower()
     seen_at = view.status.get("seen_at")
     if not seen_at:
-        return _(
-            "Last known: {state}, from relay's last read. Relay is checking it now", state=word
-        )
+        return _("Last known: {state}, from the last check. CLIO is checking it now", state=word)
     return _(
-        "Last known: {state}, as relay saw it at {time}. Relay is checking it now",
+        "Last known: {state}, as of {time}. CLIO is checking it now",
         state=word,
         time=when(seen_at),
     )
@@ -531,14 +529,14 @@ def summary(views: list[SiteView], notice: str = "") -> str:
     """Return the page as text, for a client that renders no A2UI and for every result."""
     lines = [notice] if notice else []
     if not views:
-        lines.append("No endpoints yet.")
+        lines.append("No sites yet.")
     for view in views:
         site = view.site
         line = f"{site.title} ({site.id}) uses {protocol_name(site.adapter)}"
         if site.alternatives:
             line += f", or {', '.join(protocol_name(name) for name in site.alternatives)}"
         line += f". Security is {security_name(site.policy)}."
-        line += f" Relay {spend_sentence(site.spend.ask)}. {status_text(view)}."
+        line += f" CLIO {spend_sentence(site.spend.ask)}. {status_text(view)}."
         if note := last_known_note(view):
             line += f" {note}."
         if view.probe:

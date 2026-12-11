@@ -346,6 +346,30 @@ async def test_a_key_site_reconnects_by_itself(site: Site, monkeypatch: pytest.M
         await connection.close()
 
 
+async def test_a_cancelled_open_does_not_hold_up_the_next_call(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = _held(monkeypatch, site, signs_in=False)
+    real_open = connection._open  # pyright: ignore[reportPrivateUsage]
+    opens: list[int] = []
+
+    async def first_hangs(ask: held.Ask | None, env: Any = None) -> held.Conn:
+        opens.append(len(opens))
+        if len(opens) == 1:
+            await asyncio.sleep(3600)
+        return await real_open(ask, env)
+
+    monkeypatch.setattr(connection, "_open", first_hangs)
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(_run(connection, "echo one"), 0.5)
+        done = await asyncio.wait_for(_run(connection, "echo two"), 10)
+        assert done.stdout == b"ran:echo two\n"
+        assert len(opens) == 2
+    finally:
+        await connection.close()
+
+
 async def test_upload_copies_files_over_sftp(
     site: Site, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

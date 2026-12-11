@@ -190,7 +190,7 @@ def test_add_edit_switch_probe_and_remove_go_through_the_store(
         async with basic_client(relay_paths) as client:
             host = Host(client)
             await host.open()
-            assert "No endpoints yet" in host.text("relay-sites")
+            assert "No sites yet" in host.text("relay-sites")
             await host.press("relay-sites", "sites-add")
             assert "add-cancel" in host.visible("relay-add")
 
@@ -209,7 +209,7 @@ def test_add_edit_switch_probe_and_remove_go_through_the_store(
 
             host.set("relay-add", "/drafts/add/site/id", "")
             await host.press("relay-add", "add-a-fixture-add")
-            assert host.failing("relay-add") == {"add-s-f-id": "Enter an endpoint ID"}
+            assert host.failing("relay-add") == {"add-s-f-id": "Enter a site ID"}
 
             host.set("relay-add", "/drafts/add/site/id", "lab")
             host.set("relay-add", "/drafts/add/site/name", "Lab cluster")
@@ -234,7 +234,7 @@ def test_add_edit_switch_probe_and_remove_go_through_the_store(
             host.set("relay-add", "/drafts/add/site/id", "lab")
             result = await host.press("relay-add", "add-a-fixture-add")
             assert result.structured_content["ok"] is False
-            assert host.failing("relay-add") == {"add-s-f-id": "An endpoint named lab exists"}
+            assert host.failing("relay-add") == {"add-s-f-id": "A site named lab exists"}
             # A policy outside the picker's options is refused on the picker.
             host.set("relay-add", "/drafts/add/site/id", "lab2")
             host.set("relay-add", "/drafts/add/site/policy", ["nowhere"])
@@ -287,7 +287,7 @@ def test_add_edit_switch_probe_and_remove_go_through_the_store(
 
             # A fresh read shows the store as the command line left it.
             await host.open()
-            assert "No endpoints yet" in host.text("relay-sites")
+            assert "No sites yet" in host.text("relay-sites")
 
     asyncio.run(scenario())
 
@@ -318,15 +318,15 @@ def test_a_site_that_cannot_be_read_leaves_the_others(
             host = Host(client)
             await host.open()
             assert {"s-fx", "s-broken"} <= host.visible("relay-sites")
-            assert "Relay could not read this endpoint's state (RuntimeError)" in host.text(
+            assert "CLIO could not read this site's state (RuntimeError)" in host.text(
                 "relay-sites"
             )
             result = await host.press("relay-sites", "s-fx-probe-button")
             assert not result.is_error
             assert result.structured_content["notice"] == (
-                "That did not work: relay hit RuntimeError."
+                "That did not work: CLIO hit RuntimeError."
             )
-            assert "That did not work: relay hit RuntimeError." in host.text("relay-sites")
+            assert "That did not work: CLIO hit RuntimeError." in host.text("relay-sites")
 
     asyncio.run(scenario())
 

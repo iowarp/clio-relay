@@ -1,8 +1,8 @@
-"""The Compute page's add-endpoint surface (RL32, RL50).
+"""The Compute page's add-site surface (RL32, RL50).
 
 Like :mod:`clio_relay.surface.a2ui.surfaces`, this builder is pure: it mints one
 action token per button and returns components and a data model. The form shows
-only after the person presses "Add endpoint"; until then the surface is empty.
+only after the person presses "Add site"; until then the surface is empty.
 Its draft is in the data model either way, so opening the form sends a fresh one.
 """
 
@@ -59,7 +59,7 @@ def add_surface(
     state: TabState,
     tokens: ActionTokens,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Return the add-endpoint surface's components and data model."""
+    """Return the add-site surface's components and data model."""
     tree = Tree()
     errors = state.errors.get(ADD_SURFACE, {})
     data: dict[str, Any] = {
@@ -78,14 +78,14 @@ def add_surface(
     if not state.adding:
         tree.column("root", [])
         return tree.components, data
-    children = [tree.text("add-title", "Add an endpoint", "h2")]
+    children = [tree.text("add-title", "Add a site", "h2")]
     if catalog:
         children.append(tree.text("add-catalog-title", "From the catalog", "h4"))
         children.append(
             tree.add(
                 "add-catalog-site",
                 "ChoicePicker",
-                label="Endpoint",
+                label="Site",
                 options=[{"label": entry.title, "value": entry.id} for entry in catalog],
                 value=bound("/catalog/id"),
                 variant="mutuallyExclusive",
@@ -99,7 +99,7 @@ def add_surface(
             tree.add(
                 "add-catalog-id",
                 "TextField",
-                label="Endpoint ID (optional)",
+                label="Site ID (optional)",
                 value=bound("/catalog/site_id"),
                 variant="shortText",
                 **error_checks(
@@ -145,7 +145,7 @@ def add_surface(
         rows.append(
             tree.button(
                 f"{base}-add",
-                "Add endpoint",
+                "Add site",
                 event(
                     ADD_SITE, {"token": tokens.mint(ADD_SITE, name), "values": bound("/drafts/add")}
                 ),

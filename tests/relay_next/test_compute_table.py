@@ -101,13 +101,13 @@ def test_the_table_has_headers_and_a_row_per_endpoint(relay_paths: RelayPaths) -
             assert all(option["icon"] and option["tone"] for option in status["options"])
             assert "add" not in table
             # The defaults new endpoints start with are a row above the endpoints.
-            assert table["defaults"]["title"] == "Defaults for new endpoints"
+            assert table["defaults"]["title"] == "Defaults for new sites"
             assert table["defaults"]["values"] == {
                 "protocol": "ssh",
                 "security": "guarded",
                 "spend": "always",
             }
-            # Add endpoint sits on the page's header line and opens a wide dialog.
+            # Add site sits on the page's header line and opens a wide dialog.
             assert {"page-head", "add-open"} <= host.visible("relay-sites")
             assert "defaults-open" not in host.visible("relay-sites")
             assert not host.is_open("add-dialog")
@@ -283,7 +283,7 @@ def test_the_defaults_row_sets_what_new_endpoints_start_with(relay_paths: RelayP
             host = Host(client)
             await host.open()
             assert host.table()["rows"] == []
-            assert host.table()["empty"] == "No endpoints yet"
+            assert host.table()["empty"] == "No sites yet"
             assert [column["title"] for column in host.table()["columns"]][0] == "Protocol"
             assert "fixture" not in _options(host.table(), "protocol")
             result = await host.choose("", "protocol", "fixture")
@@ -295,7 +295,7 @@ def test_the_defaults_row_sets_what_new_endpoints_start_with(relay_paths: RelayP
             result = await host.choose("", "protocol", "local")
             assert result.structured_content["ok"] is True, said(result)
             assert toast(result) == {
-                "message": "Saved the defaults for new endpoints",
+                "message": "Saved the defaults for new sites",
                 "tone": "positive",
             }
             result = await host.choose("", "security", "open")
@@ -323,7 +323,7 @@ def test_the_defaults_row_sets_what_new_endpoints_start_with(relay_paths: RelayP
             host.set("relay-sites", "/defaults/security", ["guarded"])
             result = await host.press("relay-sites", "defaults-save")
             assert result.structured_content["ok"] is True, said(result)
-            assert "Saved the defaults for new endpoints." in said(result)
+            assert "Saved the defaults for new sites." in said(result)
         async with a2ui_client(relay_paths) as client:
             host = Host(client)
             await host.open()

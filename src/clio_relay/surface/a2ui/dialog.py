@@ -133,11 +133,24 @@ def _pick_action(tokens: ActionTokens, column: str) -> dict[str, Any]:
 
 
 def _protocol_fields(
-    tree: Tree, base: str, forms: dict[str, Form], adapter: str, errors: dict[str, str]
+    tree: Tree,
+    base: str,
+    forms: dict[str, Form],
+    adapter: str,
+    errors: dict[str, str],
+    current: dict[str, Any],
 ) -> list[str]:
     fields = shown_fields(forms.get(adapter))
+    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)))
     return field_rows(
-        tree, base, fields, f"{ADD}/config/{adapter}", errors, f"config.{adapter}.", ADD
+        tree,
+        base,
+        fields,
+        f"{ADD}/config/{adapter}",
+        errors,
+        f"config.{adapter}.",
+        ADD,
+        values=shown,
     )
 
 
@@ -220,14 +233,23 @@ def _catalog_tab(
                     onPick=_pick_action(tokens, "protocol"),
                 )
             )
-        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors)
+        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors, current)
     return tree.column(CATALOG_TAB, children)
 
 
 def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: ActionTokens) -> str:
     current = _draft(state)
     errors = state.errors.get(ADD_DIALOG, {})
-    children = field_rows(tree, "add-o", OWN_FIELDS, f"{ADD}/own", errors, "own.", ADD)
+    children = field_rows(
+        tree,
+        "add-o",
+        OWN_FIELDS,
+        f"{ADD}/own",
+        errors,
+        "own.",
+        ADD,
+        values=draft(OWN_FIELDS, as_dict(current.get("own"))),
+    )
     listed = protocol_order(name for name, item in forms.items() if item.listed)
     names = [protocol_label(name) for name in listed if name != "local"]
     children.append(
@@ -254,14 +276,17 @@ def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: Action
     )
     adapter = str(current.get("ownProtocol") or "")
     if adapter:
-        children += _protocol_fields(tree, "add-of", forms, adapter, errors)
+        children += _protocol_fields(tree, "add-of", forms, adapter, errors, current)
     return tree.column(OWN_TAB, children)
 
 
 def _save_fields(tree: Tree, state: TabState, rich: bool) -> list[str]:
     errors = state.errors.get(ADD_DIALOG, {})
     fields = tuple(_marked(item, state) for item in SAVE_FIELDS)
-    return field_rows(tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich)
+    shown = draft(SAVE_FIELDS, as_dict(_draft(state).get("save")))
+    return field_rows(
+        tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich, values=shown
+    )
 
 
 def _marked(item: Field, state: TabState) -> Field:

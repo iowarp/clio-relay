@@ -78,10 +78,10 @@ def test_add_from_catalog(relay_paths: RelayPaths) -> None:
             host.set("relay-add", "/catalog/id", [])
             await host.press("relay-add", "add-catalog")
             assert host.failing("relay-add") == {
-                "add-catalog-site": "Choose an endpoint from the catalog"
+                "add-catalog-site": "Choose a site from the catalog"
             }
             assert host.get("relay-add", "/catalog/valid/catalog.id") is False
-            assert "Choose an endpoint from the catalog" not in host.text("relay-add")
+            assert "Choose a site from the catalog" not in host.text("relay-add")
             host.set("relay-add", "/catalog/id", [first])
             host.set("relay-add", "/catalog/site_id", "mine")
             result = await host.press("relay-add", "add-catalog")
