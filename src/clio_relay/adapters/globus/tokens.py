@@ -180,7 +180,7 @@ async def bearer(
     if token is None:
         raise Refusal(
             RefusalReason.NEEDS_SIGN_IN,
-            f"sign in to {provider.capitalize()} so relay can reach {what}",
+            f"sign in to {provider.capitalize()} so CLIO can reach {what}",
             provider=provider,
             resource_server=resource_server,
         )

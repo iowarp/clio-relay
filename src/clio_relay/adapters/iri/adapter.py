@@ -267,7 +267,7 @@ class IriAdapter(BaseAdapter[IriConfig]):
     def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider=self.config.identity,
-            message=f"Sign in so relay can use the IRI API at {self.config.base_url}"
+            message=f"Sign in so CLIO can use the IRI API at {self.config.base_url}"
             + (f" (scope {self.config.scope})" if self.config.scope else ""),
             reason="your earlier sign-in has expired" if state == "expired" else None,
         )

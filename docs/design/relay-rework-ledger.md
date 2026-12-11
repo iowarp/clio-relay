@@ -3417,3 +3417,28 @@ D7 left two things open: each Test built an adapter it never closed, and the adv
 - Left for later: a few sign-in and refusal messages (IRI, Globus, worker, ssh, the ssh transport), the identity kinds' descriptions, the defaults' queue-wait help, the MCP tool descriptions, and comments in the catalog's YAML files still say relay.
 
 No tests run locally; ruff and pyright only.
+
+### D9: sign-in and refusal messages say CLIO (2.0.1)
+
+D8 left the sign-in prompts and refusals a person reads.
+
+- Decision: they name CLIO, or no one, never relay:
+  - IRI, Globus and the Globus tokens: "Sign in so CLIO can use …".
+  - The ssh adapter: "Sign in to {who}. CLIO keeps that connection and reuses it, so you sign in once".
+  - The ssh transport's refusal opens "Interactive sign-in on {who} needs CLIO to hold the signed-in connection". It no longer opens with the setting key `interactive_sign_in`.
+  - The ssh errors for a site that asks for a code on every connection say to turn on interactive sign-in for the site, not "sign in once through relay".
+  - The worker's sign-in, placement and version texts say "so CLIO can place its worker there" and "another version of CLIO", and "Restart CLIO" in place of restarting relay.
+  - The identity kinds' `stored_in` and `accepts_code` descriptions say CLIO, and so does the defaults' queue-wait help.
+  - The Compute page's form errors and notices read "There is no protocol named …", "There is no sign-in page to offer here", "… cannot be changed here" and "CLIO now asks … on {site}.".
+- Decision: es, ja and el need no new entries. These messages are built at run time, sit outside the locale catalogs and show as written. The help texts that are locale keys changed in D8.
+- Facts, live with a fresh CLIO 0.9.7.5 home on D: and relay spawned by CLIO inside its fence on Windows, running this branch:
+  - Add site → Catalog → Ares → Worker, host `ares` → Test: "Worker needs your Worker sign-in first", "Sign in to ares so CLIO can place its worker there". No sign-in was done and no worker was placed.
+  - A saved SSH site, Ares (`ares`), tested Ready: "Reached Ares over SSH: Slurm, 3 partitions, 15.4 s".
+  - In Edit, Interactive sign in was turned on and the SSH command set to `plink`. The next Test showed the row as Unavailable, "Interactive sign-in on Ares (ssh ares) needs CLIO to hold the signed-in connection, and the site names its own ssh prog…", with the toast "Probed Ares. Needs a sign-in".
+- Fact: each relay spawn (`uv run --project` on the plugin's snapshot) re-syncs its environment to the pinned wheel, so `uv pip install` of a branch wheel does not survive a respawn. To run branch code in that environment, copy the wheel's `clio_relay` package over the installed one, leave its dist-info alone, and restart relay.
+- Left for later:
+  - The texts in asks and plans (guarding, exec_plan, files) still say relay.
+  - So do shutdown's "relay cannot confirm or stop it", the observe lines "relay could not observe", the ssh adapter's "listing relay's jobs", and the docs under docs/adapters.
+  - The MCP tool descriptions and code comments stay as they are, since only the agent and developers read them.
+
+No tests run locally; ruff and pyright only.

@@ -176,13 +176,15 @@ def test_a_worker_another_relay_placed_is_placed_again(
             asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
 
         assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
-        assert "its code is not relay" in refusal.value.message
+        assert "its code is not version" in refusal.value.message
         assert "could not replace it through the running worker" in refusal.value.message
 
         # The person reads why relay asks again, not only that it asks.
         need = asyncio.run(adapter.sign_in_needed())
         assert need is not None
-        assert need.text.endswith(". The worker there runs other relay code, so relay replaces it.")
+        assert need.text.endswith(
+            ". The worker there runs code from another version of CLIO, so CLIO replaces it."
+        )
 
 
 class _Unanswering:
@@ -527,7 +529,7 @@ def test_a_link_stored_by_an_older_relay_asks_for_sign_in_to_replace_the_worker(
         asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
 
     assert refusal.value.reason is RefusalReason.NEEDS_SIGN_IN
-    assert "older relay" in refusal.value.message
+    assert "older version" in refusal.value.message
 
 
 def _placing(tmp_path: Path, **config: Any) -> tuple[WorkerAdapter, WorkerLink]:

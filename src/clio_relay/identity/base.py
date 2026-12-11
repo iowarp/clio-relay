@@ -61,7 +61,7 @@ class IdentityStatus(BaseModel):
     scopes: list[str] = Field(default_factory=list[str])
     detail: str | None = None
     stored_in: Literal["keyring", "file", "memory"] | None = Field(
-        default=None, description="Where relay keeps its own sign-in for this identity"
+        default=None, description="Where CLIO keeps its own sign-in for this identity"
     )
     store_path: str | None = Field(
         default=None, description="The private file, when ``stored_in`` is ``file``"
@@ -96,7 +96,7 @@ class SignInStep(BaseModel):
     poll_interval_s: float | None = None
     expires_at: datetime | None = None
     accepts_code: bool = Field(
-        default=False, description="Relay's page offers a box to paste a code into"
+        default=False, description="CLIO's sign-in page offers a box to paste a code into"
     )
     data: dict[str, Any] = Field(default_factory=dict[str, Any], exclude=True, repr=False)
 
