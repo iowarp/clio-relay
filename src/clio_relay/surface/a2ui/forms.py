@@ -345,11 +345,51 @@ def valid_map(errors: dict[str, str], prefixes: tuple[str, ...]) -> dict[str, bo
     return {key: False for key in errors if key and key.startswith(prefixes)}
 
 
-def error_checks(error: str | None, check_path: str | None) -> dict[str, Any]:
-    """Return a component's `checks`: one bound to `check_path` when there is an error."""
+def _exactly(text: str) -> str:
+    """Return a regex that matches only ``text``, valid with or without the u flag.
+
+    Both catalogs lack an equals function, so a field's "still holds this" test is a regex.
+    """
+    escaped = "".join(f"\\{c}" if c in "^$\\.*+?()[]{}|/" else c for c in text)
+    return f"^{escaped}$"
+
+
+def error_checks(
+    error: str | None,
+    check_path: str | None,
+    value_path: str | None = None,
+    shown: str | None = None,
+) -> dict[str, Any]:
+    """Return a component's `checks`: one bound to `check_path` when there is an error.
+
+    With ``value_path`` and the ``shown`` text the field held when the error was found,
+    the error clears as soon as the person changes the field, before relay checks it again.
+    """
     if not error or check_path is None:
         return {}
-    return {"checks": [{"condition": bound(check_path), "message": error}]}
+    condition: dict[str, Any] = bound(check_path)
+    if value_path is not None and shown is not None:
+        condition = {
+            "call": "or",
+            "args": {
+                "values": [
+                    condition,
+                    {
+                        "call": "not",
+                        "args": {
+                            "value": {
+                                "call": "regex",
+                                "args": {"value": bound(value_path), "pattern": _exactly(shown)},
+                                "returnType": "boolean",
+                            }
+                        },
+                        "returnType": "boolean",
+                    },
+                ]
+            },
+            "returnType": "boolean",
+        }
+    return {"checks": [{"condition": condition, "message": error}]}
 
 
 def field_components(
@@ -360,16 +400,22 @@ def field_components(
     error: str | None,
     check_path: str | None = None,
     rich: bool = False,
+    shown: Any = None,
 ) -> list[str]:
     """Add one form field, its help and its error, and return their ids.
 
     Each field shows its own error, through a check bound to ``check_path``
     that the form's data sets false. Without a ``check_path`` the error is a caption.
+    A text field's error also clears once it no longer holds ``shown``, the text it
+    was rendered with.
     ``rich`` is a reader on schemas 0.9.1 or later, which knows a TextField's ``enabled``.
     """
     label = _("{label} (required)", label=_(item.label)) if item.required else _(item.label)
     value = bound(path)
-    checks = error_checks(error, check_path)
+    texts = item.kind not in ("bool", "choice")
+    checks = error_checks(
+        error, check_path, path if texts else None, shown if isinstance(shown, str) else None
+    )
     enabled: dict[str, Any] = {}
     if rich and item.enabled_when and item.kind not in ("bool", "choice"):
         other, wanted = item.enabled_when
@@ -422,10 +468,13 @@ def field_rows(
     prefix: str,
     form_path: str,
     rich: bool = False,
+    values: dict[str, Any] | None = None,
 ) -> list[str]:
+    """Add a form's fields, with ``values`` the draft they show (see ``field_components``)."""
     ids: list[str] = []
     for item in fields:
         key = prefix + item.key
+        shown = values.get(item.key) if values is not None else None
         if item.kind == "group":
             ids.append(tree.text(f"{base}-g-{item.key}-title", _(item.label), "h5"))
             if item.help:
@@ -441,6 +490,7 @@ def field_rows(
                 f"{key}.",
                 form_path,
                 rich,
+                cast(dict[str, Any], shown) if isinstance(shown, dict) else None,
             )
             continue
         ids += field_components(
@@ -451,6 +501,7 @@ def field_rows(
             errors.get(key),
             valid_path(form_path, key),
             rich,
+            shown,
         )
     return ids
 

@@ -181,7 +181,7 @@ class WorkerConfig(BaseModel):
     link_mode: LinkProtocol = Field(
         default="ssh",
         description=(
-            "How relay reaches the worker. ssh forwards the worker's port over ssh and needs no "
+            "How CLIO reaches the worker. ssh forwards the worker's port over ssh and needs no "
             "rendezvous host. stcp carries every call through the rendezvous host (frp). xtcp "
             "punches a UDP hole to the site (frp) and, while there is no hole, carries calls "
             "through the rendezvous host and says so"

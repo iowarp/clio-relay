@@ -7,30 +7,30 @@ import mcp_types
 from clio_relay.surface.a2ui import surfaces
 
 TITLES = {
-    surfaces.OPEN_ADD: "Open the add-endpoint form",
-    surfaces.ADD_SITE: "Add an endpoint",
-    surfaces.ADD_FROM_CATALOG: "Add an endpoint from the catalog",
-    surfaces.EDIT_SITE: "Edit an endpoint",
-    surfaces.SAVE_SITE: "Save an endpoint",
+    surfaces.OPEN_ADD: "Open the add-site form",
+    surfaces.ADD_SITE: "Add a site",
+    surfaces.ADD_FROM_CATALOG: "Add a site from the catalog",
+    surfaces.EDIT_SITE: "Edit a site",
+    surfaces.SAVE_SITE: "Save a site",
     surfaces.CANCEL: "Cancel a form or a removal",
-    surfaces.REMOVE_SITE: "Ask to remove an endpoint",
-    surfaces.CONFIRM_REMOVE: "Remove an endpoint",
-    surfaces.PROBE_SITE: "Probe an endpoint",
-    surfaces.SWITCH_ADAPTER: "Change an endpoint's protocol",
-    surfaces.SET_VALUE: "Change an endpoint's protocol, security or spending, or a default",
-    surfaces.CONNECT_SITE: "Sign in to an endpoint",
-    surfaces.SIGN_IN_ANSWER: "Answer an endpoint's sign-in prompt",
-    surfaces.OPEN_DIALOG: "Open the add-endpoint or defaults dialog",
-    surfaces.PICK: "Pick a site, a computer or a protocol in the add-endpoint dialog",
-    surfaces.TEST_ENDPOINT: "Test an endpoint before adding it",
-    surfaces.SAVE_ENDPOINT: "Add a tested endpoint",
-    surfaces.BACK: "Go back from a test in the add-endpoint dialog",
+    surfaces.REMOVE_SITE: "Ask to remove a site",
+    surfaces.CONFIRM_REMOVE: "Remove a site",
+    surfaces.PROBE_SITE: "Probe a site",
+    surfaces.SWITCH_ADAPTER: "Change a site's protocol",
+    surfaces.SET_VALUE: "Change a site's protocol, security or spending, or a default",
+    surfaces.CONNECT_SITE: "Sign in to a site",
+    surfaces.SIGN_IN_ANSWER: "Answer a site's sign-in prompt",
+    surfaces.OPEN_DIALOG: "Open the add-site or defaults dialog",
+    surfaces.PICK: "Pick a site, a computer or a protocol in the add-site dialog",
+    surfaces.TEST_ENDPOINT: "Test a site before adding it",
+    surfaces.SAVE_ENDPOINT: "Add a tested site",
+    surfaces.BACK: "Go back from a test in the add-site dialog",
     surfaces.CLOSE_DIALOG: "Close a dialog",
     surfaces.UNDO: "Undo the last addition or removal",
 }
 
 
-# What each action does to relay's endpoints. Opening a form or a dialog, picking
+# What each action does to the person's sites. Opening a form or a dialog, picking
 # in it, going back, cancelling and asking to remove change only the page;
 # probing and testing write relay's probe cache or an adapter's state; adding
 # and signing in add; saving, switching, setting, undoing and confirming a

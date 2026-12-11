@@ -1,7 +1,7 @@
 """The Compute page, for a client that renders relay's catalog (RL32).
 
 Laid out like CLIO's Settings > Tools. Under the page's heading, a line says what
-the page is for, with Add endpoint beside it. Then one ``clio.choice-table.v1``
+the page is for, with Add site beside it. Then one ``clio.choice-table.v1``
 lists the person's endpoints, with its column headers even when there are none,
 and above them a row of the defaults new endpoints start with, picked in place.
 Each endpoint's row has inline Protocol, Security and Spending pickers, its

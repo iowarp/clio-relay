@@ -447,7 +447,7 @@ class ComputeTab(TabActions):
                 return await self._read_site_now(site, identities)
         except TimeoutError:
             logger.warning("reading site %s for the tab took over %gs", site.id, SITE_READ_S)
-            detail = f"Relay could not read this endpoint's state within {SITE_READ_S:g} s"
+            detail = f"CLIO could not read this site's state within {SITE_READ_S:g} s"
             return SiteView(
                 site=site,
                 status={"state": "unavailable", "detail": detail},
@@ -468,7 +468,7 @@ class ComputeTab(TabActions):
                 reviewed = await self._reviewed(site)
             except Exception as exc:  # one site that cannot be read must not hide the others
                 logger.warning("reading site %s for the tab", site.id, exc_info=True)
-                detail = f"Relay could not read this endpoint's state ({type(exc).__name__})"
+                detail = f"CLIO could not read this site's state ({type(exc).__name__})"
                 return SiteView(
                     site=site,
                     status={"state": "unavailable", "detail": detail},
@@ -830,7 +830,7 @@ class ComputeTab(TabActions):
                 outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
-                self.state.notice = f"That did not work: relay hit {type(exc).__name__}."
+                self.state.notice = f"That did not work: CLIO hit {type(exc).__name__}."
                 outcome = Outcome(ok=False)
             if action in (
                 surfaces.SWITCH_ADAPTER,
@@ -936,7 +936,7 @@ def _reaches_tool(server: FastMCP[Any], tab: ComputeTab) -> None:
         values: Annotated[
             dict[str, Any] | None, PydanticField(description="The form the button submits")
         ] = None,
-        row: Annotated[str, PydanticField(description="The endpoint a probe is for")] = "",
+        row: Annotated[str, PydanticField(description="The site a probe is for")] = "",
     ) -> ToolResult:
         del token
         async with tab._lock:  # pyright: ignore[reportPrivateUsage]
@@ -966,7 +966,7 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
         TAB_URI,
         name="compute-tab",
         title="Compute",
-        description="Relay's endpoints, for CLIO's Compute page",
+        description="The person's sites, for CLIO's Compute page",
         mime_type=MIME_TYPE,
         annotations=mcp_types.Annotations(audience=["user"]),
     )

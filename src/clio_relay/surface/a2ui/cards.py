@@ -95,7 +95,7 @@ def _connect_button(tree: Tree, base: str, view: SiteView, tokens: ActionTokens)
 
 
 def protocol_options(forms: dict[str, Form], first: str = "") -> list[dict[str, str]]:
-    """Return the protocols a new endpoint can use, as picker options."""
+    """Return the protocols a new site can use, as picker options."""
     names = protocol_order([name for name, item in forms.items() if item.listed], first)
     return [{"label": protocol_name(name), "value": name} for name in names]
 
@@ -103,7 +103,7 @@ def protocol_options(forms: dict[str, Form], first: str = "") -> list[dict[str, 
 def _defaults_section(
     tree: Tree, views: list[SiteView], state: TabState, forms: dict[str, Form], tokens: ActionTokens
 ) -> str:
-    title = tree.text("defaults-title", "Defaults for new endpoints", "h4")
+    title = tree.text("defaults-title", "Defaults for new sites", "h4")
     protocol = tree.add(
         "defaults-protocol",
         "ChoicePicker",
@@ -204,11 +204,11 @@ def site_card(
     if site.id in state.confirming:
         question = tree.text(
             f"{base}-confirm-q",
-            f"Remove {site.title} from your endpoints? Its operations stay on record.",
+            f"Remove {site.title} from your sites? Its operations stay on record.",
         )
         yes = tree.button(
             f"{base}-confirm-yes",
-            "Remove endpoint",
+            "Remove site",
             event(CONFIRM_REMOVE, {"token": tokens.mint(CONFIRM_REMOVE, site.id)}),
             "primary",
         )
@@ -227,21 +227,21 @@ def site_card(
 def sites_surface(
     views: list[SiteView], state: TabState, forms: dict[str, Form], tokens: ActionTokens
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Return the endpoints surface as Basic components: a card per endpoint."""
+    """Return the sites surface as Basic components: a card per site."""
     tree = Tree()
     add = tree.button(
         "sites-add",
-        "Add endpoint",
+        "Add site",
         event(OPEN_ADD, {"token": tokens.mint(OPEN_ADD, ADD_SUBJECT)}),
         "primary",
     )
-    title = tree.text("sites-title", "Endpoints", "h2")
+    title = tree.text("sites-title", "Sites", "h2")
     children = [tree.row("sites-header", [title, add], justify="spaceBetween", align="center")]
     if state.notice:
         children.append(tree.text("sites-notice", state.notice))
     children.append(_defaults_section(tree, views, state, forms, tokens))
     if not views:
-        children.append(tree.text("sites-empty", "No endpoints yet."))
+        children.append(tree.text("sites-empty", "No sites yet."))
     for view in views:
         children.append(site_card(tree, view, state, forms, tokens))
     tree.column("root", children)

@@ -579,6 +579,12 @@ class Held:
                 opened = await self._open(None)
         except SshFailure as failure:
             opened = self._failed(failure.text)
+        except BaseException:
+            # A refusal or a cancelled call must not leave the next call waiting on this open.
+            self._opening = False
+            async with cond:
+                cond.notify_all()
+            raise
         async with cond:
             self._opening = False
             if isinstance(opened, Completed):

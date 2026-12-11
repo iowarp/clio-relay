@@ -25,6 +25,6 @@ defaults:
   duration: PT1H
 source: https://docs.alcf.anl.gov/polaris/running-jobs/
 description: >-
-  ALCF's GPU system, 560 nodes with four NVIDIA A100 GPUs each, under PBS. Relay
+  ALCF's GPU system, 560 nodes with four NVIDIA A100 GPUs each, under PBS. CLIO
   reaches it through ALCF's Globus Compute multi-user endpoint, so nothing is
   installed on Polaris. Set your project in defaults.account.

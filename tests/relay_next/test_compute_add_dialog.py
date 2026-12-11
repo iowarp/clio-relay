@@ -1,4 +1,4 @@
-"""The Compute page's Add endpoint dialog, for a client that renders relay's catalog.
+"""The Compute page's Add site dialog, for a client that renders relay's catalog.
 
 The dialog has three tabs: Catalog (one row per site, with its protocols),
 Saved (computers the person can already reach) and Your own. Each goes
@@ -72,7 +72,7 @@ def test_the_add_dialog_opens_on_the_catalog_with_each_site_once(
             await host.open()
             assert not host.is_open("add-dialog")
             await host.add()
-            assert host.is_open("add-dialog"), "Add endpoint opens a dialog, not the page"
+            assert host.is_open("add-dialog"), "Add site opens a dialog, not the page"
             dialog = host.component("add-dialog")
             assert [tab["title"] for tab in dialog["tabs"]] == ["Catalog", "Saved", "Your own"]
             assert [tab["icon"] for tab in dialog["tabs"]] == ["book", "bookmark", "link"]
@@ -159,7 +159,10 @@ def test_an_endpoint_that_needs_a_sign_in_is_saved_before_it(
 ) -> None:
     store = SiteStore(relay_paths.sites_file)
 
-    async def signed_out(_entry: SiteEntry, _paths: RelayPaths) -> tuple[str, str, None]:
+    async def signed_out(
+        _entry: SiteEntry, _paths: RelayPaths, *, once: bool = False
+    ) -> tuple[str, str, None]:
+        assert once, "a Test tries the connection once"
         return "needs_sign_in", "Sign in so relay can place its worker there", None
 
     monkeypatch.setattr(dialog_actions, "try_site", signed_out)
@@ -193,7 +196,9 @@ def test_saving_an_endpoint_that_reaches_a_saved_one_offers_to_update_it(
         )
     )
 
-    async def reached(entry: SiteEntry, _paths: RelayPaths) -> tuple[str, None, SiteInfo]:
+    async def reached(
+        entry: SiteEntry, _paths: RelayPaths, *, once: bool = False
+    ) -> tuple[str, None, SiteInfo]:
         return "ready", None, SiteInfo(adapter=entry.adapter, scheduler="slurm")
 
     monkeypatch.setattr(dialog_actions, "try_site", reached)
@@ -314,7 +319,7 @@ def test_the_saved_tab_lists_known_hosts_and_removed_endpoints(
             await host.add()
             items = host.items("add-saved-list")
             assert items[-1]["value"] == "removed:0"
-            assert items[-1]["group"] == "Removed from relay"
+            assert items[-1]["group"] == "Removed sites"
             assert items[-1]["subtitle"] == "Local, removed today"
             await host.pick("add-saved-list", "removed:0")
             result = await host.dialog("add-dialog", "test")
@@ -709,7 +714,7 @@ def test_the_page_speaks_the_locale_the_request_names(relay_paths: RelayPaths) -
             await host.open()
             table = host.table()
             assert table["columns"][0]["title"] == es["Protocol"]
-            assert table["empty"] == es["No endpoints yet"]
+            assert table["empty"] == es["No sites yet"]
             await host.add()
             dialog = host.component("add-dialog")
             assert [tab["title"] for tab in dialog["tabs"]] == [
