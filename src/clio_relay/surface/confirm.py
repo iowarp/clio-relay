@@ -66,7 +66,6 @@ from clio_relay.surface.elicit import (
 )
 from clio_relay.surface.files_approval import NeedsPerson
 from clio_relay.surface.guarding import (
-    cost_text,
     review_asks,
 )
 
@@ -336,7 +335,7 @@ async def _approval(
         binding.update(kind=REVIEW_KIND, packages=packages)
     if held is not None:
         message += "\n\n" + held.message
-    title, yes, no = _meanings(action, site, charge, spends=spends)
+    title, yes, no = _meanings(action, site, charge)
     ask = await service.ask_provider.approve(
         site=site,
         operation_id=record.operation_id,
@@ -357,13 +356,14 @@ async def _approval(
     return ask
 
 
-def _meanings(
-    action: str, site: SiteEntry, charge: Charge, *, spends: bool
-) -> tuple[str, str, str]:
-    """A submit approval's title, and what approving and declining it do."""
-    cost = cost_text(charge) if spends else None
+def _meanings(action: str, site: SiteEntry, charge: Charge) -> tuple[str, str, str]:
+    """A submit approval's title, and what approving and declining it do.
+
+    The question already names the cost (:func:`~clio_relay.surface.guarding.approval_message`),
+    so the yes says only where the job goes.
+    """
     queue = f"the {charge.queue} queue" if charge.queue else "the scheduler's default queue"
-    yes = f"CLIO submits it to {queue}" + (f"; it may use {cost}." if cost else ".")
+    yes = f"CLIO submits it to {queue}."
     return f"{action} on {site.title}", yes, "Nothing is submitted and nothing is spent."
 
 

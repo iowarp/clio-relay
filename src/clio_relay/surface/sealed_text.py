@@ -4,7 +4,7 @@ On a PSI/J site the sealed text is the job description JARVIS hands PSI/J
 (``jarvis.submit.jobspec.v1``), from which PSI/J writes the batch script at
 submit; elsewhere it is a batch script. The card quotes what it asks the
 scheduler for (:func:`script_request`) and names it in plain words
-(:func:`script_line`, :func:`script_kind`).
+(:func:`sealed_line`, :func:`script_kind`).
 """
 
 from __future__ import annotations
@@ -51,19 +51,18 @@ def _jobspec(plan: dict[str, Any]) -> dict[str, Any] | None:
     return document if document.get("schema_version") == _JOBSPEC else None
 
 
-_PREFIX = {"slurm": "#SBATCH", "pbs": "#PBS", "lsf": "#BSUB", "flux": "#FLUX"}
+def sealed_line(plan: dict[str, Any], *, scripted: bool) -> str:
+    """Say in plain words what JARVIS sealed; the sha256s stay in the ask's binding.
 
-
-def script_line(plan: dict[str, Any], sha: str) -> str:
-    """Name the sealed text in plain words: a batch script, or what JARVIS hands PSI/J."""
-    document = _jobspec(plan)
-    if document is None:
-        return f"Sealed batch script sha256 {sha}."
-    prefix = _PREFIX.get(str(document.get("executor") or ""), "batch")
-    return (
-        f"Sealed job description sha256 {sha}: what JARVIS hands PSI/J. PSI/J writes the "
-        f"{prefix} script from it at submit; describe(job) then shows that script and its sha256."
-    )
+    ``scripted`` is whether the plan seals a text it submits: a batch script, or
+    the job description JARVIS hands PSI/J, which writes the batch script at submit.
+    """
+    done = "sealed by JARVIS; CLIO submits exactly what you approve."
+    if not scripted:
+        return f"Plan: {done}"
+    if _jobspec(plan) is None:
+        return f"Plan and batch script: {done}"
+    return f"Plan and job description (PSI/J writes the batch script from it at submit): {done}"
 
 
 def directives(text: str) -> list[str]:

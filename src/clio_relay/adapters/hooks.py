@@ -211,6 +211,19 @@ def ask_text(ask: Ask) -> str:
     return "\n\n".join(part for part in (ask.message, ask_detail(ask)) if part)
 
 
+def ask_source(ask: Ask) -> str:
+    """Return an ask's text as a message again, which :func:`short_ask` lays out the same way.
+
+    The question, then the detail's prose, then the evidence as one ``- `` list.
+    """
+    entry = cast(dict[str, Any], (ask.meta or {}).get(ASK_META) or {}).get(ask.ask_id)
+    found = cast(dict[str, Any], entry) if isinstance(entry, dict) else {}
+    evidence = [str(item) for item in cast(list[object], found.get("evidence") or [])]
+    listed = "\n".join(f"- {item}" for item in evidence)
+    parts = (ask.message, str(found.get("detail") or ""), listed)
+    return "\n\n".join(part for part in parts if part)
+
+
 class ChoiceOption(BaseModel):
     """One option of a choice, as the person reads it.
 
