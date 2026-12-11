@@ -396,8 +396,8 @@ def test_a_spend_ask_seals_the_plan_and_says_its_sizing_as_the_card_does(
             "Batch script directives: #SBATCH --nodes=3; #SBATCH --cpus-per-task=40; "
             "#SBATCH --exclusive"
         ) in text
-        assert "Sealed batch script sha256 5c." in text
-        assert "Sealed plan sha256 5eed" in text
+        assert "Plan and batch script: sealed by JARVIS" in text
+        assert "sha256" not in text
         assert text.count("Slurm CPUs per rank") == 1
         seen = service.view(service.operation(record.operation_id))
         assert seen["state"] == OperationState.AWAITING_INPUT.value
@@ -433,7 +433,7 @@ def test_a_sign_in_holds_the_spend_ask_until_jarvis_can_plan_it(
         await service.advance(record.operation_id)
         (spend,) = service.outstanding(service.operation(record.operation_id))
         assert spend.binding["plan_sha256"] == "5eed"
-        assert "Sealed plan sha256 5eed" in ask_text(spend)
+        assert "sealed by JARVIS; CLIO submits exactly what you approve." in ask_text(spend)
         assert jarvis.submitted == []
         await service.close()
 
@@ -482,6 +482,7 @@ def test_a_changed_plan_asks_once_more_with_the_new_plan(
         assert second.ask_id != first.ask_id
         assert ask_text(second).startswith(f"{second.message}\n\n{plan_card.CHANGED}")
         assert "Walltime: 01:00:00, now 02:00:00" in ask_text(second)
+        assert ask_text(second).count("Evidence:") == 1
         assert second.binding["plan_sha256"] == "beef"
         assert (record.result or {})[plan_card.ROUNDS] == 1
         assert ((second.meta or {})[job_card.JOB_META])["source"] == "jarvis"
@@ -516,7 +517,7 @@ def test_a_plan_changed_only_in_its_sealed_input_asks_again_in_plain_words(
         text = ask_text(second)
         assert plan_card.CHANGED in text
         assert "Only the input JARVIS seals changed" in text
-        assert "sealed input sha256 11, now 22" in text
+        assert "sha256" not in text
         service.answer(second.ask_id, "accept", {"approve": "approve"}, by="test")
         record = await service.advance(record.operation_id)
         (submitted,) = jarvis.submitted

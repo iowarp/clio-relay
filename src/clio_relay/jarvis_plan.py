@@ -306,10 +306,7 @@ def _script_changes(old: object, new: object) -> list[str]:
     now = cast(dict[str, Any], new) if isinstance(new, dict) else {}
     if was.get("sha256") == now.get("sha256"):
         return []
-    line = (
-        f"The batch script changed (sha256 {str(was.get('sha256'))[:12]}, "
-        f"now {str(now.get('sha256'))[:12]})"
-    )
+    line = "The batch script changed"
     texts = was.get("text"), now.get("text")
     if not all(isinstance(text, str) for text in texts):
         return [line]

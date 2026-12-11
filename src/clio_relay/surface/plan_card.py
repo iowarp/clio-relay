@@ -9,7 +9,8 @@ choices, any install and the environment JARVIS loads are settled first
 submit (:meth:`~clio_relay.adapters.base.BaseAdapter.plan_job`). The plan stays
 on the record, so the ask shows JARVIS's directives, components, couplings,
 advisories, what the sealed job asks the scheduler for (quoted from the sealed
-text), its sha256 and the plan's (:func:`job_message`), and ``describe(job)``
+text), and that the plan and its text are sealed (:func:`job_message`); their
+sha256s stay in the ask's binding, not the person's text. ``describe(job)``
 shows the plan and its text (:func:`sealed`). For a PSI/J job the sealed text is
 the job description JARVIS hands PSI/J, which writes the batch script from it at
 submit; once submitted, ``describe(job)`` also shows the script PSI/J wrote and
@@ -41,7 +42,7 @@ from clio_relay.adapters.hooks import (
     Charge,
     GuardDecision,
     PlansServices,
-    ask_text,
+    ask_source,
 )
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -363,8 +364,8 @@ def job_message(
     change: the nodes, ranks per node, cores per rank and whole nodes the job
     asks for; how the plan the yes is sealed to sizes its Slurm CPUs per rank
     (cores x the graph's threads per core), or the typed unknown and why
-    (:func:`sizing`); the walltime, queue and cost; then JARVIS's plan and its
-    sha256 (:func:`plan_text`). ``spend_rule=False`` leaves out the line on why
+    (:func:`sizing`); the walltime, queue and cost; then JARVIS's plan and that
+    it is sealed (:func:`plan_text`). ``spend_rule=False`` leaves out the line on why
     the spend rule asks. It returns the text and :func:`sizing`'s record.
     """
     plan = plan_of(record)
@@ -385,22 +386,20 @@ def job_message(
 
 
 def plan_text(kind: str, plan: dict[str, Any]) -> str:
-    """JARVIS's plan as an approval shows it: what it asks the scheduler for, and its sha256s.
+    """JARVIS's plan as an approval shows it: what it asks the scheduler for, and that it is sealed.
 
     What the sealed job asks the scheduler for is quoted as it stands in the
     sealed text, so the person reads what Slurm (or PBS, LSF, Flux) is asked
-    for, not relay's account of it (:func:`script_request`).
+    for, not relay's account of it (:func:`script_request`). The sha256s the yes
+    is sealed to stay in the ask's binding, never in the person's text.
     """
     text = jarvis_plan.summary(plan, with_sizing=False)
-    sha = plan.get("plan_sha256")
-    if not sha:
+    if not plan.get("plan_sha256"):
         return f"{text}\n{SERVICE_NOTE}" if kind == "serve" else text
     lines = [text]
     if asked := sealed_text.script_request(plan):
         lines.append(asked)
-    if script := jarvis_plan.script_sha(plan):
-        lines.append(sealed_text.script_line(plan, script))
-    lines.append(f"Sealed plan sha256 {sha}: the yes submits this plan and no other.")
+    lines.append(sealed_text.sealed_line(plan, scripted=bool(jarvis_plan.script_sha(plan))))
     return "\n".join(lines)
 
 
@@ -418,8 +417,8 @@ async def refused(
     the yes named. Relay plans again and asks the person once more, once at
     most, with what changed (:func:`~clio_relay.jarvis_plan.changes`). When
     nothing the card shows changed, the ask says in plain words that only the
-    input JARVIS seals did, with both sha256s: the yes submits the sha256 on its
-    card and no other. When JARVIS plans the very plan it refused, it cannot
+    input JARVIS seals did: the yes submits the plan its binding names and no
+    other. When JARVIS plans the very plan it refused, it cannot
     keep its own plan, and the operation fails.
     """
     record = service.operation(operation_id)
@@ -443,16 +442,19 @@ async def refused(
     rounds = int((record.result or {}).get(ROUNDS) or 0)
     if rounds >= MAX_ROUNDS:
         return service.finish(operation_id, OperationState.FAILED, refusal)
-    message = ask_text(card).replace(plan_text(record.kind, old), plan_text(record.kind, plan))
+    message = _swapped(ask_source(card), plan_text(record.kind, old), plan_text(record.kind, plan))
     job = installing.job_of(record)
     was = sizing_line(sizing(service, site, job, old, NOT_PLANNED))
     now = sizing_line(sizing(service, site, job, plan, NOT_PLANNED))
     if was and now:
-        message = message.replace(was, now)
+        message = _swapped(message, was, now)
     listed = "\n".join(
         f"  - {line.strip()}" if line.startswith("  ") else f"- {line}" for line in what
     )
     binding = {**card.binding, "plan_sha256": plan.get("plan_sha256")}
+    binding.pop("script_sha256", None)
+    if script := jarvis_plan.script_sha(plan):
+        binding["script_sha256"] = script
     ask = await service.ask_provider.approve(
         site=site,
         operation_id=operation_id,
@@ -460,8 +462,8 @@ async def refused(
         binding=binding,
         title=f"Submit the changed plan on {site.title}",
         yes=(
-            f"CLIO submits the job with the changed plan, sealed as "
-            f"{str(plan.get('plan_sha256'))[:12]}: {'; '.join(line.strip() for line in what)}."
+            "CLIO submits the job with the changed plan: "
+            f"{'; '.join(line.strip() for line in what)}."
         ),
         no="Nothing is submitted and nothing is spent.",
         plain=False,
@@ -487,17 +489,22 @@ async def refused(
     return record
 
 
+def _swapped(text: str, old: str, new: str) -> str:
+    """Put ``new`` where ``old`` stands in ``text``, as plain lines or as ``- `` evidence lines."""
+    listed = "\n".join(f"- {line}" for line in old.splitlines())
+    if listed in text:
+        return text.replace(listed, "\n".join(f"- {line}" for line in new.splitlines()))
+    return text.replace(old, new)
+
+
 def sealed_input_moved(old: dict[str, Any], plan: dict[str, Any]) -> str:
-    """The plain-words change when only the input JARVIS seals moved, not what the card shows."""
-    was, now = old.get("input_sha256"), plan.get("input_sha256")
-    digests = (
-        f" (sealed input sha256 {str(was)[:12]}, now {str(now)[:12]})"
-        if was and now and was != now
-        else ""
-    )
+    """The plain-words change when only the input JARVIS seals moved, not what the card shows.
+
+    Both sha256s stay in the plans the ask's binding and record keep.
+    """
     return (
         "Only the input JARVIS seals changed, which the card does not show, such as the "
-        f"environment a software check filled in{digests}; the directives, components and "
+        "environment a software check filled in; the directives, components and "
         "batch script are the same, but it is a different plan, so it needs its own yes"
     )
 
@@ -507,7 +514,7 @@ def _unkept(site: SiteEntry, plan: dict[str, Any], submitted: dict[str, Any]) ->
     return Refusal(
         RefusalReason.SUBMIT_FAILED,
         f"JARVIS on {site.title} refused the submit as off its plan, yet planning again "
-        f"gives that same plan (sha256 {str(plan.get('plan_sha256'))[:12]}): its plan and "
+        "gives that same plan: its plan and "
         "its submit render the job differently, so CLIO stops rather than ask again. "
         "This is JARVIS's to fix.",
         kinds=[jarvis_plan.PLAN_CHANGED],

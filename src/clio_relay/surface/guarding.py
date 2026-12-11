@@ -122,7 +122,8 @@ def approval_message(
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
-    The first line is the question. Short lines follow with what the job asks
+    The first line is the question, and it names the cost, so neither the
+    yes nor the evidence repeats it. Short lines follow with what the job asks
     the scheduler for (nodes, ranks per node, cores per rank, whole nodes when
     ``exclusive``, memory), then ``sizing``: how the job's Slurm CPUs per rank
     are sized (:func:`~clio_relay.site.graph.sized`), or why that is not known
@@ -138,7 +139,7 @@ def approval_message(
     """
     known = (cost := cost_text(charge)) is not None
     if known:
-        title = f"{action} on {site.title}? It may use {cost}."
+        title = f"{action} on {site.title} for {cost}?"
     else:
         title = f"{action} on {site.title}? It sets no walltime, so its cost is unknown."
     nodes = f"- Nodes: {charge.nodes}"
