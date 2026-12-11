@@ -70,7 +70,9 @@ def test_one_path_words_the_ask_for_either_client() -> None:
     assert reader["message"] == "Which compiler should builds use?"
     assert generic["message"] == ask_text(ask)
     for params in (reader, generic):
-        assert "log: /op_1/log" in params["_meta"][ASK_META]["ask_c"]["detail"]
+        entry = params["_meta"][ASK_META]["ask_c"]
+        assert entry["detail"] == "Compiler gcc@12.3.0 cannot run on the build host n1."
+        assert entry["evidence"] == ["spack -e x install", "log: /op_1/log"]
 
     for reads_meta in (True, False):
         found = input_required([_ask()], "state", _NoPages(), reads_meta=reads_meta)

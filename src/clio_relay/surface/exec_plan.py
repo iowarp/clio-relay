@@ -96,12 +96,12 @@ def _message(site: SiteEntry, command: list[str], plan: ExecPlan) -> str:
             f"{PLAN_TIMEOUT_S:.0f} s; the work runs in the scheduler's job, not on the login node."
         )
     else:
-        question = f"Run {with_article(plan.kind)} plan on {site.title}'s login node?"
+        question = f"Run a command on {site.title}'s login node?"
         runs = f"It runs once, at low priority, for at most {PLAN_TIMEOUT_S:.0f} s."
     return (
         f"{question} {plan.summary}\n\n"
-        f"The site is guarded, so CLIO asks before a command that is not read-only. {runs} "
-        f"Command (sha256 {argv_digest(command)[:16]}):\n{shown}"
+        f"The site is guarded, so CLIO asks before a command that is not read-only. {runs}\n\n"
+        f"- Command: {shown}"
     )
 
 
@@ -172,7 +172,11 @@ async def approve(
         site,
         binding=_binding(site, command, plan),
         message=_message(site, command, plan),
-        title=f"Run {with_article(plan.kind)} plan on {site.title}",
+        title=(
+            f"Submit {with_article(plan.kind)} job from {site.title}"
+            if plan.submits
+            else f"Run a command on {site.title}"
+        ),
         yes=yes,
         plain=not typed,
         not_done="The command did not run.",

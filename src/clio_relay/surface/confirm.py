@@ -76,7 +76,6 @@ if TYPE_CHECKING:
 CARD_KIND = "job_card"
 EXEC_CONFIRM_KIND = "exec_confirm"
 CANCEL_KIND = "cancel_confirm"
-_LEFT_TO_RELAY = "Your host left this call's confirm to CLIO: this is the one question for it."
 REVIEW_FIRST = "review_first"
 """The ``record.result`` key of a package job whose own asks wait on its reviews or sign-in.
 
@@ -337,8 +336,6 @@ async def _approval(
         binding.update(kind=REVIEW_KIND, packages=packages)
     if held is not None:
         message += "\n\n" + held.message
-    if confirm:
-        message += "\n\n" + _LEFT_TO_RELAY
     title, yes, no = _meanings(action, site, charge, spends=spends)
     ask = await service.ask_provider.approve(
         site=site,
@@ -447,17 +444,15 @@ async def exec_confirm(service: RelayService, site: SiteEntry, command: list[str
     from clio_relay.surface.exec_plan import argv_digest, shown_command
 
     binding = {"kind": EXEC_CONFIRM_KIND, "site": site.id, "argv_sha256": argv_digest(command)}
-    message = (
-        f"Run this command on {site.title}'s login side?\n\n{shown_command(command)}\n\n"
-        + _LEFT_TO_RELAY
-    )
+    shown = shown_command(command)
+    message = f"Run a command on {site.title}'s login node?\n\n- Command: {shown}"
     return await one_shot(
         service,
         site,
         binding=binding,
         message=message,
         title=f"Run a command on {site.title}",
-        yes=f"CLIO runs this command once on {site.title}'s login side: {shown_command(command)}",
+        yes=f"CLIO runs this command once on {site.title}'s login node: {shown}",
         plain=False,
         not_done="The command did not run.",
     )
@@ -517,21 +512,21 @@ async def cancel_confirm(
     binding = {"kind": CANCEL_KIND, "operation_id": record.operation_id, "verb": verb}
     spent = _spent(record)
     why = (
-        _LEFT_TO_RELAY
+        ""
         if flagged
-        else f"{site.title} is guarded, so CLIO asks before it ends a running job."
+        else f"\n\n{site.title} is guarded, so CLIO asks before it ends a running job."
     )
     if record.kind == "serve" and record.state == OperationState.RUNNING:
         # The one offer to end a service: it says what ends and what the person gets back.
         message = (
             f"{verb.capitalize()} the service {held_services.described(record)} on "
-            f"{site.title}{native}? Its programs end and its nodes are released.{spent}\n\n"
+            f"{site.title}{native}? Its programs end and its nodes are released.{spent}"
             f"{why}"
         )
     else:
         message = (
             f"{verb.capitalize()} {record.operation_id} on {site.title}{native}? "
-            f"It is {record.state.value}.{spent}\n\n{why}"
+            f"It is {record.state.value}.{spent}{why}"
         )
     snapshot = job_card.snapshot(service, record)
     ending = record.kind == "serve" and record.state == OperationState.RUNNING

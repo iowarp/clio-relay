@@ -139,7 +139,7 @@ def test_a_flagged_run_asks_once_with_its_card(
 
     asyncio.run(scenario())
     params = _the_card(person)
-    assert "left this call's confirm to CLIO" in params.message
+    assert "confirm to CLIO" not in params.message
     (asked,) = RelayService(relay_paths).asks.all()
     assert params.message == ask_text(asked) != asked.message
     card = _job_on(params, mode, rounds)

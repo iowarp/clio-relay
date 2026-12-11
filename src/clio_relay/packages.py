@@ -40,10 +40,11 @@ if TYPE_CHECKING:
     from clio_relay.sites.models import SiteEntry
 
 ADD_COMMAND = (
-    "the files tool, to copy a repository laid out <name>/<name>/<package>/pkg.py to the "
-    'site, then packages(op="add", site=..., path=<its path on the site>)'
+    "copy the package's repository (laid out <name>/<name>/<package>/pkg.py) to the site "
+    'with the files tool, then register it with packages(op="add", site=..., '
+    "path=<its path on the site>)"
 )
-"""How an agent adds a package of its own. Refusals that find none name it."""
+"""How an agent adds a package of its own, as a clause. Refusals that find none name it."""
 _MENU_TYPES = {"int": "integer", "float": "number", "str": "string", "bool": "boolean"}
 _OUTPUT_KEYS = ("name", "path", "path_kind", "format", "reader")
 
@@ -448,7 +449,7 @@ class PackageCatalog:
             raise Refusal(
                 RefusalReason.INVALID_SPEC,
                 f"{site} has no package {package.name}. It has: {', '.join(known) or 'none'}. "
-                f"Add one with {ADD_COMMAND}",
+                f"To add one, {ADD_COMMAND}.",
                 package=package.name,
                 known=known,
             )
