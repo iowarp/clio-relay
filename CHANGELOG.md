@@ -1,9 +1,13 @@
 # Changelog
 
-## 2.0.2 (unreleased)
+## 2.0.2 (2026-12-11)
 
 ### Changed
 
+- Relay installs jarvis-cd `fc13d1be` on a site. JARVIS's own record of a stop
+  now measures every time on one clock: "ended on its own, N s after the job
+  saw the request" instead of a compute node's time set beside the login
+  node's, and how late the job saw the request on the file server's clock.
 - Relay no longer depends on `clio-schemas`. Nothing imported it; the A2UI it
   sends is plain JSON.
 - `plugin/` keeps only the A2UI catalog relay owns (`ai.iowarp.clio/`). The
