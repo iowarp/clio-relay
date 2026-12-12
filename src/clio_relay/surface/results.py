@@ -77,10 +77,17 @@ def _comments(view: dict[str, Any], *, besides: str | None = None) -> str:
     )
 
 
-def _held(view: dict[str, Any]) -> str:
-    """Say what relay did with the site's other running services this job asked about."""
+def _held(view: dict[str, Any], *, submitted: bool = True) -> str:
+    """Say what relay did with the site's other running services this job asked about.
+
+    What it did as the job was submitted (``ended`` or ``kept``) is the submit's news:
+    a later reply (a cancel's, a describe's) passes ``submitted=False`` and leaves it
+    out; the choice stays in ``result.running_services_choice``.
+    """
     result: dict[str, Any] = view.get("result") or {}
     choice: dict[str, Any] = result.get(held_services.KEY) or {}
+    if not submitted and choice.get("outcome") in held_services.AT_SUBMIT:
+        return ""
     return f"\n{choice['said']}" if choice.get("said") else ""
 
 
@@ -120,7 +127,7 @@ def _sealed(view: dict[str, Any]) -> str:
     return line
 
 
-def _summary(view: dict[str, Any]) -> str:
+def _summary(view: dict[str, Any], *, submitted: bool = True) -> str:
     declined: dict[str, Any] | None = view.get("declined")
     if declined:
         said = f"\nThe person said: {declined['comment']}" if declined.get("comment") else ""
@@ -154,7 +161,7 @@ def _summary(view: dict[str, Any]) -> str:
         if failed:
             line += f", but its step {failed.get('package') or 'in the pipeline'} failed"
         line += "."
-    line += _held(view)
+    line += _held(view, submitted=submitted)
     line += _sealed(view)
     if not OperationState(view["state"]).final:
         seen = observation_line(view)
@@ -197,12 +204,12 @@ _APPLICATION = {"completed": "finished", "failed": "failed", "cancelled": "was c
 
 
 def logs_text(logs: dict[str, Any], site: str) -> str:
-    """Show the end of each log a job wrote, and where the rest of it is.
+    """Show the start and end of each log a job wrote, and where the rest of it is.
 
     ``logs`` maps a stream (stdout, stderr, the install log) to a window from
-    :func:`clio_relay.surface.outputs.window`. A window shows a file's end; a
-    longer file says its whole size, its path and the ``files_read`` call that
-    reads the rest, so nothing it holds is out of the agent's reach.
+    :func:`clio_relay.surface.outputs.window`. A window shows a file's start and
+    end; a longer file says its whole size, its path and the ``files_read`` call
+    that reads the part between, so nothing it holds is out of the agent's reach.
     """
     line = ""
     for stream, found in logs.items():
@@ -212,11 +219,22 @@ def logs_text(logs: dict[str, Any], site: str) -> str:
             int(shown.get("size") or 0),
             int(shown.get("from") or 0),
         )
+        head = shown.get("head")
+        head_to = int(shown.get("head_to") or 0)
         if not size:
             line += f"\n\n{stream}: empty ({path})."
             continue
         if not start:
             line += f"\n\n{stream} ({path}, {size} bytes, whole):\n{shown.get('text') or ''}"
+            continue
+        if isinstance(head, str) and head_to:
+            line += (
+                f"\n\n{stream}: its first {head_to} and last {size - start} of {size} bytes. "
+                f"The whole file is {path}; "
+                f'files_read(site="{site}", op="read", path="{path}", offset={head_to}, '
+                f"limit={start - head_to}) reads the part between, up to 4 MiB a call:\n"
+                f"{head}\n[… {start - head_to} bytes …]\n{shown.get('text') or ''}"
+            )
             continue
         line += (
             f"\n\n{stream}: its last {size - start} of {size} bytes. The whole file is {path}; "
@@ -266,24 +284,28 @@ def _computing(view: dict[str, Any]) -> str:
     )
 
 
-def operation_result(view: dict[str, Any]) -> ToolResult:
+def operation_result(view: dict[str, Any], *, submitted: bool = True) -> ToolResult:
     """Render an operation. A failed job is an error result; a cancelled or declined one is not.
 
     So is a service relay could not bring to the desktop, though its job runs on.
+    ``submitted`` is False for a reply that did not start or submit the job (a
+    cancel's, a describe's): it leaves out what was done as the job was submitted.
     """
     result: dict[str, Any] = view.get("result") or {}
     unreachable = bool(result.get("service_error")) and not result.get("ready_at")
     return ToolResult(
-        content=[mcp_types.TextContent(type="text", text=_summary(view))],
+        content=[mcp_types.TextContent(type="text", text=_summary(view, submitted=submitted))],
         structured_content=view,
         meta={OPERATION_META: view["operation_id"]},
         is_error=view["state"] == OperationState.FAILED.value or unreachable,
     )
 
 
-def record_result(service: RelayService, record: OperationRecord) -> ToolResult:
+def record_result(
+    service: RelayService, record: OperationRecord, *, submitted: bool = True
+) -> ToolResult:
     """Render an operation, with a service's panel data in ``_meta`` only (RL22)."""
-    result = operation_result(service.view(record))
+    result = operation_result(service.view(record), submitted=submitted)
     if record.kind == "serve":
         ui = service.serve_hook.ui_data(record)
         if ui is not None:

@@ -19,9 +19,11 @@ text; the scheduler's and JARVIS's own words pass through as they said them.
 Three clocks meet here: relay's, the login node's (where a stop request is
 written) and the compute node's (where the job records what it saw). They can
 be minutes apart, so a sentence never sets a time from one clock against a
-time from another. Relay's own request carries relay's time; what the job did
-is told in its order of events, with a duration only between two times the job
-itself recorded. A relay cancel reads as a cancel, and the application's own
+time from another. Relay's own request carries relay's time, said as "on this
+computer's clock" (:data:`LOCAL_CLOCK`), and JARVIS's carries the host it was
+written on; the job card names the clock of each time it shows (``clocks``). What
+the job did is told in its order of events, with a duration only between two times
+the job itself recorded. A relay cancel reads as a cancel, and the application's own
 exit code is said beside JARVIS's.
 """
 
@@ -35,6 +37,9 @@ from typing import Any, Literal, cast
 from clio_relay.jobs.handles import JobState, JobStatus
 
 END_SCHEMA = "jarvis.scheduler.end.v1"
+
+LOCAL_CLOCK = "this computer's clock"
+"""The clock relay's own times are read on, as a sentence names it."""
 
 How = Literal["stopped", "time_limit", "cancelled", "failed", "completed"]
 
@@ -244,6 +249,7 @@ def ending(
     status: JobStatus,
     requested: Mapping[str, Any] | None = None,
     recorded_progress: Mapping[str, Any] | None = None,
+    logs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """How a final job ended: ``how``, ``sentence`` and the facts that decided it.
 
@@ -252,10 +258,13 @@ def ending(
     ``status.scheduler_end``; ``jarvis`` is the execution record's cancel and
     stop requests and termination, as JARVIS wrote them. A stopped job says how
     far it got and whether it wrote a checkpoint in JARVIS's own sentence
-    (``metadata.stopped``), when JARVIS wrote one. A failed job whose
-    pipeline step failed (:func:`failed_step`) says so first, in JARVIS's words:
-    its record's error and the step's own exit, then the exit code and the
-    scheduler's end. ``recorded_progress`` is the progress relay kept.
+    (``metadata.stopped``), when JARVIS wrote one. A failed job says how it
+    ended, then which pipeline step failed (:func:`failed_step`), then where the
+    application's own words are: ``logs``, the start and end of its stdout and
+    stderr (:func:`clio_relay.surface.outputs.log_windows`), named under
+    ``output`` by path and size. Nothing is picked out of them. JARVIS's record of
+    the failure comes last, labelled as JARVIS's. ``recorded_progress`` is the
+    progress relay kept.
     """
     requested = dict(requested or status.end_request or {}) or None
     scheduler = dict(status.scheduler_end or {}) or None
@@ -285,10 +294,16 @@ def ending(
         if how in ("failed", "stopped") and not fault
         else None
     )
+    output = _streams(logs) if how == "failed" else {}
     if step is not None and how == "failed":
-        sentence = f"{_step_said(step, status.message)} {sentence}"
+        sentence += f" {_step_said(step)}"
     elif step is not None:
-        sentence += f" {_step_said(step, None).replace('Its step', 'As it stopped, its step', 1)}"
+        sentence += f" {_step_said(step).replace('Its step', 'As it stopped, its step', 1)}"
+    if output:
+        sentence += f" {_output_said(output)}"
+    if how == "failed" and status.message and status.message not in sentence:
+        said = status.message
+        sentence += f" JARVIS's record of it: {said}{'' if said.endswith(_ENDS) else '.'}"
     headline = "did not stop cleanly" if fault else HEADLINES[how]
     if how == "stopped" and _code(termination.get("child_return_code")) not in (None, 0):
         headline = "stopped on request"
@@ -303,7 +318,32 @@ def ending(
         "application_exit_code": _code(termination.get("child_return_code")),
         "failed_step": step,
         "stop_fault": fault,
+        "output": output or None,
     }
+
+
+_ENDS = (".", "!", "?", ")")
+
+
+def _streams(logs: Mapping[str, Mapping[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    """Where the job's own stdout and stderr are, and their sizes; their text stays in logs."""
+    return {
+        stream: {"path": found["path"], "size": found.get("size")}
+        for stream in ("stdout", "stderr")
+        if (found := (logs or {}).get(stream)) and found.get("path")
+    }
+
+
+def _output_said(output: Mapping[str, Mapping[str, Any]]) -> str:
+    """Say where the application's own words are, without picking any line from them."""
+    named = [
+        f"{stream} {found['path']}" + ("" if found.get("size") else " (empty)")
+        for stream, found in output.items()
+    ]
+    return (
+        "The application's own output is shown with this job, the start and end of "
+        f"each stream; the whole files are {' and '.join(named)}."
+    )
 
 
 def _cancelled_by_relay(requested: Mapping[str, Any] | None) -> bool:
@@ -351,13 +391,15 @@ def _asked_at(request: Mapping[str, Any]) -> str | None:
     return f"{when} on {host}'s clock" if host else str(when)
 
 
-def _step_said(step: Mapping[str, Any], error: str | None) -> str:
-    """The failed step first, in JARVIS's words: the step's own exit, then its record's error."""
+def _our_at(requested: Mapping[str, Any]) -> str:
+    """Relay's own request time, read on this computer's clock, and so labelled."""
+    return f"{requested.get('at')} on {LOCAL_CLOCK}"
+
+
+def _step_said(step: Mapping[str, Any]) -> str:
+    """The failed step, and its own exit as JARVIS's progress record says it."""
     line = f"Its step {step.get('package') or 'in the pipeline'} failed"
-    line += f": {str(step['said']).rstrip('.')}." if step.get("said") else "."
-    if error:
-        line += f" JARVIS says: {error.rstrip('.')}."
-    return line
+    return line + (f": {str(step['said']).rstrip('.')}." if step.get("said") else ".")
 
 
 def _sentence(
@@ -377,7 +419,7 @@ def _sentence(
         parts.append(f"It did not stop cleanly: {fault}.")
         if requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
-            parts.append(f"It had been asked to end at {requested.get('at')}{why}.")
+            parts.append(f"It had been asked to end at {_our_at(requested)}{why}.")
         elif asked:
             kind, request = asked
             when = _asked_at(request)
@@ -387,20 +429,19 @@ def _sentence(
     elif how == "time_limit":
         parts.append(f"It ended at its time limit: {said}.")
         if requested:
-            parts.append(f"It had also been asked to end at {requested.get('at')}.")
+            parts.append(f"It had also been asked to end at {_our_at(requested)}.")
     elif how == "stopped":
         own = _code(termination.get("child_return_code"))
         cleanly = " and ended cleanly" if own in (None, 0) else ""
         if requested and _cancelled_by_relay(requested):
             parts.append(
-                f"It stopped on request{cleanly}: relay asked it to end at "
-                f"{requested.get('at')} (a cancel), and it ended through JARVIS's clean stop."
+                f"It stopped on request{cleanly}: it was cancelled at "
+                f"{_our_at(requested)}, and it ended through JARVIS's clean stop."
             )
         elif requested:
             why = f" ({requested['why']})" if requested.get("why") else ""
             parts.append(
-                f"It stopped on request{cleanly}: it was asked to end at "
-                f"{requested.get('at')}{why}."
+                f"It stopped on request{cleanly}: it was asked to end at {_our_at(requested)}{why}."
             )
         elif asked:
             kind, request = asked
@@ -434,12 +475,12 @@ def _sentence(
                     f"exit code {code} is the application's own."
                 )
         if requested:
-            parts.append(f"It had been asked to end at {requested.get('at')}.")
+            parts.append(f"It had been asked to end at {_our_at(requested)}.")
     else:
         parts.append(f"It completed with exit code {code if code is not None else 0}.")
         if requested:
             parts.append(
-                f"It had been asked to end at {requested.get('at')}; "
+                f"It had been asked to end at {_our_at(requested)}; "
                 "nothing on record shows that request ended it."
             )
     if jarvis := _jarvis_said(termination):

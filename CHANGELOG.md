@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.0.5 (2026-12-13)
+
+### Changed
+
+- Relay installs jarvis-cd `7f9de5bb`. Each `components.jsonl` line names its
+  clock (the writing host); relay carries it through every time it shows
+  from those lines.
+- A job card names the clock of each time it shows. `clocks` labels
+  `started_at` (the scheduler's, the compute node's from JARVIS's component
+  record, or this computer's), `ended_at` and `bound_ended_at` (this
+  computer's). Health and relay's own request times carry theirs too: "at T on
+  this computer's clock".
+
+### Fixed
+
+- A failed job reaches the agent in the application's own words. Its logs
+  show the start (4 KB) and the end (8 KB) of stdout and stderr, cut only by
+  place, with the `files_read` call for the part between. The ending says
+  where the whole files are, and JARVIS's record of the failure comes last,
+  labelled as JARVIS's. The card's `end.output` holds the same windows.
+- A cancel reply, a job describe and a step wait no longer repeat what was
+  done to a held service at submit ("Ended the service … as this job was
+  submitted"); only the submit reply says that.
+- A package job's views come from its artifact stream as well as its step
+  lines, so a package that names views only in its artifacts (Wing's
+  `fields` and `initial`) shows them, with each artifact's state.
+
 ## 2.0.4 (2026-12-12)
 
 ### Changed

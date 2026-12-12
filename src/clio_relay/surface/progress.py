@@ -63,13 +63,19 @@ def progress_message(record: OperationRecord) -> str | None:
         parts.append(note)
     outputs = cast(list[dict[str, Any]], step.get("outputs") or [])
     viewable = [
-        item["name"]
+        _viewed(item)
         for item in outputs
         if cast(dict[str, Any], item.get("metadata") or {}).get(VIEW_METADATA)
     ]
     if viewable:
         parts.append("views: " + ", ".join(viewable))
     return "; ".join(parts) or None
+
+
+def _viewed(output: dict[str, Any]) -> str:
+    """An output's name, with its artifact state (``producing``, ``available``…) when known."""
+    state = cast(dict[str, Any], output.get("metadata") or {}).get("state")
+    return f"{output['name']} ({state})" if isinstance(state, str) and state else output["name"]
 
 
 def latest_note(record: OperationRecord) -> str | None:
