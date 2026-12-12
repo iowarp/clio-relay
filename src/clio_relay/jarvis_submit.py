@@ -1207,6 +1207,64 @@ def artifact_location(item: Mapping[str, Any], execution: str | None) -> str | N
     return value
 
 
+_POSIX_ROOT_DIRS = frozenset(
+    {
+        "mnt",
+        "home",
+        "tmp",
+        "var",
+        "opt",
+        "usr",
+        "etc",
+        "srv",
+        "data",
+        "scratch",
+        "work",
+        "project",
+        "projects",
+        "users",
+        "gpfs",
+        "lus",
+        "p",
+        "cfs",
+        "grand",
+        "eagle",
+        "global",
+        "pscratch",
+    }
+)
+
+
+def resolve_view_path(
+    view: Mapping[str, Any],
+    execution: str | None,
+    *,
+    artifact_path: str | None = None,
+) -> dict[str, Any]:
+    """Resolve a view descriptor's ``path`` under ``execution`` when it lacks the execution dir."""
+    resolved = dict(view)
+    raw = resolved.get("path")
+    if not isinstance(raw, str) or not raw or not execution or not execution.startswith("/"):
+        return resolved
+    base = execution.rstrip("/")
+    if not raw.startswith("/"):
+        resolved["path"] = posixpath.join(base, raw)
+    elif not raw.startswith(base + "/") and raw != base:
+        stripped = raw.lstrip("/")
+        first = stripped.split("/", 1)[0].lower()
+        matches_artifact = bool(
+            artifact_path
+            and artifact_path.startswith(base + "/")
+            and (
+                artifact_path == posixpath.join(base, stripped)
+                or artifact_path.rstrip("/").endswith(posixpath.dirname(stripped).rstrip("/"))
+            )
+        )
+        if matches_artifact or (first and first not in _POSIX_ROOT_DIRS):
+            resolved["path"] = posixpath.join(base, stripped)
+    return resolved
+
+
 def artifact_output(item: Mapping[str, Any], execution: str | None) -> OutputRef | None:
     """Return one ``jarvis.artifact.v1`` as an output, with its view descriptor.
 
@@ -1230,9 +1288,9 @@ def artifact_output(item: Mapping[str, Any], execution: str | None) -> OutputRef
     ):
         moment = datetime.fromtimestamp(written, UTC).isoformat(timespec="seconds")
         metadata["observed_at"] = moment
-    view = _dict(_dict(item.get("metadata")).get("clio")).get("view")
-    if isinstance(view, dict):
-        metadata[VIEW_METADATA] = view
+    view = _dict(_dict(_dict(item.get("metadata")).get("clio")).get("view"))
+    if view:
+        metadata[VIEW_METADATA] = resolve_view_path(view, execution, artifact_path=path)
     return OutputRef(
         name=str(item.get("logical_name") or item.get("artifact_id")),
         path=path,
