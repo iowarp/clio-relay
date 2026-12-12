@@ -141,6 +141,8 @@ def script(
         "session_owner_token": session_owner_token,
         "frpc": "__FRPC__",
         "link_mode": link.link_mode,
+        "owner_home": link.owner_home or "",
+        "replaced_codes": list(link.replaced_codes),
     }
     if frp:
         registry = ClusterRegistry(clusters={link.cluster: definition})

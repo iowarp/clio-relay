@@ -66,6 +66,34 @@ def started_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
     return running, ("here" if running else None, None)
 
 
+def ended_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
+    """When a final job ended, and the clock that time was read on.
+
+    Prefers the site-recorded ``ended_at`` on the operation result (from the
+    scheduler, JARVIS, or supervisor), then the latest terminal ``components.jsonl``
+    entry written inside the allocation, and falls back to when relay recorded the
+    final state (``here``) only when the site gave no end time.
+    """
+    if not record.state.final:
+        return None, (None, None)
+    result = record.result or {}
+    found = when(result.get("ended_at"))
+    if found is not None:
+        return found, ("scheduler", None)
+    lines = cast(list[dict[str, Any]], result.get("components") or [])
+    terminal = [
+        (at, line.get("clock"))
+        for line in lines
+        if line.get("state") in ("done", "failed", "cancelled", "time_limit")
+        and (at := when(line.get("at")))
+    ]
+    if terminal:
+        at, host = max(terminal, key=lambda item: item[0])
+        return at, ("compute_node", host if isinstance(host, str) and host else None)
+    fallback = record.history[-1].at if record.history else None
+    return fallback, ("here" if fallback else None, None)
+
+
 def clock_of(site_label: str, clock: Clock) -> dict[str, str] | None:
     """Name a time's clock for the person: whose clock wrote it."""
     kind, host = clock

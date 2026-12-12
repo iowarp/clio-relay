@@ -31,6 +31,7 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -702,6 +703,13 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         message = str(job.get("lastMessage") or "") or None
         status = JobStatus(state=state, native_state=native, message=message)
         if state.final:
+            for key in ("remoteEnded", "ended"):
+                raw = job.get(key)
+                if isinstance(raw, str) and raw:
+                    with suppress(ValueError):
+                        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                        status.ended_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+                        break
             status.scheduler_end = scheduler_end(
                 "tapis",
                 self._uuid(handle),

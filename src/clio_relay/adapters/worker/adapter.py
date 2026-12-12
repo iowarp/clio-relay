@@ -65,7 +65,7 @@ from clio_relay import programs
 from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
-from clio_relay.adapters.worker import placement, shared
+from clio_relay.adapters.worker import ownership, placement, shared
 from clio_relay.adapters.worker.batch_ssh import batch_ssh
 from clio_relay.adapters.worker.config import (
     Rendezvous,
@@ -228,14 +228,21 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             key = path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             key = ""
-        if re.fullmatch(r"[0-9a-f]{12}", key):
+        link = self.load_link()
+        foreign = not ownership.same_home(
+            ownership.read_recorded_home(self.context.state_dir), self.context.state_dir
+        ) or (link is not None and not ownership.same_home(link.owner_home, self.context.state_dir))
+        if not foreign and re.fullmatch(r"[0-9a-f]{12}", key):
+            ownership.record_home(self.context.state_dir)
             return key
-        if self.link_path.exists():
-            key = _env_key(self.context.site_id).lower()
-        else:
-            key = secrets.token_hex(6)
+        key = (
+            _env_key(self.context.site_id).lower()
+            if (not foreign and self.link_path.exists())
+            else secrets.token_hex(6)
+        )
         self.context.state_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(key, encoding="utf-8")
+        ownership.record_home(self.context.state_dir)
         return key
 
     @property
@@ -398,18 +405,21 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """
         from clio_relay.adapters.worker.link import relay_code
 
+        key = self._site_key()
+        remote_dir = self.config.remote_dir or f"~/.local/share/clio-relay/worker/{key}"
         link = WorkerLink(
-            cluster=f"worker-{self._site_key()}",
+            cluster=f"worker-{key}",
             session_id=new_id("session"),
             generation_id=new_id("generation"),
             api_token=secrets.token_urlsafe(32),
             stcp_secret=secrets.token_urlsafe(32),
             proxy_name=f"clio-worker-{secrets.token_hex(8)}",
             port=0,
-            remote_dir=self._remote_dir(),
+            remote_dir=remote_dir,
             session_owner_token=secrets.token_urlsafe(48),
             link_mode=self.config.link_mode,
             placed_by=await asyncio.to_thread(relay_code),
+            owner_home=ownership.canonical_home(self.context.state_dir),
         )
         assert link.session_owner_token is not None
         # It may fetch relay's own wheel, so off the event loop. A sign-in leaves one
@@ -478,6 +488,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     async def _usable_link(self) -> WorkerLink:
         """Return the stored link; an outdated worker is replaced through itself first."""
+        from clio_relay.adapters.worker.link import relay_code
+
         link = self.load_link()
         if link is None:
             raise Refusal(
@@ -485,6 +497,16 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 f"sign in to {self._who} to place the worker there",
                 provider="ssh",
             )
+        foreign = ownership.foreign_home_refusal(
+            link.owner_home, self.context.state_dir, self.context.title
+        )
+        if foreign is not None:
+            raise foreign
+        superseded = ownership.superseded_refusal(
+            await asyncio.to_thread(relay_code), link.replaced_codes, self.context.title
+        )
+        if superseded is not None:
+            raise superseded
         unusable = await self._unusable(link)
         if unusable is None:
             return link
@@ -728,6 +750,15 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             previous = await self._connection(link=old)
         except Refusal as exc:
             raise self._not_replaced(refusal, _why(exc) or exc.message) from exc
+        my_code = await asyncio.to_thread(relay_code)
+        blocked = ownership.check_remote_status(
+            previous.status,
+            state_dir=self.context.state_dir,
+            my_code=my_code,
+            title=self.context.title,
+        )
+        if blocked is not None:
+            raise blocked
         theirs = previous.status.get("relay_version")
         theirs = theirs if isinstance(theirs, str) else None
         if theirs is not None and _newer(theirs, clio_relay.__version__):
@@ -752,7 +783,11 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             remote_dir=target,
             session_owner_token=secrets.token_urlsafe(48),
             link_mode=self.config.link_mode,
-            placed_by=await asyncio.to_thread(relay_code),
+            placed_by=my_code,
+            owner_home=ownership.canonical_home(self.context.state_dir),
+            replaced_codes=ownership.next_replaced_codes(
+                old.replaced_codes, old.placed_by, previous.status.get("relay_code")
+            ),
         )
         script = await asyncio.to_thread(
             lambda: self.placement_script(
@@ -1118,7 +1153,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return await self._described({"look": True})
 
     async def _described(self, body: dict[str, Any]) -> SiteInfo:
-        reported = await self.call("/describe", body, timeout_s=120)
+        reported = await self.call("/describe", body, timeout_s=30)
         info = SiteInfo.model_validate(reported)
         facts = dict(info.facts)
         facts["ssh_profile"] = self.config.ssh_profile
@@ -1197,7 +1232,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 )
 
     async def status(self, handle: JobHandle) -> JobStatus:
-        reported = await self.call("/status", {"handle": self._unwrap(handle)}, timeout_s=120)
+        reported = await self.call("/status", {"handle": self._unwrap(handle)}, timeout_s=30)
         return JobStatus.model_validate(reported)
 
     async def cancel(self, handle: JobHandle) -> JobStatus:
@@ -1245,7 +1280,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return str(await self.call("/install-jarvis", {}, timeout_s=3600))
 
     async def site_packages(self, add: str = "", *, force: bool = False) -> str:
-        return str(await self.call("/packages", {"add": add, "force": force}, timeout_s=900))
+        return str(
+            await self.call(
+                "/packages",
+                {"add": add, "force": force},
+                timeout_s=900 if (add or force) else 45,
+            )
+        )
 
     async def find(self, operation_id: str) -> JobHandle | None:
         if self.load_link() is None:

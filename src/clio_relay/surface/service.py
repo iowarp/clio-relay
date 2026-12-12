@@ -68,6 +68,7 @@ from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
 from clio_relay.surface import (
     callers,
+    describing,
     exec_plan,
     held_services,
     install_op,
@@ -799,6 +800,11 @@ class RelayService:
 
     async def refresh(self, operation_id: str) -> OperationRecord:
         """Observe an operation's job and record what changed."""
+        return await describing.coalesced_refresh(
+            self, operation_id, lambda: self._refresh_once(operation_id)
+        )
+
+    async def _refresh_once(self, operation_id: str) -> OperationRecord:
         record = self.operation(operation_id)
         if record.state.final or not self.acts_on(record):
             return record
@@ -955,14 +961,27 @@ class RelayService:
         if status.state.final:
             # MPI, srun and the app name the failing node and say why on stderr only.
             logs = await log_windows(adapter, status)
+            if status.ended_at is None and (cancelled_at := endings.slurm_cancelled_at(logs)):
+                status = status.model_copy(update={"ended_at": cancelled_at})
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
             if record.state.final:
                 return record
             result = dict(record.result or {})
             recorded = cast(dict[str, Any] | None, result.get("progress"))
+            plan_limit = cast(dict[str, Any], result.get("plan") or {}).get("time_limit_s")
+            spec_attrs = cast(dict[str, Any], (record.spec or {}).get("attributes") or {})
+            limit_s = (
+                float(plan_limit)
+                if isinstance(plan_limit, int | float)
+                else float(spec_attrs["duration"])
+                if isinstance(spec_attrs.get("duration"), int | float)
+                else None
+            )
             end = (
-                endings.ending(status, result.get("end_request"), recorded, logs)
+                endings.ending(
+                    status, result.get("end_request"), recorded, logs, time_limit_s=limit_s
+                )
                 if status.state.final
                 else None
             )
@@ -977,7 +996,7 @@ class RelayService:
                 result.pop("failed_step", None)
             state = _END_TO_OPERATION[end["how"]] if end else _JOB_TO_OPERATION[status.state]
             record.move(state, end["sentence"] if end else status.message)
-            record.exit_code = status.exit_code
+            record.exit_code = None if end and end["how"] == "time_limit" else status.exit_code
             status = marked_status(record, status)
             record.outputs = status.outputs
             result["observed_at"] = status.observed_at.isoformat()
@@ -1005,7 +1024,7 @@ class RelayService:
                 # An install job's logs, kept before the run, stay beside the run's own.
                 result["logs"] = {**(result.get("logs") or {}), **logs}
             kept = ("issues", "site_facts", "service_error", "components", "outcomes")
-            for key in (*kept, "started_at", "bound_ended_at"):
+            for key in (*kept, "started_at", "ended_at", "bound_ended_at"):
                 result.pop(key, None)
                 if getattr(status, key):
                     result[key] = status.model_dump(mode="json", include={key})[key]
@@ -1166,6 +1185,8 @@ class RelayService:
         finally:
             if approved is not None:
                 exec_plan.used(self, approved)
+            if not read_only:
+                describing.invalidate_site(self, site.id)
         shown = result.model_dump(mode="json")
         shown["argv"] = list(command)
         if light:

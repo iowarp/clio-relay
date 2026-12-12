@@ -158,6 +158,13 @@ class JobStatus(BaseModel):
             "None while it waits or when the scheduler does not say"
         ),
     )
+    ended_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the job ended, from evidence on the site (scheduler, JARVIS, or "
+            "supervisor records), not when relay observed it"
+        ),
+    )
     bound_ended_at: datetime | None = Field(
         default=None,
         description=(

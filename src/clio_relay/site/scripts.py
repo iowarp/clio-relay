@@ -302,6 +302,10 @@ cd {q(str(directory))} || exit 1
 _LISTING = 'echo "@@outputs"; find . -type f -links 1 -exec wc -c {} + 2>/dev/null\n'
 
 
+def _mtime_expr(target: str) -> str:
+    return f"$(stat -c %Y {target} 2>/dev/null || stat -f %m {target} 2>/dev/null)"
+
+
 def status_script(
     job_dir: str,
     *,
@@ -321,10 +325,15 @@ def status_script(
     body += 'echo "@@inputs"; cat inputs.json 2>/dev/null; echo\n'
     if mode == "scheduler" and status_command is not None and native_id is not None:
         ec = q(native_id + ".ec")
+        nf = q(native_id + ".nodefile")
         body += (
             f"out=$({status_command} 2>&1 </dev/null); rc=$?\n"
             'printf "%s\\n" "@@schedrc $rc"; echo "@@sched"; printf "%s\\n" "$out"\n'
             f'echo "@@ec"; cat {ec} 2>/dev/null; echo\n'
+            f'if [ -s {ec} ]; then printf "%s\\n" "@@ec_mtime {_mtime_expr(ec)}"; '
+            f'elif [ -s signalled ]; then printf "%s\\n" "@@ec_mtime {_mtime_expr("signalled")}"; '
+            "fi\n"
+            f'[ -e {nf} ] && printf "%s\\n" "@@start_mtime {_mtime_expr(nf)}"\n'
             '[ -s signalled ] && printf "%s\\n" "@@signalled $(cat signalled)"\n'
         )
         if accounting_command is not None:
@@ -337,6 +346,8 @@ def status_script(
     else:
         body += (
             'echo "@@exit"; cat exit_code 2>/dev/null; echo\n'
+            f'[ -s exit_code ] && printf "%s\\n" "@@ec_mtime {_mtime_expr("exit_code")}"\n'
+            f'[ -s child_pid ] && printf "%s\\n" "@@start_mtime {_mtime_expr("child_pid")}"\n'
             "pid=$(cat pid 2>/dev/null)\n"
             'if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "@@alive"; fi\n'
             '[ -s child_pid ] && echo "@@started"\n'

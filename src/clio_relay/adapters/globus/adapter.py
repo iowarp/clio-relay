@@ -18,7 +18,7 @@ import base64
 import json
 import logging
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 
@@ -425,6 +425,12 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
             for item in cast(list[dict[str, Any]], result.get("outputs") or [])
         ]
         exit_code = result.get("exit_code")
+        ended_raw = result.get("ended_at")
+        ended_at = (
+            datetime.fromtimestamp(ended_raw, tz=UTC)
+            if isinstance(ended_raw, int | float) and not isinstance(ended_raw, bool)
+            else None
+        )
         message = result.get("message")
         if state == JobState.FAILED and not message:
             message = quoted(str(result.get("stderr_tail") or "")) or None
@@ -433,6 +439,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
             exit_code=exit_code if isinstance(exit_code, int) else None,
             native_state=raw_state or info.status,
             message=str(message) if message else None,
+            ended_at=ended_at if state.final else None,
             outputs=outputs,
         )
 
