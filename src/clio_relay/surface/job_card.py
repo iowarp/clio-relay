@@ -59,7 +59,7 @@ from clio_relay.adapters.hooks import Charge
 from clio_relay.jobs import declines, endings
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
-from clio_relay.packages import person_name, step_software_version
+from clio_relay.packages import person_name, step_software
 from clio_relay.surface import last_known
 from clio_relay.surface.card_clocks import clock_of, clocks, started_on
 from clio_relay.surface.endpoints import service_ready
@@ -448,38 +448,45 @@ def _titles(service: RelayService, site: str, job: JobSpec | None) -> dict[str, 
     return service.packages.titles(site) if job is not None and job.steps() else {}
 
 
-def _software_versions(service: RelayService, site: str, job: JobSpec | None) -> dict[str, str]:
-    """Each package's upstream software version, honoring step ``install_query`` overrides."""
+def _software(
+    service: RelayService, site: str, job: JobSpec | None
+) -> dict[str, list[dict[str, str]]]:
+    """Each package's typed software entries, honoring step ``install_query`` overrides."""
     if job is None or not job.steps():
         return {}
-    versions = service.packages.software_versions(site)
-    resolved: dict[str, str] = dict(versions)
+    catalog = service.packages.software(site)
+    resolved: dict[str, list[dict[str, str]]] = {
+        pkg: [dict(item) for item in items] for pkg, items in catalog.items()
+    }
     for step in job.steps():
-        ver = step_software_version(step, versions)
-        if ver:
-            resolved[step.name] = ver
+        items = step_software(step, catalog)
+        if items:
+            resolved[step.name] = items
     return resolved
 
 
-def _attach_software_versions(
-    components: list[dict[str, Any]], versions: dict[str, str]
-) -> str | None:
-    """Attach ``software_version`` to matching components and return the primary/service version."""
-    if not versions:
-        return None
-    service_version: str | None = None
-    first_version: str | None = None
+def _attach_software(
+    components: list[dict[str, Any]], software_by_pkg: dict[str, list[dict[str, str]]]
+) -> list[dict[str, str]]:
+    """Attach typed ``software`` to matching components and return the card's deduplicated list."""
+    if not software_by_pkg:
+        return []
+    card_software: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for item in components:
         pkg = item.get("package")
-        ver = versions.get(str(pkg)) if pkg else None
-        if not ver:
+        entries = software_by_pkg.get(str(pkg)) if pkg else None
+        if not entries:
             continue
-        item["software_version"] = ver
-        if first_version is None:
-            first_version = ver
-        if item.get("role") == "service" and service_version is None:
-            service_version = ver
-    return service_version or first_version
+        item["software"] = [dict(sw) for sw in entries]
+        for sw in entries:
+            name = sw.get("name", "")
+            ver = sw.get("version", "")
+            key = (name.lower(), ver)
+            if name and ver and key not in seen:
+                seen.add(key)
+                card_software.append({"name": name, "version": ver})
+    return card_software
 
 
 _SPACK_SPEC_END = re.compile(r"[\s+~^%]")
@@ -643,20 +650,20 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     facts = cast(dict[str, Any] | None, (record.result or {}).get("site_facts"))
     couplings = _couplings(plan, job)
     titles = _titles(service, record.site, job)
-    versions = _software_versions(service, record.site, job)
+    software_by_pkg = _software(service, record.site, job)
     components = (
         _planned(record, plan, state, titles)
         if plan
         else _components(record, job, charge, state, titles)
     )
-    software_version = _attach_software_versions(components, versions)
+    software = _attach_software(components, software_by_pkg)
     return {
         "version": VERSION,
         "operation_id": record.operation_id,
         "resource": job_uri(record.operation_id),
         "kind": record.kind,
         "label": _label(service, record),
-        "software_version": software_version,
+        "software": software,
         "job_id": record.handle.native_id if record.handle else None,
         "revision": int(record.last_change.timestamp() * 1000),
         "updated_at": record.last_change.isoformat(),

@@ -61,8 +61,8 @@ class PackageEntry(BaseModel):
     title: str | None = None
     """The contract's ``title``: the software's name as a person knows it (LAMMPS)."""
     summary: str | None = None
-    software_version: str | None = None
-    """The upstream software version declared in ``provenance.upstream`` (e.g. ``5.13.1``)."""
+    software: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
+    """Upstream software declared in ``provenance.upstream``: ``[{name, version}]``."""
     parameters: dict[str, Any] = Field(default_factory=dict[str, Any])
     outputs: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     progress: dict[str, Any] | None = None
@@ -123,36 +123,79 @@ def _parameters(menu: list[dict[str, Any]] | None, contract: dict[str, Any]) -> 
     return schema
 
 
-def _contract_software_version(contract: Mapping[str, Any]) -> str | None:
-    """Return the first upstream software version declared in ``contract.provenance``."""
+_INSTALL_QUERY_SPEC_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9]+(?:\.[0-9]+)*)")
+
+
+def _query_software(query: Any) -> list[dict[str, str]]:
+    """Parse typed ``[{name, version}]`` entries from a package ``install_query`` string."""
+    if not isinstance(query, str) or not query.strip():
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for match in _INSTALL_QUERY_SPEC_RE.finditer(query):
+        qname, qver = match.group(1), match.group(2)
+        key = (qname.lower(), qver)
+        if key not in seen:
+            seen.add(key)
+            out.append({"name": qname, "version": qver})
+    return out
+
+
+def _contract_software(
+    contract: Mapping[str, Any], parameters: Mapping[str, Any] | None = None
+) -> list[dict[str, str]]:
+    """Return typed ``[{name, version}]`` entries from ``install_query`` and ``provenance``."""
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(name: str, ver: str) -> None:
+        key = (name.lower(), ver)
+        if name and ver and key not in seen:
+            seen.add(key)
+            out.append({"name": name, "version": ver})
+
+    props = parameters.get("properties") if isinstance(parameters, Mapping) else None
+    iq = cast(Mapping[str, Any], props).get("install_query") if isinstance(props, Mapping) else None
+    if isinstance(iq, Mapping):
+        iq_map = cast(Mapping[str, Any], iq)
+        for item in _query_software(iq_map.get("default")):
+            _add(item["name"], item["version"])
+
     provenance = contract.get("provenance")
-    if not isinstance(provenance, Mapping):
-        return None
-    upstream = provenance.get("upstream")
-    if not isinstance(upstream, list):
-        return None
-    for item in cast(list[Any], upstream):
-        if not isinstance(item, Mapping):
-            continue
-        ver = str(item.get("version") or "").strip()
-        if ver:
-            return ver
-    return None
+    upstream = (
+        cast(Mapping[str, Any], provenance).get("upstream")
+        if isinstance(provenance, Mapping)
+        else None
+    )
+    if isinstance(upstream, list):
+        for item in cast(list[Any], upstream):
+            if not isinstance(item, Mapping):
+                continue
+            item_map = cast(Mapping[str, Any], item)
+            _add(
+                str(item_map.get("name") or "").strip(),
+                str(item_map.get("version") or "").strip(),
+            )
+    return out
 
 
-_INSTALL_QUERY_VERSION_RE = re.compile(r"@([0-9]+(?:\.[0-9]+)*)")
-
-
-def step_software_version(
-    step: PackageRef, versions: Mapping[str, str] | None = None
-) -> str | None:
-    """Return a step's upstream software version, honoring an explicit ``install_query`` spec."""
-    query = step.parameters.get("install_query") if isinstance(step.parameters, Mapping) else None
-    if isinstance(query, str) and query.strip():
-        match = _INSTALL_QUERY_VERSION_RE.search(query)
-        if match:
-            return match.group(1)
-    return (versions or {}).get(step.name)
+def step_software(
+    step: PackageRef, catalog: Mapping[str, list[dict[str, str]]] | None = None
+) -> list[dict[str, str]]:
+    """Return a step's typed software list, applying ``install_query`` ``name@version`` specs."""
+    entries = [dict(item) for item in (catalog or {}).get(step.name, ())]
+    query = step.parameters.get("install_query")
+    for spec in _query_software(query):
+        qname, qver = spec["name"], spec["version"]
+        replaced = False
+        for item in entries:
+            if item.get("name", "").lower() == qname.lower():
+                item["version"] = qver
+                replaced = True
+                break
+        if not replaced:
+            entries.append({"name": qname, "version": qver})
+    return entries
 
 
 def describe_package(listed: dict[str, Any]) -> PackageEntry:
@@ -176,6 +219,7 @@ def describe_package(listed: dict[str, Any]) -> PackageEntry:
     resources = contract.get("resources")
     service = contract.get("service")
     flow = cast(dict[str, Any], service).get("data_flow") if isinstance(service, dict) else None
+    params = _parameters(cast(list[dict[str, Any]] | None, listed.get("menu")), contract)
     return PackageEntry(
         name=str(listed["name"]),
         version=str(chosen),
@@ -183,8 +227,8 @@ def describe_package(listed: dict[str, Any]) -> PackageEntry:
         kind=str(contract["kind"]) if contract.get("kind") else None,
         title=" ".join(str(contract["title"]).split()) if contract.get("title") else None,
         summary=" ".join(str(contract["summary"]).split()) if contract.get("summary") else None,
-        software_version=_contract_software_version(contract),
-        parameters=_parameters(cast(list[dict[str, Any]] | None, listed.get("menu")), contract),
+        software=_contract_software(contract, params),
+        parameters=params,
         outputs=outputs,
         progress={
             key: _json(value)
@@ -433,11 +477,9 @@ class PackageCatalog:
         """Each package's contract title, by package name."""
         return {entry.name: entry.title for entry in self.all(site) if entry.title}
 
-    def software_versions(self, site: str) -> dict[str, str]:
-        """Each package's declared upstream software version, by package name."""
-        return {
-            entry.name: entry.software_version for entry in self.all(site) if entry.software_version
-        }
+    def software(self, site: str) -> dict[str, list[dict[str, str]]]:
+        """Each package's declared upstream software entries, by package name."""
+        return {entry.name: entry.software for entry in self.all(site) if entry.software}
 
     def store(self, site: str, listed: list[dict[str, Any]]) -> list[PackageEntry]:
         """Record what the site listed, every entry described from this listing.
