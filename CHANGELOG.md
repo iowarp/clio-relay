@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.6 (2026-12-13)
+
+### Changed
+
+- A job card's `end.sentence` says only what ended and why, with JARVIS's
+  record of it. Where the application's output is stays in the card's typed
+  `end.output` alone, so a host need not cut it out of the words. The agent's
+  reply keeps the files' paths; `result.end` holds both (`sentence` and
+  `card_sentence`).
+
 ## 2.0.5 (2026-12-13)
 
 ### Changed
