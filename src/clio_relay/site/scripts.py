@@ -39,6 +39,7 @@ from clio_relay.adapters import sched_info
 from clio_relay.jarvis_installs import root_lines
 from clio_relay.jarvis_remote import ENTER_JOB, FRESH
 from clio_relay.login_load import BATCH_HINT_SH
+from clio_relay.site import graph as site_graph
 from clio_relay.site import store
 
 SCHEDULER_COMMANDS: tuple[tuple[str, str], ...] = (
@@ -453,6 +454,14 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         + root_lines(home, jarvis, root_expression)
         + 'printf "%s\\n" "@@graph_path $G" "@@graph_source $GS" "@@site_home $SH" '
         '"@@decisions_path $D"\n'
+        'if [ -n "$G" ] && [ -f "$G" ] && [ -r "$G" ]; then\n'
+        '  BP=; [ -x "${JB%/*}/python" ] && BP="${JB%/*}/python"\n'
+        '  [ -z "$BP" ] && BP=$(command -v python3 2>/dev/null || true)\n'
+        '  if [ -n "$BP" ]; then\n'
+        '    echo "@@billing"\n'
+        f'    "$BP" -c {q(site_graph.BILLING_PY)} "$G" </dev/null 2>/dev/null || true\n'
+        "  fi\n"
+        "fi\n"
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
         + jarvis_graph.NO_BUILTIN
         + 'T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"\n'

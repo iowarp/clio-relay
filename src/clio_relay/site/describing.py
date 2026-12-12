@@ -8,6 +8,7 @@ it on its own POSIX host.
 
 from __future__ import annotations
 
+import json
 import posixpath
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -111,6 +112,9 @@ def site_info(
     if proposals is not None:
         graph["proposals"] = proposals
     graph["node_facts"] = _node_facts(sections)
+    billing = _billing_fact(sched, sections)
+    if billing is not None:
+        graph["billing"] = billing
     if source == "site":
         graph["note"] = (
             "The site publishes this resource graph ($JARVIS_RESOURCE_GRAPH) and every "
@@ -175,6 +179,19 @@ def site_info(
         verbs=sorted(verbs),
     )
     return Described(info=info, compute_cores=compute_cores, partitions=partitions)
+
+
+def _billing_fact(sched: dict[str, Any] | None, sections: dict[str, list[str]]) -> Any:
+    """Return the site's billing section from JARVIS or its resource graph, or None."""
+    if sched is not None and sched.get("billing") is not None:
+        return sched["billing"]
+    text = "\n".join(sections.get("billing", [])).strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 def _node_facts(sections: dict[str, list[str]]) -> dict[str, Any] | None:
