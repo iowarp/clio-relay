@@ -390,18 +390,10 @@ class Guard:
     # price
 
     async def price(self, site: SiteEntry, spec: JobSpec) -> Charge:
-        duration = spec.attributes.duration
-        node_hours = spec.node_hours()
-        charge = Charge(
-            site=site.id,
-            queue=spec.attributes.queue_name,
-            account=spec.attributes.account,
-            nodes=spec.resources.nodes(),
-            ranks_per_node=spec.resources.ranks_per_node(),
-            ranks=spec.resources.process_count,
-            walltime_s=None if duration is None else duration.total_seconds(),
-            node_hours=None if node_hours is None else round(node_hours, 4),
-        )
+        from clio_relay.site import pricing
+
+        info = await self.site_info(site)
+        charge = pricing.charge(site.id, spec, info=info)
         priced = await self._adapter_price(site, spec)
         if priced is None:
             return charge

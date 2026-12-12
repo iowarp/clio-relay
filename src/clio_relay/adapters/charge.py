@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -57,6 +58,22 @@ class Charge(BaseModel):
     node_hours: float | None = Field(default=None, description="None when unknown")
     amount: float | None = None
     unit: str = "node-hours"
+    billing: Literal["per_node", "per_core"] | None = Field(
+        default=None,
+        description="How the site bills this job, from its resource graph; None when unknown",
+    )
+    upper_bound: bool = Field(
+        default=False,
+        description="True when node_hours is a whole-node upper bound (site billing unknown)",
+    )
+    cores_claimed: int | None = Field(
+        default=None,
+        description="Total physical cores claimed by a shared job, None for whole-node jobs",
+    )
+    cores_per_node: int | None = Field(
+        default=None,
+        description="Physical cores per node from the resource graph, None when unknown",
+    )
     steps: list[ChargeStep] = Field(default_factory=list[ChargeStep])
     rationale: str | None = None
     alternatives: list[Layout] = Field(default_factory=list[Layout])

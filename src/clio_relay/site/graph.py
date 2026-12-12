@@ -119,6 +119,19 @@ per core, with JARVIS's reason and, in ``scheduler_reports``, the scheduler's
 configuration as unconfirmed evidence that sizes nothing."""
 assert "'" not in CORES_PY
 
+BILLING_PY = r"""import json, sys
+try:
+    import yaml
+except ImportError:
+    sys.exit(0)
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = yaml.safe_load(f)
+if isinstance(doc, dict) and doc.get("billing") is not None:
+    print(json.dumps(doc["billing"], separators=(",", ":")))
+"""
+"""Read the optional ``billing`` section of the site's resource graph as JSON."""
+assert "'" not in BILLING_PY
+
 CORES_STEP = r"""# Slurm counts a rank's CPUs in hardware threads and the person asks whole cores:
 # the threads per core are the resource graph's, the one JARVIS places the ranks from,
 # read by JARVIS itself (jarvis_cd.core.cpu_topology), so it runs after JARVIS_ROOT is set.

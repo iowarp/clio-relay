@@ -107,6 +107,20 @@ class JobResources(_Spec):
             return max(1, -(-self.process_count // self.nodes()))
         return None
 
+    def claimed_cores(self) -> int | None:
+        """Return physical cores a shared request claims, or None when it claims whole nodes."""
+        if self.exclusive_node_use:
+            return None
+        if self.process_count is not None:
+            ranks = self.process_count
+        elif self.processes_per_node is not None:
+            ranks = self.nodes() * self.processes_per_node
+        elif self.cpu_cores_per_process is not None:
+            ranks = self.nodes()
+        else:
+            return None
+        return ranks * (self.cpu_cores_per_process or 1)
+
     def to_psij(self) -> psij.ResourceSpecV1:
         """Build a ``psij.ResourceSpecV1``. The bare ``ResourceSpec`` is abstract."""
         from psij import ResourceSpecV1
