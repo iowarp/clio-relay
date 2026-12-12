@@ -56,6 +56,8 @@ FIELD = "running_services"
 END = "end them when this job is submitted"
 KEEP = "keep them running"
 ABOUT = "services_asked_about"
+AT_SUBMIT = ("ended", "kept")
+"""The outcomes relay settles as the job is submitted."""
 
 
 def state_of(record: OperationRecord) -> dict[str, Any]:

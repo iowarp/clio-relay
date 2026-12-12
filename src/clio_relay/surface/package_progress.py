@@ -261,15 +261,25 @@ def with_limit(
     return found
 
 
-def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | None:
+def latest_step(
+    lines: list[dict[str, Any]], execution: str, viewed: list[OutputRef] | None = None
+) -> JobProgress | None:
     """Return the latest step the progress records name.
 
     In a pipeline it is the latest line of the package that last named a step, so
     a service beside it (a ``service`` unit with no steps) never hides the run's steps.
+    Its outputs are those with a view descriptor: the one its step line names
+    (``metadata.clio.view``), then ``viewed``, each artifact the packages
+    published with one (``metadata.clio.view`` of a ``jarvis.artifact.v1``), so a
+    package that names its views only in its artifact stream shows them too. With
+    no step line, the published views alone make the progress.
     """
     steps = [line for line in lines if line.get("schema_version") == PROGRESS_SCHEMA]
+    published = [output for output in viewed or [] if output.metadata.get(VIEW_METADATA)]
     if not steps:
-        return None
+        if not published:
+            return None
+        return JobProgress(outputs=published, data={EXECUTION: execution})
 
     def newest(found: list[dict[str, Any]]) -> dict[str, Any]:
         return max(
@@ -296,11 +306,13 @@ def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | No
     if pace is not None:
         data[PACE] = pace
     message = latest.get("message")
+    named = [output] if output is not None else []
+    outputs = named + [item for item in published if item.name not in {o.name for o in named}]
     return JobProgress(
         step=_step_of(latest),
         total=total,
         message=message if isinstance(message, str) else None,
-        outputs=[output] if output is not None else [],
+        outputs=outputs,
         data={key: value for key, value in data.items() if value is not None},
     )
 
@@ -386,11 +398,10 @@ async def with_package_progress(
         logger.debug("reading the package records of %s: %s", record.operation_id, exc)
         return status
     taken = {output.name for output in status.outputs}
-    added = [
-        output for output in artifact_outputs(artifacts, execution) if output.name not in taken
-    ]
+    published = artifact_outputs(artifacts, execution)
+    added = [output for output in published if output.name not in taken]
     update: dict[str, Any] = {"outputs": [*status.outputs, *added]}
-    progress = latest_step(steps, execution)
+    progress = latest_step(steps, execution, published)
     if progress is not None:
         pace = progress.data.get(PACE)
         if isinstance(pace, dict):

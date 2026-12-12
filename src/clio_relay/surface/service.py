@@ -962,7 +962,7 @@ class RelayService:
             result = dict(record.result or {})
             recorded = cast(dict[str, Any] | None, result.get("progress"))
             end = (
-                endings.ending(status, result.get("end_request"), recorded)
+                endings.ending(status, result.get("end_request"), recorded, logs)
                 if status.state.final
                 else None
             )

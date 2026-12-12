@@ -252,10 +252,30 @@ status 78") and the execution's `outcomes.application.failed_package`. While
 the job still holds its nodes and JARVIS stops the pipeline, the operation's
 message says the step failed, in those words, in place of what it was
 waiting for (a service's ports, say), and `result.failed_step` holds
-`package` and `said`. Once the job ends, a failed end's `sentence` leads with
-the step and JARVIS's error ("Pipeline startup failed at package 'fdtd'…"),
-then the exit code and the scheduler's end; `end.failed_step` keeps it. Runs
-and services, on every adapter and transport, read it the same way.
+`package` and `said`. Once the job ends, a failed end's `sentence` says the
+step failed, then where the application's whole stdout and stderr files are,
+then JARVIS's record labelled as JARVIS's ("JARVIS's record of it: Pipeline
+startup failed at package 'fdtd'…"); `end.failed_step` keeps it. A failure is
+read in the application's own words, by position alone, never by a pattern:
+`end.output` holds each stream's `path`, `size`, `head` (its first 4 KB, to
+`head_to`) and `text` (its last 8 KB, `from` on), or the whole file up to
+12 KB, and the result text shows both ends and the `files_read` call for the
+bytes between. Runs and services, on every adapter and transport, read it the
+same way.
+
+The card's times come from different clocks: the scheduler's start, a compute
+node's lines (JARVIS's `clock` on each `components.jsonl` line), or relay's own
+look on this computer. These can be seconds or minutes apart, so `clocks`
+names the clock of each time the card has (`started_at`, `ended_at`,
+`bound_ended_at`): `clock` is `scheduler`, `compute_node` or `here`, `label`
+says it in words, and `host` names a compute node. `health.clock` does the same
+for the health's `since`, and relay's own request times in a sentence read "on
+this computer's clock".
+
+What relay did with the caller's other running services when a job was
+submitted (ended or kept them, as the person chose) is said once, in the
+submit's reply; a later describe, wait or cancel of that job does not repeat
+it.
 
 On a guarded site, the ask for a command that submits a job carries a card
 too, before any operation exists: `kind` is `exec_plan`, `operation_id` and
