@@ -20,7 +20,7 @@ from fastmcp.tools import InputRequiredToolResult, ToolResult
 from clio_relay import site_writes
 from clio_relay.adapters.hooks import Ask, ask_detail
 from clio_relay.jobs.file_rules import CHUNK_BYTES, part_path
-from clio_relay.jobs.handles import FileAccess
+from clio_relay.jobs.handles import FileAccess, FileEntry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.elicit import (
@@ -202,6 +202,13 @@ async def _approved(
     return await approve(service, entry, args.op, args.path, action, recursive=args.recursive)
 
 
+def _list_line(item: FileEntry) -> str:
+    line = f"{item.kind[0]} {item.size or 0:>12} {item.path}"
+    if item.kind in ("broken_link", "unreadable"):
+        return f"{line} ({item.kind.replace('_', ' ')})"
+    return line
+
+
 async def _dispatch(
     access: FileAccess, args: FilesArgs, progress: Progress | None = None
 ) -> tuple[dict[str, Any], str]:
@@ -210,7 +217,7 @@ async def _dispatch(
     if op == "list":
         listing = await access.list(path or "")
         structured = {"entries": [item.model_dump(mode="json") for item in listing]}
-        text = "\n".join(f"{item.kind[0]} {item.size or 0:>12} {item.path}" for item in listing)
+        text = "\n".join(_list_line(item) for item in listing)
     elif op == "stat":
         stat = await access.stat(_need(path, "path"))
         structured = stat.model_dump(mode="json")

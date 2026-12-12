@@ -143,13 +143,30 @@ class SiteFiles(ABC):
                 max_upload_bytes=limit,
             )
 
+    async def _describe_safe(self, target: str, kind: str) -> FileEntry:
+        try:
+            return await self.describe(target)
+        except Refusal as exc:
+            if kind == "link" and exc.reason is RefusalReason.PATH_NOT_FOUND:
+                return FileEntry(path=target, kind="broken_link")
+            if exc.reason is RefusalReason.POLICY_REFUSED:
+                return FileEntry(path=target, kind="unreadable")
+            raise
+
     async def list(self, path: str) -> list[FileEntry]:
         target = self.resolve(path)
         kind = await self.kind(target)
         if kind == "missing":
             raise self._missing(path)
-        entry = await self.describe(target)
-        return await self.children(target) if entry.kind == "dir" else [entry]
+        entry = await self._describe_safe(target, kind)
+        if entry.kind != "dir":
+            return [entry]
+        try:
+            return await self.children(target)
+        except Refusal as exc:
+            if exc.reason is RefusalReason.POLICY_REFUSED:
+                return [FileEntry(path=target, kind="unreadable", modified=entry.modified)]
+            raise
 
     async def stat(self, path: str) -> FileEntry:
         target = self.resolve(path)
@@ -157,9 +174,10 @@ class SiteFiles(ABC):
             part = self._part(target.removesuffix(PART_SUFFIX))
             if part.is_file():
                 return FileEntry(path=target, kind="file", size=part.stat().st_size)
-        if await self.kind(target) == "missing":
+        kind = await self.kind(target)
+        if kind == "missing":
             raise self._missing(path)
-        return await self.describe(target)
+        return await self._describe_safe(target, kind)
 
     async def read(self, path: str, *, offset: int = 0, limit: int | None = None) -> bytes:
         target = self.resolve(path)

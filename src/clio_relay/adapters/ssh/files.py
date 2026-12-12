@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Literal
 
 from clio_relay.adapters.ssh.transport import SshTransport
 from clio_relay.jarvis_remote import parse_sections
@@ -21,14 +20,31 @@ from clio_relay.jobs.file_rules import (
     protected_refusal,
     resume_refusal,
 )
-from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import SHA256_PATTERN
 from clio_relay.site.scripts import FRESH, q, root_expression
 
 _STAT = """\
-if stat -c %s / >/dev/null 2>&1; then st() { stat -L -c '%F|%s|%Y|%n' "$@"; }
-else st() { stat -L -f '%HT|%z|%m|%N' "$@"; }; fi
+if stat -c %s / >/dev/null 2>&1; then
+  st() { stat -L -c '%F|%s|%Y|%n' "$@"; }
+  lst() { stat -c '%F|%s|%Y|%n' "$@"; }
+else
+  st() { stat -L -f '%HT|%z|%m|%N' "$@"; }
+  lst() { stat -f '%HT|%z|%m|%N' "$@"; }
+fi
+ste() {
+  _se=$(st "$1" 2>&1) && { printf '%s\\n' "$_se"; return 0; }
+  _le=$(lst "$1" 2>/dev/null) || { printf 'unreadable|0||%s\\n' "$1"; return 0; }
+  case "$_se" in
+    *[Pp]ermission\\ denied*) printf 'unreadable|%s\\n' "${_le#*|}" ;;
+    *)
+      if [ -L "$1" ]; then printf 'broken_link|%s\\n' "${_le#*|}"
+      else printf 'unreadable|%s\\n' "${_le#*|}"
+      fi
+      ;;
+  esac
+}
 """
 
 _RESOLVE = """\
@@ -128,12 +144,20 @@ def _entry(line: str) -> FileEntry | None:
         return None
     kind_text, size_text, mtime_text, path = parts
     lowered = kind_text.lower()
-    kind: Literal["file", "dir", "other"] = (
-        "dir" if "directory" in lowered else "file" if "regular" in lowered else "other"
+    kind: FileKind = (
+        "broken_link"
+        if lowered == "broken_link"
+        else "unreadable"
+        if lowered == "unreadable"
+        else "dir"
+        if "directory" in lowered
+        else "file"
+        if "regular" in lowered
+        else "other"
     )
     try:
-        size = int(size_text)
-        modified = datetime.fromtimestamp(int(mtime_text), tz=UTC)
+        size = int(size_text) if size_text else None
+        modified = datetime.fromtimestamp(int(mtime_text), tz=UTC) if mtime_text else None
     except ValueError:
         return None
     return FileEntry(path=path, kind=kind, size=size if kind == "file" else None, modified=modified)
@@ -187,28 +211,36 @@ class SshFileAccess:
     async def list(self, path: str) -> list[FileEntry]:
         script = (
             self._start(path, empty=True)
-            + '[ -e "$p" ] || { echo "@@missing"; exit 0; }\n'
-            + '[ -d "$p" ] || { echo "@@notdir"; exit 0; }\n'
-            + 'fresh "$p"\n'
-            + 'echo "@@entries"\n'
-            + 'for f in "$p"/* "$p"/.[!.]* "$p"/..?*; do\n'
-            + '  [ -e "$f" ] || [ -L "$f" ] || continue; st "$f" 2>/dev/null\ndone\n'
+            + '[ -e "$p" ] || [ -L "$p" ] || { echo "@@missing"; exit 0; }\n'
+            + 'if [ -d "$p" ]; then\n'
+            + '  fresh "$p"\n'
+            + '  echo "@@entries"\n'
+            + '  if [ ! -r "$p" ]; then\n'
+            + '    _le=$(lst "$p" 2>/dev/null) && printf \'unreadable|%s\\n\' "${_le#*|}" '
+            + "|| printf 'unreadable|0||%s\\n' \"$p\"\n"
+            + "    exit 0\n"
+            + "  fi\n"
+            + '  for f in "$p"/* "$p"/.[!.]* "$p"/..?*; do\n'
+            + '    [ -e "$f" ] || [ -L "$f" ] || continue; ste "$f"\n'
+            + "  done\n"
+            + "else\n"
+            + '  echo "@@entries"\n'
+            + '  ste "$p"\n'
+            + "fi\n"
         )
         result = await self.transport.ssh(script, timeout_s=self.timeout_s, what="listing")
         sections = parse_sections(result.text())
         if "missing" in sections:
             raise self._missing(path)
-        if "notdir" in sections:
-            raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"{path} is not a directory", path=path)
         entries = [_entry(line) for line in sections.get("entries", [])]
         return sorted((entry for entry in entries if entry), key=lambda entry: entry.path)
 
     async def stat(self, path: str) -> FileEntry:
         script = (
             self._start(path, empty=True)
-            + '[ -e "$p" ] || { echo "@@missing"; exit 0; }\n'
+            + '[ -e "$p" ] || [ -L "$p" ] || { echo "@@missing"; exit 0; }\n'
             + '[ -f "$p" ] && : < "$p" 2>/dev/null\n'  # opening it refreshes its size
-            + 'echo "@@entry"; st "$p"\n'
+            + 'echo "@@entry"; ste "$p"\n'
         )
         result = await self.transport.ssh(script, timeout_s=self.timeout_s, what="stat")
         sections = parse_sections(result.text())
