@@ -213,6 +213,18 @@ class DialogActions:
 
     async def pick(self, _subject: str, values: dict[str, Any]) -> Outcome:
         column = str(values.get("column") or "")
+        if column.startswith("config:"):
+            parts = column.split(":", 2)
+            if len(parts) != 3 or not parts[1] or not parts[2]:
+                return _outcome(False)
+            _, adapter, field_key = parts
+            draft = self._set_draft(values)
+            configs = as_dict(draft.get("config"))
+            current = as_dict(configs.get(adapter))
+            draft["config"] = configs | {adapter: current | {field_key: first(values.get("value"))}}
+            self._forget_test()
+            self.state.errors.pop(ADD_DIALOG, None)
+            return _outcome(True)
         if column not in _PICKED:
             return _outcome(False)
         draft = self._set_draft(values)
