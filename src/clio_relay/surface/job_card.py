@@ -63,6 +63,7 @@ from clio_relay.packages import person_name, step_software
 from clio_relay.surface import last_known
 from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
+from clio_relay.surface.view_frames import card_views
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -711,6 +712,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,
         "checkpoint": _checkpoint(record),
+        "views": card_views(record),
         "health": _health(record, phase, components),
         "advisories": jarvis_plan.advisories(plan, facts),
         "settled_at_launch": jarvis_plan.advisories(plan, facts, settled=True),
@@ -804,6 +806,7 @@ def command_snapshot(
         "components": _in_flow_order(components, couplings),
         "couplings": couplings,
         "checkpoint": None,
+        "views": [],
         "health": None,
         "advisories": [],
         "settled_at_launch": [],

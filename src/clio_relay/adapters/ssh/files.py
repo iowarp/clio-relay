@@ -26,7 +26,10 @@ from clio_relay.jobs.spec import SHA256_PATTERN
 from clio_relay.site.scripts import FRESH, q, root_expression
 
 _STAT = """\
-if stat -c %s / >/dev/null 2>&1; then
+if stat -c %.9Y / >/dev/null 2>&1; then
+  st() { stat -L -c '%F|%s|%.9Y|%n' "$@"; }
+  lst() { stat -c '%F|%s|%.9Y|%n' "$@"; }
+elif stat -c %s / >/dev/null 2>&1; then
   st() { stat -L -c '%F|%s|%Y|%n' "$@"; }
   lst() { stat -c '%F|%s|%Y|%n' "$@"; }
 else
@@ -138,6 +141,16 @@ echo "@@done"
 """
 
 
+def _parse_mtime(text: str) -> tuple[datetime | None, int | None]:
+    if not text:
+        return None, None
+    sec_text, dot, frac_text = text.partition(".")
+    secs = int(sec_text)
+    nsec = int((frac_text + "000000000")[:9]) if dot else 0
+    mtime_ns = secs * 1_000_000_000 + nsec
+    return datetime.fromtimestamp(secs + nsec / 1_000_000_000, tz=UTC), mtime_ns
+
+
 def _entry(line: str) -> FileEntry | None:
     parts = line.split("|", 3)
     if len(parts) != 4:
@@ -157,10 +170,16 @@ def _entry(line: str) -> FileEntry | None:
     )
     try:
         size = int(size_text) if size_text else None
-        modified = datetime.fromtimestamp(int(mtime_text), tz=UTC) if mtime_text else None
+        modified, mtime_ns = _parse_mtime(mtime_text)
     except ValueError:
         return None
-    return FileEntry(path=path, kind=kind, size=size if kind == "file" else None, modified=modified)
+    return FileEntry(
+        path=path,
+        kind=kind,
+        size=size if kind == "file" else None,
+        modified=modified,
+        mtime_ns=mtime_ns,
+    )
 
 
 class SshFileAccess:

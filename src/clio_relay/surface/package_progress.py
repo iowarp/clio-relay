@@ -36,6 +36,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.surface.view_frames import measure_view_frames
 
 logger = logging.getLogger(__name__)
 
@@ -364,25 +365,48 @@ def _handle_execution(handle: JobHandle) -> str | None:
     return None
 
 
+async def _with_measured_views(
+    adapter: BaseAdapter[Any],
+    record: OperationRecord,
+    status: JobStatus,
+    files: FileAccess | None = None,
+) -> JobStatus:
+    """Measure frame progress for any viewable outputs already on ``status``."""
+    has_views = any(isinstance(o.metadata.get(VIEW_METADATA), dict) for o in status.outputs)
+    if not has_views:
+        return status
+    if files is None and "files" in type(adapter).implements:
+        try:
+            files = await adapter.files()
+        except Exception as exc:
+            logger.debug("opening files for view frames of %s: %s", record.operation_id, exc)
+            files = None
+    measured = await measure_view_frames(files, status.outputs, previous=record.outputs)
+    update: dict[str, Any] = {"outputs": measured}
+    if status.progress is not None and status.progress.outputs:
+        by_name = {item.name: item for item in measured}
+        progress_outputs = [by_name.get(item.name, item) for item in status.progress.outputs]
+        update["progress"] = status.progress.model_copy(update={"outputs": progress_outputs})
+    return status.model_copy(update=update)
+
+
 async def with_package_progress(
     adapter: BaseAdapter[Any], record: OperationRecord, status: JobStatus
 ) -> JobStatus:
-    """Add a package job's latest step and outputs to ``status`` when it has none.
+    """Add a package job's latest step, outputs and view frame progress to ``status``.
 
     A run and a served job (a serve's ``spec.job``) are read the same way, and the
     pace is set beside that job's own time limit. Reading is best effort: a site
     that cannot be read now leaves ``status`` as the adapter reported it.
     """
     if status.progress is not None or record.handle is None:
-        return status
+        return await _with_measured_views(adapter, record, status)
     spec = package_job(record)
-    if spec is None:
-        return status
-    if "files" not in type(adapter).implements:
-        return status
+    if spec is None or "files" not in type(adapter).implements:
+        return await _with_measured_views(adapter, record, status)
     directory = job_dir(adapter, record.handle)
     if directory is None:
-        return status
+        return await _with_measured_views(adapter, record, status)
     try:
         files = await adapter.files()
         execution = (
@@ -391,7 +415,7 @@ async def with_package_progress(
             or await _execution(files, directory)
         )
         if execution is None:
-            return status
+            return await _with_measured_views(adapter, record, status, files=files)
         steps, artifacts = await asyncio.gather(
             _records(files, posixpath.join(execution, "progress")),
             _records(files, posixpath.join(execution, "artifacts")),
@@ -402,14 +426,20 @@ async def with_package_progress(
     taken = {output.name for output in status.outputs}
     published = artifact_outputs(artifacts, execution)
     added = [output for output in published if output.name not in taken]
-    update: dict[str, Any] = {"outputs": [*status.outputs, *added]}
-    progress = latest_step(steps, execution, published)
+    measured = await measure_view_frames(files, [*status.outputs, *added], previous=record.outputs)
+    by_name = {item.name: item for item in measured}
+    update: dict[str, Any] = {"outputs": measured}
+    progress = latest_step(steps, execution, [by_name.get(item.name, item) for item in published])
     if progress is not None:
         pace = progress.data.get(PACE)
         if isinstance(pace, dict):
             started = status.started_at or _started(record)
             progress.data[PACE] = with_limit(
                 cast(dict[str, Any], pace), started, _time_limit_s(spec)
+            )
+        if progress.outputs:
+            progress = progress.model_copy(
+                update={"outputs": [by_name.get(item.name, item) for item in progress.outputs]}
             )
         update["progress"] = progress
     return status.model_copy(update=update)

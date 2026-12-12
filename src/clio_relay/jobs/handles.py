@@ -263,6 +263,7 @@ class FileEntry(BaseModel):
     kind: FileKind
     size: int | None = None
     modified: datetime | None = None
+    mtime_ns: int | None = None
 
 
 @runtime_checkable

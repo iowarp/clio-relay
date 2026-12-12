@@ -35,8 +35,12 @@ def _entry(path: Path, shown: str) -> FileEntry:
         modified = datetime.fromtimestamp(link_info.st_mtime, UTC)
         if stat.S_ISLNK(link_info.st_mode):
             kind: FileKind = "unreadable" if isinstance(exc, PermissionError) else "broken_link"
-            return FileEntry(path=shown, kind=kind, modified=modified)
-        return FileEntry(path=shown, kind="unreadable", modified=modified)
+            return FileEntry(
+                path=shown, kind=kind, modified=modified, mtime_ns=link_info.st_mtime_ns
+            )
+        return FileEntry(
+            path=shown, kind="unreadable", modified=modified, mtime_ns=link_info.st_mtime_ns
+        )
     mode = info.st_mode
     kind = "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
     return FileEntry(
@@ -44,6 +48,7 @@ def _entry(path: Path, shown: str) -> FileEntry:
         kind=kind,
         size=info.st_size if kind == "file" else None,
         modified=datetime.fromtimestamp(info.st_mtime, UTC),
+        mtime_ns=info.st_mtime_ns,
     )
 
 
