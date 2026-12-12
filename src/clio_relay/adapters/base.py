@@ -121,6 +121,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import InputRef, JobSpec, PackageRef, ServiceSpec
+from clio_relay.jobs.stopping import StopTracker, stop_budget_from
 from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
@@ -128,9 +129,6 @@ if TYPE_CHECKING:
 
 Verb = Literal["describe", "run", "exec", "files", "serve"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
-# How long relay's cancel waits for a stopped job to exit: by default JARVIS gives
-# ``ppl stop`` 60 s and the pipeline 20 s more before it ends the job's processes.
-STOP_WAIT_S = 120.0
 ASKED_WHEN_ADDED = "x-relay-asked-when-added"
 """A ``Config`` property's JSON Schema key: the add dialog asks for this optional
 setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
@@ -594,30 +592,38 @@ class BaseAdapter[ConfigT: BaseModel]:
         """End a job for relay's cancel: a clean stop first, then the scheduler's cancel.
 
         :meth:`stop` lets a JARVIS pipeline run its packages' own ``stop()``; relay
-        then waits up to :data:`STOP_WAIT_S` for the job to exit and release its
-        allocation. JARVIS itself cancels a job that has not started, or whose
-        packages declare no ``stop()``. An adapter without :meth:`stop`, a stop
-        that fails, or a job still running after the wait is cancelled. A job
-        whose package said how long its application needs to end
+        then follows JARVIS's recorded stop phases (:class:`~clio_relay.jobs.stopping.StopTracker`)
+        against the budget relay passed, escalating to :meth:`cancel` only when a
+        phase overruns its budget or JARVIS never records seeing the request within
+        the budget-derived fallback. JARVIS itself cancels a job that has not
+        started, or whose packages declare no ``stop()``. An adapter without
+        :meth:`stop`, or a stop that fails, is cancelled. A job whose package said
+        how long its application needs to end
         (:func:`~clio_relay.jobs.endings.ending_window`) is not cancelled: JARVIS
         waits for it, capped by the job's own limit, and the status says so.
         """
         try:
             asked = time.time()
             status = await self.stop(handle)
-            deadline = time.monotonic() + STOP_WAIT_S
-            while not status.state.final and time.monotonic() < deadline:
-                if (window := ending_window(status, STOP_WAIT_S, asked)) is not None:
+            tracker = StopTracker(stop_budget_from(handle.data))
+            while not status.state.final:
+                if (
+                    window := ending_window(status, tracker.window_grace_s(status.control), asked)
+                ) is not None:
                     return status.model_copy(
                         update={"message": stopping_line(window, status.control)}
                     )
+                if tracker.overrun(status):
+                    break
                 await asyncio.sleep(2.0)
                 status = await self.status(handle)
         except Refusal:
             return await self.cancel(handle)
         if status.state.final:
             return status
-        if (window := ending_window(status, STOP_WAIT_S, asked)) is not None:
+        if (
+            window := ending_window(status, tracker.window_grace_s(status.control), asked)
+        ) is not None:
             return status.model_copy(update={"message": stopping_line(window, status.control)})
         return await self.cancel(handle)
 

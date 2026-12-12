@@ -445,12 +445,7 @@ def ending(
     card = sentence
     if output:
         sentence += f" {_output_said(output)}"
-    if (
-        how == "failed"
-        and unfinished is None
-        and status.message
-        and status.message not in sentence
-    ):
+    if how == "failed" and unfinished is None and status.message and status.message not in sentence:
         said = status.message
         record = f" JARVIS's record of it: {said}{'' if said.endswith(_ENDS) else '.'}"
         sentence += record
