@@ -275,6 +275,67 @@ def accounted_end(native_id: str | None, state: str) -> dict[str, Any]:
     )
 
 
+def unfinished_application(
+    status: JobStatus, recorded: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Typed evidence when an application exited 0 without printing its declared completion line."""
+    application = _dict((status.outcomes or {}).get("application"))
+    evidence = _dict(application.get("evidence"))
+    nested = _dict(evidence.get("unfinished"))
+    if (
+        application.get("state") == "unfinished"
+        or evidence.get("completion_signal") == "missing_done_pattern"
+    ):
+        last_step = nested.get("last_step")
+        if last_step is None:
+            last_step = evidence.get("current")
+        total = nested.get("total")
+        if total is None:
+            total = evidence.get("total")
+        raw_tail: Any = evidence.get("log_tail") or nested.get("log_tail") or []
+        tail = [str(line).strip() for line in cast(list[Any], raw_tail) if str(line).strip()]
+        rc = evidence.get("return_code")
+        if rc is None:
+            rc = nested.get("return_code", 0)
+        return {
+            "package": str(
+                evidence.get("package_name")
+                or application.get("failed_package")
+                or evidence.get("package_id")
+                or ""
+            )
+            or None,
+            "return_code": _code(rc) if _code(rc) is not None else 0,
+            "last_step": last_step,
+            "total": total,
+            "unit": nested.get("unit") or evidence.get("unit"),
+            "done_pattern_declared": True,
+            "done_matched": False,
+            "log_tail": tail,
+            "said": evidence.get("message") if isinstance(evidence.get("message"), str) else None,
+        }
+    progress = status.progress.model_dump(mode="json") if status.progress else dict(recorded or {})
+    data = _dict(progress.get("data"))
+    meta = _dict(data.get("metadata"))
+    if data.get("state") == "failed" and meta.get("completion_signal") == "missing_done_pattern":
+        nested = _dict(meta.get("unfinished"))
+        raw_tail: Any = nested.get("log_tail") or []
+        tail = [str(line).strip() for line in cast(list[Any], raw_tail) if str(line).strip()]
+        rc = meta.get("return_code", nested.get("return_code", 0))
+        return {
+            "package": str(data.get("package") or "") or None,
+            "return_code": _code(rc) if _code(rc) is not None else 0,
+            "last_step": nested.get("last_step", data.get("current")),
+            "total": nested.get("total", data.get("total")),
+            "unit": nested.get("unit") or data.get("unit"),
+            "done_pattern_declared": True,
+            "done_matched": False,
+            "log_tail": tail,
+            "said": progress.get("message") if isinstance(progress.get("message"), str) else None,
+        }
+    return None
+
+
 def failed_step(
     status: JobStatus, recorded: Mapping[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -290,12 +351,19 @@ def failed_step(
     progress = status.progress.model_dump(mode="json") if status.progress else dict(recorded or {})
     data = _dict(progress.get("data"))
     application = _dict((status.outcomes or {}).get("application"))
-    package = application.get("failed_package") if application.get("state") == "failed" else None
+    package = (
+        application.get("failed_package")
+        if application.get("state") in ("failed", "unfinished")
+        else None
+    )
     said: str | None = None
     if data.get("state") == "failed":
         package = package or data.get("package")
         message = progress.get("message")
         said = message if isinstance(message, str) and message else None
+    elif application.get("state") == "unfinished":
+        ev_msg = _dict(application.get("evidence")).get("message")
+        said = ev_msg if isinstance(ev_msg, str) and ev_msg else None
     if not package and not said:
         return None
     return {"package": str(package) if package else None, "said": said}
@@ -344,6 +412,7 @@ def ending(
     cancelled = status.state == JobState.CANCELLED or cause == "cancelled"
     fault: str | None = None
     how: How
+    unfinished = unfinished_application(status, recorded_progress)
     if cause == "time_limit" or (
         not (requested or asked) and _hit_time_limit(status, termination, logs, time_limit_s)
     ):
@@ -353,33 +422,52 @@ def ending(
         how = "failed" if fault else "stopped"
     elif cancelled:
         how = "cancelled"
+    elif unfinished is not None:
+        how = "failed"
     elif status.state == JobState.COMPLETED and not cause:
         how = "completed"
     else:
         how = "failed"
     stopped = _dict(control.get("stopped")) if how == "stopped" or fault else {}
-    sentence = _sentence(how, status, requested, asked, scheduler, termination, stopped, fault)
+    sentence = _sentence(
+        how, status, requested, asked, scheduler, termination, stopped, fault, unfinished
+    )
     step = (
         failed_step(status, recorded_progress)
         if how in ("failed", "stopped") and not fault
         else None
     )
     output = _streams(logs) if how == "failed" else {}
-    if step is not None and how == "failed":
+    if step is not None and how == "failed" and unfinished is None:
         sentence += f" {_step_said(step)}"
-    elif step is not None:
+    elif step is not None and how == "stopped":
         sentence += f" {_step_said(step).replace('Its step', 'As it stopped, its step', 1)}"
     card = sentence
     if output:
         sentence += f" {_output_said(output)}"
-    if how == "failed" and status.message and status.message not in sentence:
+    if (
+        how == "failed"
+        and unfinished is None
+        and status.message
+        and status.message not in sentence
+    ):
         said = status.message
         record = f" JARVIS's record of it: {said}{'' if said.endswith(_ENDS) else '.'}"
         sentence += record
         card += record
-    headline = "did not stop cleanly" if fault else HEADLINES[how]
+    if fault:
+        headline = "did not stop cleanly"
+    elif unfinished is not None and how == "failed":
+        headline = "stopped early without finishing"
+    else:
+        headline = HEADLINES[how]
     if how == "stopped" and _code(termination.get("child_return_code")) not in (None, 0):
         headline = "stopped on request"
+    app_exit = (
+        unfinished["return_code"]
+        if unfinished is not None and how == "failed"
+        else _code(termination.get("child_return_code"))
+    )
     return {
         "how": how,
         "headline": headline,
@@ -389,8 +477,9 @@ def ending(
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
         "exit_code": None if how == "time_limit" else status.exit_code,
-        "application_exit_code": _code(termination.get("child_return_code")),
+        "application_exit_code": app_exit,
         "failed_step": step,
+        "unfinished": unfinished if how == "failed" else None,
         "stop_fault": fault,
         "output": output or None,
     }
@@ -476,6 +565,34 @@ def _step_said(step: Mapping[str, Any]) -> str:
     return line + (f": {str(step['said']).rstrip('.')}." if step.get("said") else ".")
 
 
+def _unfinished_said(unfinished: Mapping[str, Any]) -> str:
+    """Describe an exit-0 unfinished run in plain words, quoting the program's last lines."""
+    who = unfinished.get("package") or "the application"
+    rc = unfinished.get("return_code", 0)
+    last_step = unfinished.get("last_step")
+    total = unfinished.get("total")
+    unit = unfinished.get("unit")
+    reached = ""
+    if last_step is not None:
+        of_total = f" of {_amount(total)}" if total is not None else ""
+        count_for_unit = total if total is not None else last_step
+        unit_str = str(unit) if unit else ""
+        if unit_str and count_for_unit != 1 and not unit_str.endswith("s"):
+            unit_str = f"{unit_str}s"
+        unit_text = f" {unit_str}" if unit_str else ""
+        reached = f" after reaching {_amount(last_step)}{of_total}{unit_text}"
+    line = (
+        f"It stopped early without finishing: {who} exited with status {rc}{reached}, "
+        "and its declared completion line never printed."
+    )
+    raw_tail: Any = unfinished.get("log_tail") or []
+    tail = [str(item).strip() for item in cast(list[Any], raw_tail) if str(item).strip()]
+    if tail:
+        quoted = "; ".join(f'"{entry}"' for entry in tail[-3:])
+        line += f" Last lines from the program: {quoted}."
+    return line
+
+
 def _sentence(
     how: How,
     status: JobStatus,
@@ -485,6 +602,7 @@ def _sentence(
     termination: Mapping[str, Any],
     stopped: Mapping[str, Any] | None = None,
     fault: str | None = None,
+    unfinished: Mapping[str, Any] | None = None,
 ) -> str:
     said = _scheduler_said(scheduler)
     code = status.exit_code
@@ -538,7 +656,11 @@ def _sentence(
     elif how == "cancelled":
         parts.append(f"It was cancelled from outside: {said or 'the scheduler cancelled it'}.")
     elif how == "failed":
-        if said and scheduler and scheduler.get("cause"):
+        if unfinished is not None:
+            parts.append(_unfinished_said(unfinished))
+            if said:
+                parts.append(f"{said}.")
+        elif said and scheduler and scheduler.get("cause"):
             parts.append(f"It failed: {said}.")
         else:
             parts.append(f"It failed with exit code {code}." if code is not None else "It failed.")
