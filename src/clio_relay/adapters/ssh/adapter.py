@@ -23,7 +23,6 @@ from clio_relay.adapters.base import (
     SiteInfo,
     Verb,
 )
-from clio_relay.adapters.hooks import Charge
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.adapters.ssh.config import SshConfig
 from clio_relay.adapters.ssh.files import SshFileAccess
@@ -39,7 +38,6 @@ from clio_relay.jobs.handles import (
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.quoting import quoted
-from clio_relay.site import pricing
 from clio_relay.site.jobs import SiteJobs
 from clio_relay.site.settings import SiteSettings
 from clio_relay.site_prune import (
@@ -165,10 +163,6 @@ class SshAdapter(BaseAdapter[SshConfig]):
 
     async def look(self) -> SiteInfo:
         return await self.site.look(address=self.config.ssh_profile, verbs=self.implements)
-
-    async def price(self, spec: JobSpec) -> Charge:
-        """Return the most ``spec`` may use, in node-hours (RL25)."""
-        return pricing.charge(self.context.site_id, spec)
 
     async def run(self, spec: JobSpec, *, operation_id: str) -> JobHandle:
         return cast(JobHandle, await self.site.submit(spec, operation_id, mode="submit"))

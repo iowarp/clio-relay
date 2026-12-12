@@ -33,14 +33,10 @@ def _duration(seconds: float) -> str:
     return f"{hours} h" if rest == 0 else f"{hours} h {rest} min"
 
 
-def node_hours_text(value: float) -> str:
-    """Say a node-hour count the way a person reads it: ``1 node-hour``, ``about 0.17 node-hours``.
-
-    Two significant digits under one, one decimal under ten, whole numbers above;
-    a rounded count says "about".
-    """
+def _hours_text(value: float, unit: str) -> str:
+    """Say an hour count the way a person reads it: ``1 node-hour``, ``about 0.17 core-hours``."""
     if 0 < value < 0.01:
-        return "under 0.01 node-hours"
+        return f"under 0.01 {unit}s"
     if value >= 10:
         shown = f"{round(value):d}"
     elif value >= 1:
@@ -48,15 +44,47 @@ def node_hours_text(value: float) -> str:
     else:
         shown = f"{value:.2g}"
     about = "" if math.isclose(float(shown), value, rel_tol=1e-9) else "about "
-    return f"{about}{shown} node-hour{'' if shown == '1' else 's'}"
+    return f"{about}{shown} {unit}{'' if shown == '1' else 's'}"
+
+
+def node_hours_text(value: float) -> str:
+    """Say a node-hour count the way a person reads it: ``1 node-hour``, ``about 0.17 node-hours``.
+
+    Two significant digits under one, one decimal under ten, whole numbers above;
+    a rounded count says "about".
+    """
+    return _hours_text(value, "node-hour")
 
 
 def cost_text(charge: Charge) -> str | None:
     """Say a job's most use in words: ``up to 10 min on 1 node (about 0.17 node-hours)``."""
     if charge.walltime_s is None or charge.node_hours is None:
         return None
+    duration = _duration(charge.walltime_s)
+    if (
+        charge.unit == "core-hours"
+        and charge.amount is not None
+        and charge.cores_claimed is not None
+        and not charge.upper_bound
+    ):
+        if charge.cores_per_node is not None:
+            total = charge.nodes * charge.cores_per_node
+            where = f"{charge.cores_claimed} of {total} cores"
+            if charge.nodes > 1:
+                where += f" across {_plural(charge.nodes, 'node')}"
+        else:
+            where = _plural(charge.cores_claimed, "core")
+        return (
+            f"up to {duration} on {where} "
+            f"({_hours_text(charge.amount, 'core-hour')}, {node_hours_text(charge.node_hours)})"
+        )
     nodes = _plural(charge.nodes, "node")
-    return f"up to {_duration(charge.walltime_s)} on {nodes} ({node_hours_text(charge.node_hours)})"
+    if charge.upper_bound:
+        return (
+            f"up to {duration} on {nodes} "
+            f"({node_hours_text(charge.node_hours)}, whole-node upper bound)"
+        )
+    return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
 
 
 def _plural(count: int, word: str) -> str:
@@ -160,9 +188,23 @@ def approval_message(
         walltime = "- Walltime: none set, so the scheduler's default limit applies"
     else:
         walltime = f"- Walltime: {_duration(charge.walltime_s)}"
-        if charge.node_hours is not None:
+        if charge.unit == "core-hours" and charge.amount is not None:
+            walltime += f", up to {_hours_text(charge.amount, 'core-hour')}"
+            if charge.node_hours is not None:
+                if charge.upper_bound:
+                    walltime += (
+                        f" (at most {node_hours_text(charge.node_hours)}, whole-node upper bound; "
+                        "the resource graph does not say how many cores per node)"
+                    )
+                else:
+                    walltime += f" ({node_hours_text(charge.node_hours)}) in all"
+        elif charge.node_hours is not None:
             walltime += f", up to {node_hours_text(charge.node_hours)} in all"
-    if charge.amount is not None and charge.unit != "node-hours":
+            if charge.upper_bound:
+                walltime += (
+                    " (whole-node upper bound; the resource graph does not say how this site bills)"
+                )
+    if charge.amount is not None and charge.unit not in ("node-hours", "core-hours"):
         walltime += f"; up to {charge.amount:g} {charge.unit}"
     queue = f"- Queue: {charge.queue or 'the scheduler default'}"
     if charge.account:

@@ -489,14 +489,30 @@ def _took(seconds: float) -> str:
 
 
 def _spent(record: OperationRecord) -> str:
-    """What a running job has held so far: its time, nodes and node-hours."""
+    """What a running job has held so far: its time, nodes/cores and billed hours."""
     elapsed, nodes = job_card.held_for(record)
     if elapsed is None:
         return ""
-    on = f" on {nodes} node{'' if nodes == 1 else 's'}" if nodes else ""
-    hours = (nodes or 0) * elapsed / 3600
-    used = f", {hours:.1f} node-hours so far" if hours >= 1 else f", {hours:.2f} node-hours so far"
-    used = used if nodes else ""
+    raw_charge = (record.result or {}).get("charge")
+    charge = Charge.model_validate(raw_charge) if isinstance(raw_charge, dict) else None
+    if (
+        charge is not None
+        and charge.billing == "per_core"
+        and charge.cores_claimed
+        and charge.cores_per_node
+    ):
+        on = f" on {charge.cores_claimed} core{'' if charge.cores_claimed == 1 else 's'}"
+        hours = (charge.cores_claimed / charge.cores_per_node) * elapsed / 3600
+        used = (
+            f", {hours:.1f} node-hours so far" if hours >= 1 else f", {hours:.2f} node-hours so far"
+        )
+    else:
+        on = f" on {nodes} node{'' if nodes == 1 else 's'}" if nodes else ""
+        hours = (nodes or 0) * elapsed / 3600
+        used = (
+            f", {hours:.1f} node-hours so far" if hours >= 1 else f", {hours:.2f} node-hours so far"
+        )
+        used = used if nodes else ""
     return (
         f" It has run for {_took(elapsed)}{on}{used}; ending it now gives none of that back, "
         "and results it has not written yet are lost."
