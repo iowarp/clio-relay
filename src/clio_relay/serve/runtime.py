@@ -32,6 +32,7 @@ from clio_relay.jobs.handles import (
 from clio_relay.jobs.records import OperationRecord, OperationState, RecordStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason, answer_lost
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.jobs.stopping import StopTracker, stop_budget_from, stop_phase_line
 from clio_relay.login_load import light_argv
 from clio_relay.serve import binding, planning
 from clio_relay.serve import config as serve_settings
@@ -250,6 +251,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             await self._request_stop(plan, adapter, handle)
         grace = plan.site_serve.stop_grace_s + STOP_MARGIN_S
         started = time.monotonic()
+        tracker = (
+            StopTracker(stop_budget_from(handle.data), started_at=started)
+            if handle.data.get("mode") == "jarvis"
+            else None
+        )
         last_cancel = 0.0
         delay = 1.0
         while True:
@@ -259,18 +265,22 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 status = await adapter.status(handle)
                 if status.state.final:
                     return await self._finish(plan, adapter, status)
-                if (window := ending_window(status, grace, asked)) is not None:
-                    # JARVIS waits for the application and ends it after its window;
-                    # a cancel now would cut the clean end the package asked for.
+                win_grace = tracker.window_grace_s(status.control) if tracker else grace
+                if (window := ending_window(status, win_grace, asked)) is not None:
                     self.notes[plan.operation_id] = stopping_line(window, status.control)
                     return status.model_copy(update={"message": self.notes[plan.operation_id]})
-            waited = time.monotonic() - started
-            if waited > grace and time.monotonic() - last_cancel > CANCEL_RETRY_S:
-                last_cancel = time.monotonic()
+                if tracker is not None:
+                    self.notes[plan.operation_id] = stop_phase_line(status.control)
+            now = time.monotonic()
+            over = tracker.overrun(status, now) if tracker else (now - started) > grace
+            if over and now - last_cancel > CANCEL_RETRY_S:
+                last_cancel = now
                 plan.cancel_sent = True
                 self._save(plan)
                 self.notes[plan.operation_id] = (
-                    f"the service did not stop within {int(grace)} s; cancelling its job"
+                    "the service's stop overran its budget; cancelling its job"
+                    if tracker
+                    else f"the service did not stop within {int(grace)} s; cancelling its job"
                 )
                 logger.warning("service %s: %s", plan.operation_id, self.notes[plan.operation_id])
                 with contextlib.suppress(Refusal):

@@ -8,12 +8,12 @@ from typing import Any, cast
 
 import pytest
 
-from clio_relay.adapters import base
 from clio_relay.adapters.base import AdapterContext
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.jobs.stopping import StopBudget, StopTracker, stop_phase, stop_phase_line
 from clio_relay.surface import confirm
 from clio_relay.testing.fixture_adapter import FixtureAdapter, FixtureConfig
 
@@ -71,9 +71,80 @@ def test_a_stop_that_fails_or_never_ends_is_cancelled(
         return JobStatus(state=JobState.RUNNING)
 
     seen = _adapter(tmp_path, monkeypatch, stop)
-    monkeypatch.setattr(base, "STOP_WAIT_S", 0.0)
-    assert asyncio.run(seen["adapter"].end(HANDLE)).state == JobState.CANCELLED
+    zero_budget = JobHandle(
+        adapter="fixture",
+        native_id="7",
+        data={
+            "mode": "jarvis",
+            "stop_budget": {"stop_timeout": 0, "stop_wait": 0, "stop_grace": 0},
+        },
+    )
+    assert asyncio.run(seen["adapter"].end(zero_budget)).state == JobState.CANCELLED
     assert seen["cancelled"] == 1
+
+
+def test_stop_tracker_follows_jarvis_phases_and_overruns_bounded_fallback() -> None:
+    budget = StopBudget(stop_timeout=60, stop_wait=120, stop_grace=20)
+    tracker = StopTracker(budget, started_at=1000.0)
+    unseen = JobStatus(state=JobState.RUNNING, control={"stop_request": {"status": "accepted"}})
+    # Bounded fallback derived from budget (60 + 20 = 80 s) when JARVIS never sees the request.
+    assert not tracker.overrun(unseen, now=1079.0)
+    assert tracker.overrun(unseen, now=1080.0)
+
+    # Advancing through phases resets the phase timer; compute-node clock skew never matters.
+    tracker = StopTracker(budget, started_at=1000.0)
+    received = JobStatus(
+        state=JobState.RUNNING,
+        control={
+            "stop_request": {"status": "accepted"},
+            "termination": {"reason": "stop_request", "received_at": "1970-01-01T00:01:00Z"},
+        },
+    )
+    assert not tracker.overrun(received, now=1050.0)
+    assert tracker.phase == "received"
+    assert not tracker.overrun(received, now=1129.0)
+    # Stale read without termination does not regress phase or trigger unseen fallback.
+    assert not tracker.overrun(unseen, now=1129.5)
+    assert tracker.phase == "received"
+
+    stop_ended = JobStatus(
+        state=JobState.RUNNING,
+        control={
+            "stop_request": {"status": "accepted"},
+            "termination": {
+                "reason": "stop_request",
+                "received_at": "1970-01-01T00:01:00Z",
+                "stop_ended_at": "1970-01-01T00:01:55Z",
+                "stop_return_code": 0,
+            },
+        },
+    )
+    assert not tracker.overrun(stop_ended, now=1125.0)
+    assert tracker.phase == "stop_ended"
+    # Total elapsed (295 s) exceeds unseen fallback and old 120 s constant,
+    # while staying within stop_wait + signal.
+    assert not tracker.overrun(stop_ended, now=1295.0)
+    assert tracker.overrun(stop_ended, now=1305.0)
+
+    stopped = JobStatus(
+        state=JobState.RUNNING,
+        control={
+            "stop_request": {"status": "accepted"},
+            "termination": {
+                "reason": "stop_request",
+                "received_at": "1970-01-01T00:01:00Z",
+                "stop_ended_at": "1970-01-01T00:01:55Z",
+                "stop_return_code": 0,
+                "child_ended": "on_its_own",
+                "stopped_at": "1970-01-01T00:02:10Z",
+            },
+        },
+    )
+    assert stop_phase(stopped.control) == "stopped"
+    assert "application ended on its own" in stop_phase_line(stopped.control)
+    assert "running ppl stop" in stop_phase_line(received.control)
+    assert "finished ppl stop (exit 0)" in stop_phase_line(stop_ended.control)
+    assert "waiting for JARVIS to see it" in stop_phase_line(unseen.control)
 
 
 def test_a_pilot_is_covered_by_its_approval_as_a_run_or_a_served_job() -> None:
