@@ -29,7 +29,7 @@ from clio_relay.jobs.handles import (
     JobStatus,
     utc_now,
 )
-from clio_relay.jobs.records import OperationRecord, RecordStore
+from clio_relay.jobs.records import OperationRecord, OperationState, RecordStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason, answer_lost
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.login_load import light_argv
@@ -87,6 +87,7 @@ STOP_MARGIN_S = 30.0
 CANCEL_RETRY_S = 60.0
 FOLLOW_FIRST_S = 1.0
 FOLLOW_MAX_S = 5.0
+FOLLOW_QUEUED_MAX_S = 10.0
 FRESH_S = 60.0
 """How old the follower's latest look may be for a status call to answer with it."""
 _runtime: ServeRuntime | None = None
@@ -205,13 +206,16 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 )
                 return status.model_copy(update={"message": note}), None
             if status.state != JobState.RUNNING:
-                return status, None
-            if await self._idle(plan, adapter, handle):
+                need_follow = status.state == JobState.QUEUED
+                result_status, endpoint = status, None
+            elif await self._idle(plan, adapter, handle):
                 return status.model_copy(update={"message": self.notes[plan.operation_id]}), None
-            status, endpoint = await self._running(plan, adapter, status)
-        if endpoint is None:
-            self._follow(plan, adapter, handle, status)
-        return status, endpoint
+            else:
+                need_follow = True
+                result_status, endpoint = await self._running(plan, adapter, status)
+        if endpoint is None and need_follow:
+            self._follow(plan, adapter, handle, result_status)
+        return result_status, endpoint
 
     async def stop(self, site: Any, adapter: Any, record: OperationRecord) -> JobStatus:
         """Close the desktop port, then stop the service with its grace period."""
@@ -667,9 +671,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             else:
                 raw = await self._read(plan, adapter, "ready.json")
             if raw is None:
-                log = await self._read(plan, adapter, "service.log", tail=LOG_TAIL)
+                log, problem = await asyncio.gather(
+                    self._read(plan, adapter, "service.log", tail=LOG_TAIL),
+                    self._frpc_problem(plan, adapter),
+                )
                 line = last_line(plan, log)
-                problem = await self._frpc_problem(plan, adapter)
                 message = "starting: waiting for the service's ports to answer"
                 if unknown:
                     message = "starting: waiting for JARVIS to report the port the service bound"
@@ -705,6 +711,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             if error:
                 message += f". Forward: {redact(plan, error)}"
             return status.model_copy(update={"message": message}), None
+        link = forward.path()
+        if link.state != "up":
+            note = redact(plan, link.note)
+            message = f"the service is up; waiting for the {link.requested} link ({note})"
+            return status.model_copy(update={"message": message}), None
         notes: list[str] = []
         mount_note = await self._mount(plan)
         if mount_note:
@@ -716,7 +727,6 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 "the desktop forward ends with this process, because the host holds "
                 "every process the app starts; the next process starts it again"
             )
-        link = forward.path()
         shown = link.requested == "xtcp" or (link.event is not None and link.state != "up")
         notes += [redact(plan, link.note)] if shown else []
         extra = self.notes.get(plan.operation_id)
@@ -726,6 +736,26 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         command = self.connect_command(plan)
         endpoint = plan.endpoint(note=message, connect_command=command, link=link)
         return status.model_copy(update={"message": message}), endpoint
+
+    def _record_ready(self, plan: ServePlan, status: JobStatus, endpoint: Endpoint) -> None:
+        """Persist endpoint and ready state on the operation record from the follower."""
+        from clio_relay.surface.endpoints import public_endpoint
+
+        with self.records.locked(plan.operation_id):
+            record = self.records.get(plan.operation_id)
+            if record is None or record.state.final:
+                return
+            result = dict(record.result or {})
+            result["observed_at"] = status.observed_at.isoformat()
+            if status.native_state is not None:
+                result["native_state"] = status.native_state
+            if status.message is not None:
+                result["message"] = status.message
+            result["endpoint"] = public_endpoint(endpoint)
+            result.setdefault("ready_at", status.observed_at.isoformat())
+            record.move(OperationState.RUNNING, status.message or "the service is ready")
+            record.result = result
+            self.records.put(plan.operation_id, record)
 
     def _following(self, plan: ServePlan) -> JobStatus | None:
         """The follower's fresh latest look at a service coming up, so a task poll does not
@@ -742,11 +772,12 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         return seen[1]
 
     def _follow(self, plan: ServePlan, adapter: Any, handle: JobHandle, status: JobStatus) -> None:
-        """Keep bringing a running service up until it is served, with no client poll.
+        """Keep bringing a queued or running service up until it is served, with no client poll.
 
         A client may stop polling once the task says the service is running and wait
-        for ``tools/list_changed`` instead; this binds the desktop port and mounts an
-        MCP server for it.
+        for ``tools/list_changed`` instead; this adopts JARVIS-reported ports as soon
+        as the job runs, binds the desktop port once the link is up, persists readiness
+        on the operation record, and mounts an MCP server for it.
         """
         if plan.operation_id in self._followers:
             return
@@ -754,19 +785,30 @@ class ServeRuntime(ForwardCare, ForwardOwning):
 
         async def follow() -> None:
             delay = FOLLOW_FIRST_S
+            was_queued = status.state == JobState.QUEUED
             try:
                 while plan.final is None and plan.stop_requested_at is None:
                     await asyncio.sleep(delay)
-                    delay = min(delay * 1.5, FOLLOW_MAX_S)
+                    cap = FOLLOW_QUEUED_MAX_S if was_queued else FOLLOW_MAX_S
+                    delay = min(delay * 1.5, cap)
                     try:
                         async with self._lock(plan.operation_id):
                             if plan.final is not None or plan.stop_requested_at is not None:
                                 return
                             current = await adapter.status(handle)
-                            if current.state != JobState.RUNNING:
+                            if current.state.final:
                                 return
+                            if current.state != JobState.RUNNING:
+                                was_queued = True
+                                self._latest[plan.operation_id] = (time.monotonic(), current)
+                                continue
+                            if was_queued:
+                                was_queued = False
+                                delay = FOLLOW_FIRST_S
                             seen, endpoint = await self._running(plan, adapter, current)
                             self._latest[plan.operation_id] = (time.monotonic(), seen)
+                            if endpoint is not None:
+                                self._record_ready(plan, seen, endpoint)
                         if endpoint is not None or plan.forward_error is not None:
                             return
                     except Exception:
