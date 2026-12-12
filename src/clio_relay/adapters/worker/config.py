@@ -279,6 +279,12 @@ class WorkerLink(BaseModel):
     # The relay code that placed the worker (``link.relay_code``). Another, or none from
     # a relay before it, places the worker again, so a release runs its own worker code.
     placed_by: str | None = None
+    # The relay home (resolved ``state_dir``) that owns this link. A copied home sees
+    # another home's path and refuses instead of taking over or replacing its worker.
+    owner_home: str | None = None
+    # ``relay_code`` hashes this home already replaced, so a stale process with the same
+    # version label cannot replace a newer build back in a loop.
+    replaced_codes: tuple[str, ...] = ()
 
     @field_validator("link_mode", mode="before")
     @classmethod

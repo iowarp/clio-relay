@@ -324,7 +324,18 @@ class SiteJobs(SiteLogin):
             status_command = shlex.join(executor.get_status_command([handle.native_id]))
             if scheduler == "slurm":
                 accounting_command = shlex.join(
-                    ["sacct", "-X", "-n", "-P", "-j", handle.native_id, "-o", "State,ExitCode"]
+                    [
+                        "env",
+                        "TZ=UTC",
+                        "sacct",
+                        "-X",
+                        "-n",
+                        "-P",
+                        "-j",
+                        handle.native_id,
+                        "-o",
+                        "State,ExitCode,End",
+                    ]
                 )
         text = await self.sh(
             scripts.status_script(

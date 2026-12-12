@@ -61,7 +61,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name, step_software
 from clio_relay.surface import last_known
-from clio_relay.surface.card_clocks import clock_of, clocks, started_on
+from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
 
 if TYPE_CHECKING:
@@ -115,6 +115,10 @@ def _phase(record: OperationRecord) -> str:
 
 
 def _outcome(record: OperationRecord) -> str | None:
+    if record.state.final:
+        end = (record.result or {}).get("end")
+        if isinstance(end, dict) and cast(dict[str, Any], end).get("how") == "time_limit":
+            return "time_limit"
     if record.state == OperationState.COMPLETED:
         return "succeeded" if record.exit_code in (0, None) else "failed"
     if record.state == OperationState.FAILED:
@@ -155,7 +159,11 @@ def _state(record: OperationRecord, outcome: str | None, *, service: bool) -> st
         return "waiting"
     if phase == "running":
         return "starting" if service and not service_ready(record) else "running"
-    return {"succeeded": "done", "failed": "failed"}.get(outcome or "", "cancelled")
+    return {
+        "succeeded": "done",
+        "failed": "failed",
+        "time_limit": "time_limit",
+    }.get(outcome or "", "cancelled")
 
 
 def _job(record: OperationRecord) -> JobSpec | None:
@@ -316,8 +324,8 @@ def _planned(
         current = str(line.get("state") or state) if line else state
         if (
             line
-            and state in ("done", "failed", "cancelled")
-            and current not in jarvis_plan.TERMINAL
+            and state in ("done", "failed", "cancelled", "time_limit")
+            and current not in (*jarvis_plan.TERMINAL, "time_limit")
         ):
             current = state
         hosts = cast(list[str], (line or {}).get("hosts") or [])
@@ -639,7 +647,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     state = _state(record, outcome, service=record.kind == "serve")
     queue = cast(dict[str, Any], (record.result or {}).get("queue") or {})
     began, began_on = started_on(record)
-    ended = record.history[-1].at if record.state.final and record.history else None
+    ended, ended_clock = ended_on(record)
     bound = (record.result or {}).get("bound_ended_at") if record.kind == "serve" else None
     site = _site(service, record.site)
     walltime = charge.walltime_s if charge else None
@@ -686,7 +694,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
             str(site.get("label") or record.site),
             {
                 "started_at": (began, began_on),
-                "ended_at": (ended, ("here", None)),
+                "ended_at": (ended, ended_clock),
                 "bound_ended_at": (bound, ("here", None)),
             },
         ),
