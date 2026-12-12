@@ -124,11 +124,25 @@ def _outcome(record: OperationRecord) -> str | None:
 
 
 def _end(record: OperationRecord) -> dict[str, Any] | None:
-    """How the job ended (``how``, ``headline``, ``sentence``), once it has."""
-    end = cast(dict[str, Any], (record.result or {}).get("end") or {})
+    """How the job ended (``how``, ``headline``, ``sentence``), once it has.
+
+    A failed job's ``output`` is the start and end of its own stdout and stderr,
+    each with its whole file's path: the application's words, unpicked, from the
+    windows kept under ``result.logs``.
+    """
+    result = record.result or {}
+    end = cast(dict[str, Any], result.get("end") or {})
     if not record.state.final or not end:
         return None
-    return {key: end.get(key) for key in ("how", "headline", "sentence")}
+    found = {key: end.get(key) for key in ("how", "headline", "sentence")}
+    logs = cast(dict[str, Any], result.get("logs") or {})
+    keys = ("path", "size", "head", "head_to", "from", "text")
+    found["output"] = {
+        stream: {key: logs[stream][key] for key in keys if key in logs[stream]}
+        for stream in cast(dict[str, Any], end.get("output") or {})
+        if isinstance(logs.get(stream), dict)
+    } or None
+    return found
 
 
 def _state(record: OperationRecord, outcome: str | None, *, service: bool) -> str:
@@ -405,25 +419,46 @@ def _when(value: object) -> datetime | None:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
+LOCAL_CLOCK = endings.LOCAL_CLOCK
+"""Where relay's own times are read: the request to end a job, ``ended_at``,
+``bound_ended_at``."""
+
+
 def started(record: OperationRecord) -> datetime | None:
-    """When the job itself started, not the operation.
+    """When the job itself started, not the operation (:func:`started_on`)."""
+    return started_on(record)[0]
+
+
+Clock = tuple[str | None, str | None]
+"""A time's clock: its kind (``scheduler``, ``compute_node``, ``here``) and its host."""
+
+
+def started_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
+    """When the job itself started, and the clock that time was read on.
 
     The scheduler's start for this job, as its adapter reported it (``started_at``
-    in the result, set only for the handle's own job id), comes first;
-    then the first state JARVIS wrote from inside the allocation (a component
-    line with hosts); then the start of relay's latest running stretch, after
-    any install job or requeue before it.
+    in the result, set only for the handle's own job id), comes first, on the
+    scheduler's clock (``scheduler``); then the first state JARVIS wrote from
+    inside the allocation (a component line with hosts), on the clock of the host
+    that wrote it (``compute_node``, the line's ``clock``); then the start of
+    relay's latest running stretch, after any install job or requeue before it,
+    on this computer's (``here``).
     """
     result = record.result or {}
     found = _when(result.get("started_at"))
     if found is not None:
-        return found
+        return found, ("scheduler", None)
     lines = cast(list[dict[str, Any]], result.get("components") or [])
-    inside = [at for line in lines if line.get("hosts") and (at := _when(line.get("at")))]
+    inside = [
+        (at, line.get("clock"))
+        for line in lines
+        if line.get("hosts") and (at := _when(line.get("at")))
+    ]
     if inside:
-        return min(inside)
+        at, host = min(inside, key=lambda item: item[0])
+        return at, ("compute_node", host if isinstance(host, str) and host else None)
     if record.handle is None:
-        return None
+        return None, (None, None)
     running: datetime | None = None
     for change in record.history:
         if change.state == OperationState.RUNNING:
@@ -431,7 +466,31 @@ def started(record: OperationRecord) -> datetime | None:
         elif not change.state.final:
             # Waiting again (an install job before it, a requeue): a later stretch counts.
             running = None
-    return running
+    return running, ("here" if running else None, None)
+
+
+def clock_of(site_label: str, clock: Clock) -> dict[str, str] | None:
+    """Name a time's clock for the person: whose clock wrote it."""
+    kind, host = clock
+    if kind is None:
+        return None
+    if kind == "scheduler":
+        label = f"{site_label}'s scheduler clock"
+    elif kind == "compute_node":
+        label = f"{host}'s clock" if host else "the compute node's clock"
+    else:
+        label = LOCAL_CLOCK
+    return {"clock": kind, "label": label} | ({"host": host} if host else {})
+
+
+def _clocks(site_label: str, times: dict[str, tuple[object, Clock]]) -> dict[str, dict[str, str]]:
+    """Name the clock each of the card's times was read on, for the times it has.
+
+    The site's clocks and this computer's can be seconds or minutes apart, so a
+    card never sets two times side by side without saying whose each is.
+    """
+    named = {key: clock_of(site_label, clock) for key, (value, clock) in times.items() if value}
+    return {key: found for key, found in named.items() if found}
 
 
 def held_for(record: OperationRecord) -> tuple[float | None, int | None]:
@@ -556,6 +615,7 @@ def _health(
             "reason": "step_failed",
             "message": endings.step_failed_line(step),
             "since": step.get("at"),
+            "clock": clock_of(record.site, ("here", None)),
         }
     failed = [item for item in components if item.get("state") == "failed"]
     if failed:
@@ -565,12 +625,16 @@ def _health(
         }
         first = failed[0]
         said = first.get("reason")
+        line = lines.get(str(first.get("id"))) or {}
         return {
             "state": "failing",
             "reason": "component_failed",
             "message": f"{first.get('label') or first.get('id')} failed"
             + (f": {said}" if said else ""),
-            "since": (lines.get(str(first.get("id"))) or {}).get("at"),
+            "since": line.get("at"),
+            "clock": clock_of(record.site, ("compute_node", line.get("clock")))
+            if line.get("at")
+            else None,
         }
     block = last_known.last_known(result)
     if block is not None:
@@ -580,8 +644,9 @@ def _health(
             "message": last_known.status_line(record.state.value, block, record.updated_at),
             "since": block["unseen_since"],
             "seen_at": block["seen_at"],
+            "clock": clock_of(record.site, ("here", None)),
         }
-    return {"state": "ok", "reason": None, "message": None, "since": None}
+    return {"state": "ok", "reason": None, "message": None, "since": None, "clock": None}
 
 
 def _link(record: OperationRecord) -> dict[str, Any] | None:
@@ -609,8 +674,10 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     outcome = _outcome(record)
     state = _state(record, outcome, service=record.kind == "serve")
     queue = cast(dict[str, Any], (record.result or {}).get("queue") or {})
-    began = started(record)
+    began, began_on = started_on(record)
     ended = record.history[-1].at if record.state.final and record.history else None
+    bound = (record.result or {}).get("bound_ended_at") if record.kind == "serve" else None
+    site = _site(service, record.site)
     walltime = charge.walltime_s if charge else None
     if walltime is None and job is not None and job.attributes.duration is not None:
         walltime = job.attributes.duration.total_seconds()
@@ -634,7 +701,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "revision": int(record.last_change.timestamp() * 1000),
         "updated_at": record.last_change.isoformat(),
         "source": "jarvis" if plan else "relay",
-        "site": _site(service, record.site),
+        "site": site,
         "scheduler": plan.get("scheduler") or _scheduler(service, record),
         "phase": phase,
         "outcome": outcome,
@@ -647,9 +714,15 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "time_limit_s": None if walltime is None else int(walltime),
         "started_at": began.isoformat() if began else None,
         "ended_at": ended.isoformat() if ended else None,
-        "bound_ended_at": (record.result or {}).get("bound_ended_at")
-        if record.kind == "serve"
-        else None,
+        "bound_ended_at": bound,
+        "clocks": _clocks(
+            str(site.get("label") or record.site),
+            {
+                "started_at": (began, began_on),
+                "ended_at": (ended, ("here", None)),
+                "bound_ended_at": (bound, ("here", None)),
+            },
+        ),
         "link": _link(record),
         "queue": (
             {
@@ -750,6 +823,7 @@ def command_snapshot(
         "started_at": None,
         "ended_at": None,
         "bound_ended_at": None,
+        "clocks": {},
         "link": None,
         "queue": None,
         "components": _in_flow_order(components, couplings),

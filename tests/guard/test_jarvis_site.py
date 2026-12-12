@@ -275,10 +275,21 @@ def test_a_failed_step_is_said_in_jarvis_words_while_running_and_at_the_end() ->
     failed = record_status(
         {"state": "failed", "return_code": 1, "error": error, "metadata": {"outcomes": outcomes}}
     )
-    end = endings.ending(failed, None, step.model_dump(mode="json"))
+    logs = {
+        "stdout": {"path": "/run/stdout.log", "size": 26396, "text": "Velocity diverged!"},
+        "stderr": {"path": "/run/stderr.log", "size": 2152, "text": "MPI_ABORT"},
+    }
+    end = endings.ending(failed, None, step.model_dump(mode="json"), logs)
     assert end["failed_step"] == {"package": "fdtd", "said": exited}
-    assert end["sentence"].startswith(f"Its step fdtd failed: {exited}. JARVIS says: {error}.")
-    assert "exit code 1" in end["sentence"]
+    sentence = end["sentence"]
+    assert f"Its step fdtd failed: {exited}." in sentence
+    assert "exit code 1" in sentence.split("Its step")[0]
+    assert "/run/stdout.log and stderr /run/stderr.log" in sentence
+    assert sentence.endswith(f"JARVIS's record of it: {error}.")
+    assert end["output"] == {
+        "stdout": {"path": "/run/stdout.log", "size": 26396},
+        "stderr": {"path": "/run/stderr.log", "size": 2152},
+    }
     assert endings.ending(record_status({"state": "completed"}))["failed_step"] is None
 
 
@@ -347,7 +358,8 @@ def test_a_cancel_reads_as_a_cancel_whatever_the_compute_clock_says() -> None:
     assert end["how"] == "stopped" and end["headline"] == "stopped on request"
     assert end["application_exit_code"] == 1 and end["exit_code"] == 0
     said = end["sentence"]
-    assert said.startswith("It stopped on request: relay asked it to end at")
+    assert said.startswith("It stopped on request: it was cancelled at")
+    assert "2026-12-10T17:13:23Z on this computer's clock" in said
     assert "ended on its own" not in said and "by 2026-12-10T17:11:56Z" not in said
     assert "ended without a signal from JARVIS with code 1, 18 s after the job saw" in said
     assert "copper_qe reached 12 steps." in said
@@ -376,7 +388,7 @@ def test_a_graceful_stop_with_a_clean_exit_reads_ended_cleanly() -> None:
     end = endings.ending(status, {"at": "2026-12-11T21:05:51Z", "why": "cancel"})
     assert end["how"] == "stopped"
     assert end["headline"] == "stopped on request, ended cleanly"
-    assert end["sentence"].startswith("It stopped on request and ended cleanly: relay asked")
+    assert end["sentence"].startswith("It stopped on request and ended cleanly: it was cancelled")
     assert "the scheduler records a normal end (exit 0), not a cancel." in end["sentence"]
 
 

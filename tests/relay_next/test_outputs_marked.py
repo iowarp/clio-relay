@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any, cast
+
 import pytest
 
 from clio_relay.jobs.handles import (
@@ -15,7 +18,13 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
-from clio_relay.surface.outputs import VIEW_PROBLEMS_METADATA, marked_status
+from clio_relay.surface.outputs import (
+    OUTPUT_HEAD_BYTES,
+    VIEW_PROBLEMS_METADATA,
+    marked_status,
+    window,
+)
+from clio_relay.surface.results import logs_text
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
@@ -77,6 +86,37 @@ async def test_a_packages_own_provenance_is_kept() -> None:
         outputs=[OutputRef(name="a", path="/run/a", metadata={PROVENANCE_METADATA: own})],
     )
     assert marked_status(_record(), status).outputs[0].metadata[PROVENANCE_METADATA] == own
+
+
+async def test_a_long_log_shows_its_start_and_end_by_place_alone() -> None:
+    lines = [f"line {n}\n" for n in range(4000)]
+    lines[2] = "Velocity diverged! SIMULATION IS STOPPED!\n"
+    lines[-2] = "MPI_ABORT was invoked on rank 0\n"
+    whole = "".join(lines).encode()
+
+    class Files:
+        async def stat(self, path: str) -> Any:
+            return SimpleNamespace(size=len(whole))
+
+        async def read(self, path: str, *, offset: int, limit: int) -> bytes:
+            return whole[offset : offset + limit]
+
+    class Adapter:
+        implements = frozenset({"files"})
+
+        async def files(self) -> Files:
+            return Files()
+
+    found = await window(cast(Any, Adapter()), "/run/stdout.log")
+    assert found is not None
+    head, tail = found["head"], found["text"]
+    assert head.startswith("line 0\n") and head.endswith("\n")
+    assert "Velocity diverged" in head and "MPI_ABORT" in tail
+    assert found["head_to"] == len(head.encode()) <= OUTPUT_HEAD_BYTES
+    assert whole[found["from"] :].decode() == tail
+    assert tail.startswith("line ")
+    text = logs_text({"stdout": found}, "lab")
+    assert f"offset={found['head_to']}, limit={found['from'] - found['head_to']}" in text
 
 
 async def test_run_outputs_carry_relays_provenance(relay_paths: RelayPaths) -> None:

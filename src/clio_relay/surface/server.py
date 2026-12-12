@@ -531,7 +531,9 @@ class RelayServer:
             record = self.service.operation(operation_id)
         guarded = confirm.guarded_end(self.service, record)
         if (not flagged and not guarded) or record.state.final or confirm.covered_by_run(record):
-            result = record_result(self.service, await self.service.cancel(operation_id))
+            result = record_result(
+                self.service, await self.service.cancel(operation_id), submitted=False
+            )
             if flagged:
                 result.meta = job_card.not_needed(result.meta)
             return result
@@ -548,7 +550,9 @@ class RelayServer:
 
         again = f"call {'serve with stop' if verb == 'stop' else 'run with cancel'} again"
         done = await confirm.with_person(ctx, self.service, call, again=again)
-        return record_result(self.service, done) if isinstance(done, OperationRecord) else done
+        if isinstance(done, OperationRecord):
+            return record_result(self.service, done, submitted=False)
+        return done
 
     def _service_op(self, operation_id: str) -> OperationRecord:
         record = self.service.operation(operation_id)

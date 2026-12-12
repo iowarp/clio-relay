@@ -326,7 +326,8 @@ def _script_changes(old: object, new: object) -> list[str]:
 def component_states(text: str) -> list[dict[str, Any]]:
     """Fold JARVIS's ``jarvis.job.v1`` lines into each component's latest state, in order.
 
-    A component's first terminal line wins, as JARVIS's own rule says.
+    A component's first terminal line wins, as JARVIS's own rule says. ``clock`` is
+    the host whose clock wrote the line's ``at`` (JARVIS's ``clock``), when it says.
     """
     folded: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
@@ -346,12 +347,14 @@ def component_states(text: str) -> list[dict[str, Any]]:
         if folded.get(component, {}).get("state") in TERMINAL:
             continue
         hosts = entry.get("hosts")
+        clock = entry.get("clock")
         folded[component] = {
             "component": component,
             "package": entry.get("package"),
             "state": entry.get("state"),
             "hosts": [str(h) for h in cast(list[Any], hosts)] if isinstance(hosts, list) else None,
             "at": entry.get("at"),
+            "clock": clock if isinstance(clock, str) and clock else None,
             "reason": entry.get("reason"),
         }
     return list(folded.values())

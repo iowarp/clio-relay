@@ -89,6 +89,7 @@ def steps(service: RelayService, record: OperationRecord) -> list[dict[str, Any]
             "reason": item.get("reason"),
             "hosts": item.get("hosts") or [],
             "at": lines.get(str(item.get("id")), {}).get("at"),
+            "clock": lines.get(str(item.get("id")), {}).get("clock"),
         }
         for item in cast(list[dict[str, Any]], card.get("components") or [])
         if item.get("role") == "compute"
@@ -167,7 +168,7 @@ def result(service: RelayService, record: OperationRecord) -> ToolResult:
     found = steps(service, record)
     view = service.view(record)
     view["until"] = {"until": UNTIL, "ended": ended(record, found), "steps": found}
-    base = operation_result(view)
+    base = operation_result(view, submitted=False)
     first = base.content[0] if base.content else None
     summary = first.text if isinstance(first, mcp_types.TextContent) else ""
     line = message(record, found)

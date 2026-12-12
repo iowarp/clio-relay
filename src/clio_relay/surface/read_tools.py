@@ -53,7 +53,8 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         (result.progress) and the outputs. This only reads."""
         try:
             if job is not None:
-                return record_result(relay.service, await relay.service.refresh(job))
+                job_record = await relay.service.refresh(job)
+                return record_result(relay.service, job_record, submitted=False)
             described = await relay.service.describe(site)
         except Refusal as refusal:
             return refusal_result(refusal)
