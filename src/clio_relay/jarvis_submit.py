@@ -74,10 +74,10 @@ from clio_relay.jarvis_site import (
 from clio_relay.jarvis_site import JARVIS_PIN as JARVIS_PIN
 from clio_relay.jarvis_site_script import GRAPH_LOOKUP as GRAPH_LOOKUP
 from clio_relay.jarvis_site_script import SITE_SCRIPT as SITE_SCRIPT
-from clio_relay.jobs.endings import stop_window, stopping_line
 from clio_relay.jobs.handles import VIEW_METADATA, JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import CustomValue, JobSpec, PackageRef, step_id, step_ids
+from clio_relay.jobs.stopping import DEFAULT_STOP_BUDGET, stop_phase_line
 from clio_relay.quoting import quoted
 
 PIPELINE_FILE = "relay.pipeline.yaml"
@@ -560,7 +560,12 @@ def scheduler_block(
     """
     resources = spec.resources
     attributes = spec.attributes
-    block: dict[str, object] = {"name": scheduler, "job_name": job_name, "nodes": resources.nodes()}
+    block: dict[str, object] = {
+        "name": scheduler,
+        "job_name": job_name,
+        "nodes": resources.nodes(),
+        **DEFAULT_STOP_BUDGET.to_dict(),
+    }
     ranks = resources.ranks_per_node()
     if ranks is not None:
         block["ntasks_per_node"] = ranks
@@ -1031,6 +1036,7 @@ def handle_data(
         "execution_id": execution_id,
         "pipeline_id": pipeline,
         "execution_dir": execution_dir(root, execution_id, pipeline=pipeline, shared=shared),
+        "stop_budget": DEFAULT_STOP_BUDGET.to_dict(),
     }
     return (str(native) if native else None), data
 
@@ -1074,10 +1080,8 @@ def _control_message(control: Mapping[str, Any] | None, state: JobState) -> str 
         return None
     if cancel:
         return "cancelling: jarvis execution cancel asked the scheduler to end the job"
-    if stop and (window := stop_window(control)) is not None:
-        return stopping_line(window, control)
     if stop:
-        return "stopping: jarvis execution stop sent TERM, and JARVIS runs ppl stop"
+        return stop_phase_line(control)
     return None
 
 
