@@ -32,6 +32,7 @@ import socket
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -734,6 +735,8 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             states = Path(execution) / jarvis_plan.STATES_FILE
             found = await asyncio.to_thread(jarvis_plan.read, states, jarvis_plan.component_states)
             status.components = found or []
+            if status.state.final and status.ended_at is None:
+                status.ended_at = jarvis_submit.scheduler_end_time(record, status.components)
         if not status.state.final or handle.data.get("install"):
             return status
         snapshot = jarvis_submit.parse_document(
@@ -774,12 +777,14 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 scheduler=scheduler,
             ) from exc
         observed = found.get(native_id)
-        exit_code = self._batch_exit_code(handle)
+        exit_code, ended_at = self._batch_exit_info(handle)
         cancelled = Path(handle.data["job_dir"], "cancel").exists()
         if observed is None:
             if exit_code is not None:
                 state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
-                return JobStatus(state=state, exit_code=exit_code, native_state="gone")
+                return JobStatus(
+                    state=state, exit_code=exit_code, native_state="gone", ended_at=ended_at
+                )
             if cancelled:
                 return JobStatus(state=JobState.CANCELLED, native_state="gone")
             # The scheduler forgot the job and it left no exit code: there is
@@ -802,6 +807,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             exit_code=exit_code if state.final else None,
             native_state=observed.state.name,
             message=observed.message,
+            ended_at=ended_at if state.final else None,
             scheduler_end=queue_end(
                 scheduler, native_id, result.stdout, observed.state.name, observed.message
             )
@@ -810,10 +816,20 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         )
 
     @staticmethod
-    def _batch_exit_code(handle: JobHandle) -> int | None:
+    def _batch_exit_info(handle: JobHandle) -> tuple[int | None, datetime | None]:
         path = Path(handle.data["script_dir"], f"{handle.native_id}.ec")
-        with contextlib.suppress(FileNotFoundError, ValueError):
-            return int(path.read_text(encoding="utf-8").strip())
+        with contextlib.suppress(FileNotFoundError, ValueError, OSError):
+            code = int(path.read_text(encoding="utf-8").strip())
+            return code, datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+        return None, None
+
+    @staticmethod
+    def _iso_time(value: object) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        with contextlib.suppress(ValueError):
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         return None
 
     def _supervised_status(self, handle: JobHandle) -> JobStatus:
@@ -846,6 +862,8 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             state=job_state,
             exit_code=exit_code if isinstance(exit_code, int) else None,
             native_state=name,
+            started_at=self._iso_time(state.get("started_at")),
+            ended_at=self._iso_time(state.get("ended_at")) if job_state.final else None,
         )
 
     def _outputs(self, handle: JobHandle) -> list[OutputRef]:

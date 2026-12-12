@@ -29,12 +29,77 @@ exit code is said beside JARVIS's.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from clio_relay.jobs.handles import JobState, JobStatus
+
+_SLURM_TIME_LIMIT_RE = re.compile(
+    r"CANCELLED AT (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)?)"
+    r"\s+DUE TO TIME LIMIT",
+    re.IGNORECASE,
+)
+_TIME_LIMIT_TEXT_RE = re.compile(
+    r"DUE TO TIME LIMIT|walltime\b.*exceeded limit|\bTERM_RUNLIMIT\b",
+    re.IGNORECASE,
+)
+
+
+def _log_texts(logs: Mapping[str, Mapping[str, Any]] | None) -> list[str]:
+    texts: list[str] = []
+    for stream in ("stderr", "stdout"):
+        found = (logs or {}).get(stream)
+        if not isinstance(found, Mapping):
+            continue
+        for key in ("text", "head"):
+            part = found.get(key)
+            if isinstance(part, str) and part:
+                texts.append(part)
+    return texts
+
+
+def slurm_cancelled_at(logs: Mapping[str, Mapping[str, Any]] | None) -> datetime | None:
+    """Extract the timestamp Slurm wrote in ``CANCELLED AT <ts> DUE TO TIME LIMIT``."""
+    for text in _log_texts(logs):
+        match = _SLURM_TIME_LIMIT_RE.search(text)
+        if match is None:
+            continue
+        raw = match.group(1)
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def _hit_time_limit(
+    status: JobStatus,
+    termination: Mapping[str, Any],
+    logs: Mapping[str, Mapping[str, Any]] | None,
+    time_limit_s: float | None,
+) -> bool:
+    """Return whether site evidence shows the scheduler ended the job at its time limit."""
+    if status.state == JobState.COMPLETED and status.exit_code in (0, None):
+        return False
+    for text in (*_log_texts(logs), status.message or ""):
+        if _TIME_LIMIT_TEXT_RE.search(text):
+            return True
+    if (
+        termination.get("reason") == "scheduler"
+        and time_limit_s is not None
+        and time_limit_s > 0
+        and status.started_at is not None
+        and status.ended_at is not None
+    ):
+        elapsed = (status.ended_at - status.started_at).total_seconds()
+        if elapsed >= max(0.0, time_limit_s - 5.0):
+            return True
+    return False
+
 
 END_SCHEMA = "jarvis.scheduler.end.v1"
 
@@ -250,6 +315,8 @@ def ending(
     requested: Mapping[str, Any] | None = None,
     recorded_progress: Mapping[str, Any] | None = None,
     logs: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    time_limit_s: float | None = None,
 ) -> dict[str, Any]:
     """How a final job ended: ``how``, ``sentence`` and the facts that decided it.
 
@@ -277,7 +344,9 @@ def ending(
     cancelled = status.state == JobState.CANCELLED or cause == "cancelled"
     fault: str | None = None
     how: How
-    if cause == "time_limit":
+    if cause == "time_limit" or (
+        not (requested or asked) and _hit_time_limit(status, termination, logs, time_limit_s)
+    ):
         how = "time_limit"
     elif (requested or asked) and (cancelled or by_request):
         fault = stop_fault(control)
@@ -319,7 +388,7 @@ def ending(
         "requested": requested,
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
-        "exit_code": status.exit_code,
+        "exit_code": None if how == "time_limit" else status.exit_code,
         "application_exit_code": _code(termination.get("child_return_code")),
         "failed_step": step,
         "stop_fault": fault,
@@ -432,7 +501,9 @@ def _sentence(
         if said:
             parts.append(f"{said}.")
     elif how == "time_limit":
-        parts.append(f"It ended at its time limit: {said}.")
+        parts.append(
+            f"It ended at its time limit: {said}." if said else "It ended at its time limit."
+        )
         if requested:
             parts.append(f"It had also been asked to end at {_our_at(requested)}.")
     elif how == "stopped":

@@ -263,6 +263,11 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
         if server is not None:
             server.should_exit = True
 
+    raw_replaced: object = settings.get("replaced_codes")
+    replaced_codes: tuple[str, ...] = ()
+    if isinstance(raw_replaced, list):
+        items: list[object] = raw_replaced  # pyright: ignore[reportUnknownVariableType]
+        replaced_codes = tuple(item for item in items if isinstance(item, str))
     activity = _Activity(
         site_app(
             SiteSettings(
@@ -274,6 +279,8 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
                 state_dir=state_dir,
                 port=port,
                 on_shutdown=request_shutdown,
+                owner_home=str(settings.get("owner_home") or ""),
+                replaced_codes=replaced_codes,
             )
         )
     )

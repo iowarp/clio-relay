@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import time
+from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
+from weakref import WeakKeyDictionary
 
 from clio_relay import jarvis_submit
 from clio_relay.adapters import registry
@@ -17,7 +22,91 @@ from clio_relay.surface.job_card import site_jobs
 from clio_relay.surface.skills import skill_link, skills
 
 if TYPE_CHECKING:
+    from clio_relay.jobs.records import OperationRecord
     from clio_relay.surface.service import RelayService
+
+_SITE_CACHE_S = 60.0
+
+
+@dataclass
+class _SiteCache:
+    packages: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=lambda: {})
+    info: dict[str, tuple[float, dict[str, Any]]] = field(default_factory=lambda: {})
+    in_flight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(
+        default_factory=lambda: {}
+    )
+    refreshes: dict[str, asyncio.Task[Any]] = field(default_factory=lambda: {})
+
+
+_caches: WeakKeyDictionary[RelayService, _SiteCache] = WeakKeyDictionary()
+
+
+def _cache(service: RelayService) -> _SiteCache:
+    found = _caches.get(service)
+    if found is None:
+        found = _SiteCache()
+        _caches[service] = found
+    return found
+
+
+def invalidate_site(service: RelayService, site_id: str) -> None:
+    """Drop cached describe facts for ``site_id`` after a mutation on that site."""
+    found = _caches.get(service)
+    if found is not None:
+        found.packages.pop(site_id, None)
+        found.info.pop(site_id, None)
+
+
+async def coalesced_refresh(
+    service: RelayService,
+    operation_id: str,
+    run: Callable[[], Coroutine[Any, Any, OperationRecord]],
+) -> OperationRecord:
+    """Share one in-flight ``refresh`` per operation across concurrent callers."""
+    cache = _cache(service)
+    task: asyncio.Task[OperationRecord] | None = cache.refreshes.get(operation_id)
+    if task is None or task.done():
+        task = asyncio.create_task(run())
+        cache.refreshes[operation_id] = task
+
+        def _drop(done: asyncio.Task[OperationRecord]) -> None:
+            if cache.refreshes.get(operation_id) is done:
+                cache.refreshes.pop(operation_id, None)
+
+        task.add_done_callback(_drop)
+    return await asyncio.shield(task)
+
+
+async def _coalesced_cached(
+    cache: _SiteCache,
+    bucket: dict[str, tuple[float, dict[str, Any]]],
+    kind: str,
+    site_id: str,
+    fetch: Callable[[], Awaitable[tuple[dict[str, Any], bool]]],
+) -> dict[str, Any]:
+    now = time.monotonic()
+    hit = bucket.get(site_id)
+    if hit is not None and now - hit[0] < _SITE_CACHE_S:
+        return copy.deepcopy(hit[1])
+    key = (kind, site_id)
+    task = cache.in_flight.get(key)
+    if task is None or task.done():
+
+        async def _run() -> dict[str, Any]:
+            value, cacheable = await fetch()
+            if cacheable:
+                bucket[site_id] = (time.monotonic(), copy.deepcopy(value))
+            return value
+
+        task = asyncio.create_task(_run())
+        cache.in_flight[key] = task
+
+        def _drop(done: asyncio.Task[dict[str, Any]]) -> None:
+            if cache.in_flight.get(key) is done:
+                cache.in_flight.pop(key, None)
+
+        task.add_done_callback(_drop)
+    return copy.deepcopy(await asyncio.shield(task))
 
 
 async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
@@ -65,22 +154,18 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
     }
 
 
-async def package_listing(service: RelayService, site: SiteEntry) -> dict[str, Any]:
-    """List the packages the site's JARVIS root holds now, and whether this site reviewed each.
-
-    ``jarvis`` says whether the root is at relay's pin: its path and the jarvis-cd pin,
-    or ``set_up: false`` with ``at`` (the pin the root holds, or None when it has none),
-    ``state`` (the sentence saying so) and the setup step
-    (:data:`~clio_relay.jarvis_submit.SETUP_STEP`).
-
-    The listing runs on the site (:meth:`~clio_relay.packages.PackageCatalog.refresh`);
-    when it cannot, the last one relay read is shown with the reason.
-    """
+async def _fetch_package_listing(
+    service: RelayService, site: SiteEntry
+) -> tuple[dict[str, Any], bool]:
     note: dict[str, Any] = {}
+    cacheable = False
     try:
         adapter = service.adapter_for(site, "run")
         if not adapter.runs_packages:
-            return {"packages": [], "packages_note": f"the {adapter.name} adapter runs no packages"}
+            return (
+                {"packages": [], "packages_note": f"the {adapter.name} adapter runs no packages"},
+                True,
+            )
         home = await adapter.jarvis_home()
         root = None if home is None else jarvis_submit.site_root(home)
         found = await service.packages.refresh(site.id, adapter)
@@ -93,8 +178,9 @@ async def package_listing(service: RelayService, site: SiteEntry) -> dict[str, A
                 "state": root_sentence(site.title, found),
                 "setup": jarvis_submit.SETUP_STEP,
             }
-            return {"packages": [], "jarvis": setup}
+            return {"packages": [], "jarvis": setup}, False
         note["jarvis"] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
+        cacheable = True
     except Refusal as refusal:
         note["packages_note"] = f"the last listing read; listing now failed: {refusal.message}"
     reviewed = getattr(service.guard, "reviewed", None)
@@ -105,7 +191,53 @@ async def package_listing(service: RelayService, site: SiteEntry) -> dict[str, A
             package = PackageRef(name=entry.name, version=entry.version, sha256=entry.digest)
             item["reviewed"] = reviewed(site.id, package) is not None
         listed.append(item)
-    return {"packages": listed, **note}
+    return {"packages": listed, **note}, cacheable
+
+
+async def package_listing(service: RelayService, site: SiteEntry) -> dict[str, Any]:
+    """List the packages the site's JARVIS root holds now, and whether this site reviewed each.
+
+    ``jarvis`` says whether the root is at relay's pin: its path and the jarvis-cd pin,
+    or ``set_up: false`` with ``at`` (the pin the root holds, or None when it has none),
+    ``state`` (the sentence saying so) and the setup step
+    (:data:`~clio_relay.jarvis_submit.SETUP_STEP`).
+
+    The listing runs on the site (:meth:`~clio_relay.packages.PackageCatalog.refresh`);
+    when it cannot, the last one relay read is shown with the reason. Successful
+    listings are cached briefly per service and coalesced across concurrent callers.
+    """
+    cache = _cache(service)
+    return await _coalesced_cached(
+        cache,
+        cache.packages,
+        "packages",
+        site.id,
+        lambda: _fetch_package_listing(service, site),
+    )
+
+
+async def _fetch_site_info(service: RelayService, site: SiteEntry) -> tuple[dict[str, Any], bool]:
+    try:
+        adapter = service.adapter_for(site, "describe")
+        info = (await adapter.describe()).model_dump(mode="json")
+        _collect_on_default_queue(info, site.defaults.queue)
+        exec_plan.offer(service, site.id, info)
+        need = await adapter.sign_in_needed()
+        sign_in = None if need is None else need.model_dump(mode="json")
+        return {"info": info, "sign_in": sign_in}, sign_in is None
+    except Refusal as refusal:
+        return {"info": None, "refusal": refusal.to_dict()}, False
+
+
+async def _site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
+    cache = _cache(service)
+    return await _coalesced_cached(
+        cache,
+        cache.info,
+        "info",
+        site.id,
+        lambda: _fetch_site_info(service, site),
+    )
 
 
 async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
@@ -127,28 +259,20 @@ async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     site's open jobs and its latest ended ones, each as its job card, observed
     in the last 30 s (:func:`job_watch.current`).
     """
-    await job_watch.current(service, site.id)
-    described: dict[str, Any] = {
+    _, skill, packages, info_part = await asyncio.gather(
+        job_watch.current(service, site.id),
+        asyncio.to_thread(skill_link, site, service.paths.config_dir, with_text=True),
+        package_listing(service, site),
+        _site_info(service, site),
+    )
+    return {
         "site": site.model_dump(mode="json"),
         "routes": [item.model_dump(mode="json") for item in service.site_routes(site)],
-        "skill": await asyncio.to_thread(
-            skill_link, site, service.paths.config_dir, with_text=True
-        ),
-        **(await package_listing(service, site)),
+        "skill": skill,
+        **packages,
         "jobs": site_jobs(service, site.id),
+        **info_part,
     }
-    try:
-        adapter = service.adapter_for(site, "describe")
-        info = (await adapter.describe()).model_dump(mode="json")
-        _collect_on_default_queue(info, site.defaults.queue)
-        exec_plan.offer(service, site.id, info)
-        described["info"] = info
-        need = await adapter.sign_in_needed()
-        described["sign_in"] = None if need is None else need.model_dump(mode="json")
-    except Refusal as refusal:
-        described["info"] = None
-        described["refusal"] = refusal.to_dict()
-    return described
 
 
 def _collect_on_default_queue(info: dict[str, Any], queue: str | None) -> None:
