@@ -65,7 +65,7 @@ from clio_relay import programs
 from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
-from clio_relay.adapters.worker import ownership, placement, shared
+from clio_relay.adapters.worker import ownership, placement, reconnect, shared
 from clio_relay.adapters.worker.batch_ssh import batch_ssh
 from clio_relay.adapters.worker.config import (
     Rendezvous,
@@ -396,12 +396,14 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             port=rendezvous.site_port,
         )
 
-    async def connect(self, env: Mapping[str, str] | None = None) -> WorkerLink:
+    async def connect(
+        self, env: Mapping[str, str] | None = None, *, batch: bool = False
+    ) -> WorkerLink:
         """Place the worker in one ssh pass, then hold the link to it.
 
-        ``env`` is the askpass environment the sign-in page hands over. The
-        script goes on stdin, so the ssh's stdin carries it and nothing else;
-        the prompts go to askpass, never to a terminal.
+        ``env`` is the askpass environment the sign-in page hands over. When
+        ``batch`` is true, placement uses ``BatchMode=yes`` with no askpass and
+        a bounded timeout so an offline worker can restart without prompting.
         """
         from clio_relay.adapters.worker.link import relay_code
 
@@ -432,25 +434,38 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             )
         )
         self._drop_connection()
-        env = {**os.environ, **(env or {})}
-        argv = programs.resolved(self.sign_in_argv(), env)
+        run_env = reconnect.batch_env(os.environ) if batch else {**os.environ, **(env or {})}
+        raw_argv = reconnect.batch_argv(self.sign_in_argv()) if batch else self.sign_in_argv()
+        argv = programs.resolved(raw_argv, run_env)
         if argv is None:
             raise Refusal(
                 RefusalReason.UNREACHABLE,
                 programs.missing("ssh"),
                 command="ssh",
             )
-        # No time limit: the person may be typing a code on the sign-in page.
         process = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=env,
+            env=run_env,
             start_new_session=os.name == "posix",
         )
         try:
-            out, err = await process.communicate(script.encode("utf-8"))
+            comm = process.communicate(script.encode("utf-8"))
+            out, err = (
+                await asyncio.wait_for(comm, reconnect.SILENT_CONNECT_TIMEOUT_S)
+                if batch
+                else await comm
+            )
+        except TimeoutError as exc:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                process.kill()
+            raise Refusal(
+                RefusalReason.TIMEOUT,
+                f"restarting the worker on {self.context.title} took over "
+                f"{reconnect.SILENT_CONNECT_TIMEOUT_S:g} s",
+            ) from exc
         except asyncio.CancelledError:
             # A declined or cancelled sign-in: the placement ssh must not go on.
             with contextlib.suppress(ProcessLookupError, OSError):
@@ -468,7 +483,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         report = json.loads(document)
         link = link.model_copy(update={"port": int(report["port"]), "remote_dir": remote_dir})
         self._store_link(link)
-        await self._connection(attempts=_CONNECT_ATTEMPTS)
+        await self._connection(link=link, attempts=_CONNECT_ATTEMPTS, strict=True, restart=False)
+        reconnect.clear_failure(reconnect.site_key(self))
         return link
 
     # --- the held link ----------------------------------------------------
@@ -513,7 +529,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return await self._replaced(link, unusable)
 
     async def _connection(
-        self, *, attempts: int = 1, link: WorkerLink | None = None, strict: bool = False
+        self,
+        *,
+        attempts: int = 1,
+        link: WorkerLink | None = None,
+        strict: bool = False,
+        restart: bool = True,
     ) -> WorkerConnection:
         """Return the held link to the worker, brought up when it is not.
 
@@ -524,6 +545,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """
         from clio_relay.adapters.worker.link import REPLACE_FROM_PROTOCOL, WORKER_PROTOCOL
 
+        allow_restart = restart and (link is None or strict)
         oldest = WORKER_PROTOCOL if link is None or strict else REPLACE_FROM_PROTOCOL
         if link is None:
             link = await self._usable_link()
@@ -539,7 +561,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             with shared.lock:
                 under_way = shared.bring_ups.setdefault(loop, {}).get(key)
                 if under_way is None or under_way.task.done():
-                    task = loop.create_task(self._connect(link, key, attempts, oldest))
+                    task = loop.create_task(
+                        self._connect(link, key, attempts, oldest, allow_restart)
+                    )
                     under_way = shared.BringUp(task, attempts)
                     shared.bring_ups[loop][key] = under_way
                     task.add_done_callback(lambda done: shared.bring_up_done(loop, key, done))
@@ -576,7 +600,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return None
 
     async def _connect(
-        self, link: WorkerLink, key: str, attempts: int, oldest: int
+        self,
+        link: WorkerLink,
+        key: str,
+        attempts: int,
+        oldest: int,
+        allow_restart: bool = False,
     ) -> WorkerConnection:
         from clio_relay.adapters.worker.link import WorkerOutdated
         from clio_relay.links import LinkFailed
@@ -627,7 +656,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if failed is not None and failed.site_gone:
             # No worker is registered on the site's end: no protocol, fallback or punch
             # can carry the link, whichever link_mode asked for it, until it is placed.
-            raise Refusal(
+            refusal = Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} is not running: the rendezvous host "
                 f"has no worker registered for it.{idle} Sign in again to place it",
@@ -635,6 +664,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 why="the worker there is not running any more",
                 **facts,
             )
+            if allow_restart:
+                return await reconnect.restart(self, refusal)
+            raise refusal
         if failed is not None and failed.path.requested == "xtcp" and failed.path.fallback:
             raise Refusal(
                 RefusalReason.PUNCH_FAILED,
@@ -645,7 +677,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 f"{failed.path.fallback.to} fallback did not answer either",
                 **facts,
             )
-        raise Refusal(
+        refusal = Refusal(
             RefusalReason.NEEDS_SIGN_IN,
             f"the worker on {self.context.title} did not answer over its {link.link_mode} "
             f"link ({last}).{idle} Sign in again to place it",
@@ -653,6 +685,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             why=f"the worker there did not answer over its {link.link_mode} link",
             **facts,
         )
+        if allow_restart:
+            return await reconnect.restart(self, refusal)
+        raise refusal
 
     def _outdated(self, why: str, plain: str) -> Refusal:
         """Refuse a worker another relay placed; ``plain`` finishes "the worker there …"."""
@@ -1085,6 +1120,20 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         """
         if link is not None:
             return await self._call(path, body, timeout_s=timeout_s, link=link, strict=False)
+        from clio_relay.control_channel import ChannelDropped
+
+        link = await self._usable_link()
+        self._pin(link)
+        try:
+            return await self._call(
+                path, body, timeout_s=timeout_s, link=link, strict=True, propagate_drop=True
+            )
+        except ChannelDropped:
+            pass
+        finally:
+            self._unpin(link)
+        # The held link outlived an idled-out worker; reconnect or silently restart once.
+        await self._connection()
         link = await self._usable_link()
         self._pin(link)
         try:
@@ -1100,6 +1149,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         timeout_s: float,
         link: WorkerLink,
         strict: bool,
+        propagate_drop: bool = False,
     ) -> Any:
         from clio_relay.adapters.worker.link import CallDeadline
         from clio_relay.control_channel import ChannelDropped
@@ -1116,6 +1166,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             )
         except ChannelDropped as exc:
             self._drop_connection(link)
+            if propagate_drop:
+                raise
             raise Refusal(
                 RefusalReason.UNREACHABLE, f"the link to the worker dropped: {exc}"
             ) from exc

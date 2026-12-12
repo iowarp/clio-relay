@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Final, cast
 import clio_relay
 from clio_relay.control_channel import ChannelDropped, ChannelEndpoint
 from clio_relay.errors import RelayError
-from clio_relay.links import FrpRoute, Link, LinkPath, LinkPort, LinkSpec, SshRoute
+from clio_relay.links import FrpRoute, Link, LinkFailed, LinkPath, LinkPort, LinkSpec, SshRoute
 from clio_relay.session_api import (
     OWNER_SESSION_ID_HEADER,
     SESSION_GENERATION_ID_HEADER,
@@ -242,23 +242,23 @@ class WorkerConnection:
             self._check_identity(cast("dict[str, object]", document), nonce)
             if response.will_close or stream.sock is None:
                 raise RelayError("the worker closed the stream before authentication")
-        except (OSError, http.client.HTTPException) as exc:
+        except (OSError, http.client.HTTPException, LinkFailed) as exc:
             stream.close()
-            raise RelayError(f"the worker's identity challenge failed: {exc}") from exc
+            raise ChannelDropped(f"the worker's identity challenge failed: {exc}") from exc
         except BaseException:
             stream.close()
             raise
         return stream
 
-    def _take_stream(self) -> http.client.HTTPConnection:
+    def _take_stream(self) -> tuple[http.client.HTTPConnection, bool]:
         now = time.monotonic()
         with self._lock:
             while self._idle:
                 since, stream = self._idle.pop()
                 if now - since < _IDLE_STREAM_S and stream.sock is not None:
-                    return stream
+                    return stream, True
                 stream.close()
-        return self._new_stream()
+        return self._new_stream(), False
 
     def _return_stream(self, stream: http.client.HTTPConnection) -> None:
         with self._lock:
@@ -281,7 +281,7 @@ class WorkerConnection:
         to the answer's last byte, not each read: an answer that trickles in raises
         :class:`CallDeadline` at the deadline instead of holding the caller.
         """
-        stream = self._take_stream()
+        stream, reused = self._take_stream()
         deadline = (
             None
             if response_timeout_seconds is None
@@ -300,10 +300,19 @@ class WorkerConnection:
             headers["Content-Type"] = "application/json"
         keep = False
         try:
-            _arm(stream, deadline, label, response_timeout_seconds)
-            stream.request(method, path, body=payload, headers=headers)
-            _arm(stream, deadline, label, response_timeout_seconds)
-            response = stream.getresponse()
+            while True:
+                try:
+                    _arm(stream, deadline, label, response_timeout_seconds)
+                    stream.request(method, path, body=payload, headers=headers)
+                    _arm(stream, deadline, label, response_timeout_seconds)
+                    response = stream.getresponse()
+                    break
+                except (http.client.RemoteDisconnected, ConnectionError):
+                    if not reused:
+                        raise
+                    stream.close()
+                    reused = False
+                    stream = self._new_stream()
             document = _read_json(
                 response,
                 label=label,
