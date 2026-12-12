@@ -263,8 +263,9 @@ def ending(
     application's own words are: ``logs``, the start and end of its stdout and
     stderr (:func:`clio_relay.surface.outputs.log_windows`), named under
     ``output`` by path and size. Nothing is picked out of them. JARVIS's record of
-    the failure comes last, labelled as JARVIS's. ``recorded_progress`` is the
-    progress relay kept.
+    the failure comes last, labelled as JARVIS's. ``card_sentence`` is the same
+    without where the output is, for the job card, which carries it as typed
+    ``output``. ``recorded_progress`` is the progress relay kept.
     """
     requested = dict(requested or status.end_request or {}) or None
     scheduler = dict(status.scheduler_end or {}) or None
@@ -299,11 +300,14 @@ def ending(
         sentence += f" {_step_said(step)}"
     elif step is not None:
         sentence += f" {_step_said(step).replace('Its step', 'As it stopped, its step', 1)}"
+    card = sentence
     if output:
         sentence += f" {_output_said(output)}"
     if how == "failed" and status.message and status.message not in sentence:
         said = status.message
-        sentence += f" JARVIS's record of it: {said}{'' if said.endswith(_ENDS) else '.'}"
+        record = f" JARVIS's record of it: {said}{'' if said.endswith(_ENDS) else '.'}"
+        sentence += record
+        card += record
     headline = "did not stop cleanly" if fault else HEADLINES[how]
     if how == "stopped" and _code(termination.get("child_return_code")) not in (None, 0):
         headline = "stopped on request"
@@ -311,6 +315,7 @@ def ending(
         "how": how,
         "headline": headline,
         "sentence": sentence,
+        "card_sentence": card,
         "requested": requested,
         "scheduler": scheduler,
         "jarvis": {key: control[key] for key in control} or None,
