@@ -135,6 +135,14 @@ ASKED_WHEN_ADDED = "x-relay-asked-when-added"
 """A ``Config`` property's JSON Schema key: the add dialog asks for this optional
 setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
 ASK_WHEN_ADDED: dict[str, Any] = {ASKED_WHEN_ADDED: True}
+SHOWN_WHEN_KEY = "x-relay-shown-when"
+"""A ``Config`` property's JSON Schema key: show this field or group only when a
+sibling choice holds one of the listed values."""
+
+
+def shown_when(field: str, values: tuple[str, ...]) -> dict[str, Any]:
+    """Return a schema extra showing this field only when ``field`` is in ``values``."""
+    return {SHOWN_WHEN_KEY: {"field": field, "in": list(values)}}
 
 
 class PartitionInfo(BaseModel):
@@ -737,7 +745,9 @@ class BaseAdapter[ConfigT: BaseModel]:
 __all__ = [
     "ASKED_WHEN_ADDED",
     "ASK_WHEN_ADDED",
+    "SHOWN_WHEN_KEY",
     "VERBS",
+    "shown_when",
     "Adapter",
     "AdapterContext",
     "BaseAdapter",

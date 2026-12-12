@@ -116,7 +116,7 @@ def add_data(state: TabState, forms: dict[str, Form]) -> dict[str, Any]:
         if not name:
             continue
         fields = shown_fields(forms.get(name))
-        data["config"][name] = draft(fields, as_dict(configs.get(name)))
+        data["config"][name] = draft(fields, as_dict(configs.get(name)), pickers=True)
     data["save"] = draft(SAVE_FIELDS, as_dict(current.get("save")))
     errors = state.errors.get(ADD_DIALOG, {})
     data["valid"] = valid_map(errors, ADD_ERRORS)
@@ -139,9 +139,10 @@ def _protocol_fields(
     adapter: str,
     errors: dict[str, str],
     current: dict[str, Any],
+    tokens: ActionTokens,
 ) -> list[str]:
     fields = shown_fields(forms.get(adapter))
-    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)))
+    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)), pickers=True)
     return field_rows(
         tree,
         base,
@@ -151,6 +152,7 @@ def _protocol_fields(
         f"config.{adapter}.",
         ADD,
         values=shown,
+        on_pick=lambda key: _pick_action(tokens, f"config:{adapter}:{key}"),
     )
 
 
@@ -233,7 +235,7 @@ def _catalog_tab(
                     onPick=_pick_action(tokens, "protocol"),
                 )
             )
-        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors, current)
+        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors, current, tokens)
     return tree.column(CATALOG_TAB, children)
 
 
@@ -276,7 +278,7 @@ def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: Action
     )
     adapter = str(current.get("ownProtocol") or "")
     if adapter:
-        children += _protocol_fields(tree, "add-of", forms, adapter, errors, current)
+        children += _protocol_fields(tree, "add-of", forms, adapter, errors, current, tokens)
     return tree.column(OWN_TAB, children)
 
 
