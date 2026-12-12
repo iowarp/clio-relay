@@ -413,8 +413,8 @@ def test_the_add_dialog_asks_how_a_worker_is_reached(relay_paths: RelayPaths) ->
     worker = form("worker", WorkerConfig.model_json_schema())
     assert [item.key for item in shown_fields(worker)] == [
         "ssh_profile",
-        "rendezvous",
         "link_mode",
+        "rendezvous",
     ], "an optional setting marked ASK_WHEN_ADDED is asked when adding"
 
     draft = {
@@ -787,3 +787,33 @@ def test_every_language_has_every_string_and_its_placeholders(lang: str) -> None
         assert sorted(named.findall(shown)) == sorted(named.findall(text)), text
         assert shown.strip(), text
         assert "\u00b7" not in shown and "\u0387" not in shown, text
+
+
+@pytest.mark.parametrize("lang", [lang for lang in i18n.LANGUAGES if lang != "en"])
+def test_every_plugin_field_and_catalog_note_is_localized(lang: str) -> None:
+    from clio_relay.adapters import registry
+
+    found = _locale(lang)
+
+    def _walk(fields: tuple[Any, ...]) -> None:
+        for item in fields:
+            assert item.label in found, item.label
+            if item.help:
+                assert item.help in found, item.help
+            for lbl in item.labels:
+                assert lbl in found, lbl
+            for sub in item.option_subtitles:
+                if sub:
+                    assert sub in found, sub
+            if item.children:
+                _walk(item.children)
+
+    for name in registry.names():
+        _walk(form(name, registry.load(name).Config.model_json_schema()).fields)
+
+    for site in catalog.grouped():
+        if site.summary:
+            assert site.summary in found, site.summary
+        for way in site.ways:
+            if way.note:
+                assert way.note in found, way.note

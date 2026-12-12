@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clio_relay import jarvis_submit, site_outputs
-from clio_relay.adapters.base import ASK_WHEN_ADDED
+from clio_relay.adapters.base import ASK_WHEN_ADDED, shown_when
 from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
 from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
 from clio_relay.login_load import LoginLimits
@@ -53,33 +53,55 @@ def read_rendezvous_token(adapter_state_dir: Path) -> str | None:
 
 
 class Rendezvous(BaseModel):
-    """The frps server the worker dials out to, and this computer dials too."""
+    """The relay server that bridges this computer and the cluster worker."""
 
     model_config = ConfigDict(extra="forbid")
 
-    address: str = Field(min_length=1, description="frps address as this computer reaches it")
-    port: int = Field(ge=1, le=65_535, description="frps port as this computer reaches it")
-    protocol: Literal["tcp", "websocket", "wss"] = "wss"
+    address: str = Field(
+        min_length=1,
+        description="Relay server hostname or IP address as reached from this computer",
+    )
+    port: int = Field(
+        ge=1,
+        le=65_535,
+        description="Relay server port as reached from this computer",
+    )
+    protocol: Literal["tcp", "websocket", "wss"] = Field(
+        default="wss",
+        description="Transport protocol used to connect to the relay server",
+    )
     token: str | None = Field(
         default=None,
         description=(
-            "frps authentication token (stored as a secret; leave blank to keep a saved token)"
+            "Shared authentication token for the relay server (stored securely; "
+            "leave blank to keep a saved token)"
         ),
         json_schema_extra={"format": "password", "writeOnly": True},
     )
     site_address: str | None = Field(
-        default=None, description="frps address as the site reaches it, when it differs"
+        default=None,
+        description="Relay server hostname or IP address as reached from the cluster, if different",
     )
-    site_port: int | None = Field(default=None, ge=1, le=65_535)
+    site_port: int | None = Field(
+        default=None,
+        ge=1,
+        le=65_535,
+        description="Relay server port as reached from the cluster, if different",
+    )
     token_env: str | None = Field(
-        default=None, description="Environment variable holding the frps token"
+        default=None,
+        description="Environment variable containing the relay server token",
     )
-    token_file: str | None = Field(default=None, description="File holding the frps token")
+    token_file: str | None = Field(
+        default=None,
+        description="Path to a file containing the relay server token",
+    )
     stun_server: str = Field(
         default=DEFAULT_STUN_SERVER,
         min_length=1,
         description=(
-            "The STUN server both ends ask for an xtcp link. It must support RFC 5780, as frp needs"
+            "STUN server used by xtcp to check whether a direct connection is possible "
+            "(must support RFC 5780)"
         ),
     )
     direct_wait_s: float = Field(
@@ -87,8 +109,8 @@ class Rendezvous(BaseModel):
         gt=0,
         le=19,
         description=(
-            "For an xtcp link: how long a call waits for the direct path before it goes "
-            "through the rendezvous host"
+            "How long xtcp waits for a direct connection before routing traffic through "
+            "the relay server"
         ),
     )
 
@@ -122,19 +144,18 @@ class WorkerConfig(BaseModel):
     link_mode: LinkProtocol = Field(
         default="ssh",
         description=(
-            "How this computer reaches the worker. ssh forwards the worker's port over ssh and "
-            "needs no rendezvous host. stcp carries every call through the rendezvous host (frp). "
-            "xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls "
-            "through the rendezvous host and says so"
+            "How this computer connects to the worker on the cluster. Pick SSH tunnel for "
+            "normal access over your SSH login, or a relay mode if direct SSH connections "
+            "are blocked."
         ),
         json_schema_extra=ASK_WHEN_ADDED,
     )
     rendezvous: Rendezvous | None = Field(
         default=None,
         description=(
-            "Optional frp rendezvous server for stcp or xtcp links; leave unset for ssh links"
+            "Relay server used to bridge this computer and the cluster when using stcp or xtcp."
         ),
-        json_schema_extra=ASK_WHEN_ADDED,
+        json_schema_extra={**ASK_WHEN_ADDED, **shown_when("link_mode", ("stcp", "xtcp"))},
     )
     remote_dir: str | None = Field(
         default=None,
