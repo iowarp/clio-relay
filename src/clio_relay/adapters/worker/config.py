@@ -119,6 +119,16 @@ class WorkerConfig(BaseModel):
         ),
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
+    link_mode: LinkProtocol = Field(
+        default="ssh",
+        description=(
+            "How this computer reaches the worker. ssh forwards the worker's port over ssh and "
+            "needs no rendezvous host. stcp carries every call through the rendezvous host (frp). "
+            "xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls "
+            "through the rendezvous host and says so"
+        ),
+        json_schema_extra=ASK_WHEN_ADDED,
+    )
     rendezvous: Rendezvous | None = Field(
         default=None,
         description=(
@@ -176,16 +186,6 @@ class WorkerConfig(BaseModel):
     login_limits: LoginLimits = Field(
         default_factory=LoginLimits,
         description="What the worker may use on the site's login node",
-    )
-    link_mode: LinkProtocol = Field(
-        default="ssh",
-        description=(
-            "How this computer reaches the worker. ssh forwards the worker's port over ssh and "
-            "needs no rendezvous host. stcp carries every call through the rendezvous host (frp). "
-            "xtcp punches a UDP hole to the site (frp) and, while there is no hole, carries calls "
-            "through the rendezvous host and says so"
-        ),
-        json_schema_extra=ASK_WHEN_ADDED,
     )
 
     @field_validator("link_mode", mode="before")
