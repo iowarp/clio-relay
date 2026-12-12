@@ -248,3 +248,30 @@ def test_a_download_cut_short_resumes_from_its_part(tmp_path: Path) -> None:
         assert not part.exists() and not part.with_name(part.name + ".json").exists()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.release_platform("posix")
+def test_local_list_and_stat_report_broken_links_and_unreadable_entries(tmp_path: Path) -> None:
+    store = ContentStore(tmp_path / "cas")
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "ok.txt").write_bytes(b"ok")
+    (site / "dangling").symlink_to(site / "does-not-exist")
+    locked = site / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    access = LocalFileAccess(site, store)
+
+    async def scenario() -> None:
+        entries = {Path(e.path).name: e for e in await access.list("")}
+        assert entries["ok.txt"].kind == "file"
+        assert entries["dangling"].kind == "broken_link"
+        assert (await access.stat("dangling")).kind == "broken_link"
+        assert [e.kind for e in await access.list("dangling")] == ["broken_link"]
+        if getattr(os, "geteuid", lambda: 1)() != 0:
+            assert [e.kind for e in await access.list("locked")] == ["unreadable"]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        locked.chmod(0o700)

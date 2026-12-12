@@ -23,7 +23,7 @@ from typing import Any, cast
 from clio_relay.adapters.site_files import Kind, SiteFiles
 from clio_relay.adapters.tapis.client import TapisCallError, acall, aread_range
 from clio_relay.jobs.file_rules import protected_refusal
-from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.site_outputs import SITE_AREA
 
@@ -154,11 +154,22 @@ class TapisFiles(SiteFiles):
                 break
         entries: list[FileEntry] = []
         for item in found:
-            kind = str(item.get("type") or "")
+            raw_kind = str(item.get("type") or "").lower()
+            kind: FileKind = (
+                "dir"
+                if raw_kind == "dir"
+                else "file"
+                if raw_kind == "file"
+                else "broken_link"
+                if raw_kind in {"broken_link", "invalid_symlink"}
+                else "unreadable"
+                if raw_kind == "unreadable"
+                else "other"
+            )
             entries.append(
                 FileEntry(
                     path=self.host_path(str(item.get("path") or "")),
-                    kind="dir" if kind == "dir" else "file" if kind == "file" else "other",
+                    kind=kind,
                     size=item.get("size") if kind == "file" else None,
                     modified=_when(item.get("lastModified")),
                 )
