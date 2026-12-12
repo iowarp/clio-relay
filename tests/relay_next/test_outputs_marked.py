@@ -120,7 +120,7 @@ async def test_a_long_log_shows_its_start_and_end_by_place_alone() -> None:
     assert f"offset={found['head_to']}, limit={found['from'] - found['head_to']}" in text
 
 
-def test_the_card_sentence_leaves_where_the_output_is_to_typed_output() -> None:
+async def test_the_card_sentence_leaves_where_the_output_is_to_typed_output() -> None:
     status = JobStatus(state=JobState.FAILED, exit_code=1, message="fatal='MPI_ABORT'")
     logs = {"stdout": {"path": "/run/out.log", "size": 9}, "stderr": {"path": "/run/err.log"}}
     end = endings.ending(status, logs=logs)
