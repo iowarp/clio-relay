@@ -61,6 +61,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name
 from clio_relay.surface import last_known
+from clio_relay.surface.card_clocks import clock_of, clocks, started_on
 from clio_relay.surface.endpoints import service_ready
 
 if TYPE_CHECKING:
@@ -409,88 +410,9 @@ def _site(service: RelayService, site_id: str) -> dict[str, Any]:
         return {"id": site_id, "label": site_id}
 
 
-def _when(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        found = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return found if found.tzinfo else found.replace(tzinfo=UTC)
-
-
-LOCAL_CLOCK = endings.LOCAL_CLOCK
-"""Where relay's own times are read: the request to end a job, ``ended_at``,
-``bound_ended_at``."""
-
-
 def started(record: OperationRecord) -> datetime | None:
-    """When the job itself started, not the operation (:func:`started_on`)."""
+    """When the job itself started, not the operation (:func:`card_clocks.started_on`)."""
     return started_on(record)[0]
-
-
-Clock = tuple[str | None, str | None]
-"""A time's clock: its kind (``scheduler``, ``compute_node``, ``here``) and its host."""
-
-
-def started_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
-    """When the job itself started, and the clock that time was read on.
-
-    The scheduler's start for this job, as its adapter reported it (``started_at``
-    in the result, set only for the handle's own job id), comes first, on the
-    scheduler's clock (``scheduler``); then the first state JARVIS wrote from
-    inside the allocation (a component line with hosts), on the clock of the host
-    that wrote it (``compute_node``, the line's ``clock``); then the start of
-    relay's latest running stretch, after any install job or requeue before it,
-    on this computer's (``here``).
-    """
-    result = record.result or {}
-    found = _when(result.get("started_at"))
-    if found is not None:
-        return found, ("scheduler", None)
-    lines = cast(list[dict[str, Any]], result.get("components") or [])
-    inside = [
-        (at, line.get("clock"))
-        for line in lines
-        if line.get("hosts") and (at := _when(line.get("at")))
-    ]
-    if inside:
-        at, host = min(inside, key=lambda item: item[0])
-        return at, ("compute_node", host if isinstance(host, str) and host else None)
-    if record.handle is None:
-        return None, (None, None)
-    running: datetime | None = None
-    for change in record.history:
-        if change.state == OperationState.RUNNING:
-            running = running or change.at
-        elif not change.state.final:
-            # Waiting again (an install job before it, a requeue): a later stretch counts.
-            running = None
-    return running, ("here" if running else None, None)
-
-
-def clock_of(site_label: str, clock: Clock) -> dict[str, str] | None:
-    """Name a time's clock for the person: whose clock wrote it."""
-    kind, host = clock
-    if kind is None:
-        return None
-    if kind == "scheduler":
-        label = f"{site_label}'s scheduler clock"
-    elif kind == "compute_node":
-        label = f"{host}'s clock" if host else "the compute node's clock"
-    else:
-        label = LOCAL_CLOCK
-    return {"clock": kind, "label": label} | ({"host": host} if host else {})
-
-
-def _clocks(site_label: str, times: dict[str, tuple[object, Clock]]) -> dict[str, dict[str, str]]:
-    """Name the clock each of the card's times was read on, for the times it has.
-
-    The site's clocks and this computer's can be seconds or minutes apart, so a
-    card never sets two times side by side without saying whose each is.
-    """
-    named = {key: clock_of(site_label, clock) for key, (value, clock) in times.items() if value}
-    return {key: found for key, found in named.items() if found}
 
 
 def held_for(record: OperationRecord) -> tuple[float | None, int | None]:
@@ -715,7 +637,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "started_at": began.isoformat() if began else None,
         "ended_at": ended.isoformat() if ended else None,
         "bound_ended_at": bound,
-        "clocks": _clocks(
+        "clocks": clocks(
             str(site.get("label") or record.site),
             {
                 "started_at": (began, began_on),

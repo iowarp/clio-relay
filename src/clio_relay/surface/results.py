@@ -311,3 +311,8 @@ def record_result(
         if ui is not None:
             result.meta = {**(result.meta or {}), SERVICE_META: ui}
     return result
+
+
+def cancel_result(service: RelayService, record: OperationRecord) -> ToolResult:
+    """Render a cancel's or stop's reply: it did not submit the job (``submitted=False``)."""
+    return record_result(service, record, submitted=False)

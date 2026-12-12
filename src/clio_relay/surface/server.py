@@ -96,6 +96,7 @@ from clio_relay.surface.results import CHANGE as _CHANGE
 from clio_relay.surface.results import (
     OPERATION_META,
     TASK_POLL_INTERVAL_MS,
+    cancel_result,
     operation_result,
     record_result,
     task_optional,
@@ -531,9 +532,7 @@ class RelayServer:
             record = self.service.operation(operation_id)
         guarded = confirm.guarded_end(self.service, record)
         if (not flagged and not guarded) or record.state.final or confirm.covered_by_run(record):
-            result = record_result(
-                self.service, await self.service.cancel(operation_id), submitted=False
-            )
+            result = cancel_result(self.service, await self.service.cancel(operation_id))
             if flagged:
                 result.meta = job_card.not_needed(result.meta)
             return result
@@ -550,9 +549,7 @@ class RelayServer:
 
         again = f"call {'serve with stop' if verb == 'stop' else 'run with cancel'} again"
         done = await confirm.with_person(ctx, self.service, call, again=again)
-        if isinstance(done, OperationRecord):
-            return record_result(self.service, done, submitted=False)
-        return done
+        return cancel_result(self.service, done) if isinstance(done, OperationRecord) else done
 
     def _service_op(self, operation_id: str) -> OperationRecord:
         record = self.service.operation(operation_id)
