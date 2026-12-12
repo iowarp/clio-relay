@@ -20,8 +20,8 @@ A job's `OutputRef` paths are absolute, so they can be read back as they are.
 
 | Op | Arguments | Does | Refuses with |
 | --- | --- | --- | --- |
-| `list` | `path` | Lists a directory; a file lists as itself | `path_not_found` |
-| `stat` | `path` | Describes one path: kind, size, modified time | `path_not_found` |
+| `list` | `path` | Lists a directory; a file, broken symlink, or unreadable path lists as itself | `path_not_found` |
+| `stat` | `path` | Describes one path: kind (`file`, `dir`, `broken_link`, `unreadable`, `other`), size, modified time | `path_not_found` |
 | `read` | `path`, `offset`, `limit` | Returns up to 4 MiB from `offset` | `path_not_found` |
 | `write` | `path`, `content` or `content_base64`, `overwrite` | Writes a file of up to 4 MiB whole, making parent directories | `path_exists` without `overwrite` |
 | `write` (chunk) | as above, plus `offset` and `final` | Adds one chunk of a larger upload (see below) | `invalid_arguments` with `resume_at` on a wrong offset |
@@ -29,6 +29,10 @@ A job's `OutputRef` paths are absolute, so they can be read back as they are.
 | `stage` | `content` or `content_base64` | Puts bytes in the site's content store and returns their SHA-256, which a job input names | |
 | `upload` | `local_path`, `path`, `overwrite` | Copies a file on the relay host to the site and checks its SHA-256 there (see below) | `path_not_found` for a missing local file; `path_exists` without `overwrite` |
 | `download` | `path`, `local_path`, `overwrite` | Copies a site file to the relay host and checks it against the site's SHA-256 | `path_not_found`; `path_exists` for a local file without `overwrite` |
+
+`list` never fails on a broken symlink or an unreadable entry: a dangling
+symlink is reported with kind `broken_link`, and an entry whose metadata or
+contents cannot be read is reported with kind `unreadable`.
 
 `delete` removes a symlink itself and never follows it. A relative path that
 leaves the work directory refuses with `invalid_arguments` on every op.

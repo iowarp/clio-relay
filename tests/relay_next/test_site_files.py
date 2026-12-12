@@ -118,3 +118,35 @@ async def test_protected_paths_refuse_before_the_site_is_asked(tmp_path: Path, p
         await NoRootStat(tmp_path).delete(path, recursive=True)
     assert refused.value.reason == RefusalReason.INVALID_ARGUMENTS
     assert "is not deleted: it is the work directory" in refused.value.message
+
+
+class BrokenAndUnreadable(MemoryFiles):
+    async def kind(self, path: str) -> Kind:
+        if path == "/work/dangling":
+            return "link"
+        if path in {"/work/secret", "/work/secret-dir"}:
+            return "dir" if path.endswith("-dir") else "file"
+        return await super().kind(path)
+
+    async def describe(self, path: str) -> FileEntry:
+        if path == "/work/dangling":
+            raise Refusal(RefusalReason.PATH_NOT_FOUND, "dangling target")
+        if path == "/work/secret":
+            raise Refusal(RefusalReason.POLICY_REFUSED, "permission denied")
+        if path == "/work/secret-dir":
+            return FileEntry(path=path, kind="dir")
+        return await super().describe(path)
+
+    async def children(self, path: str) -> list[FileEntry]:
+        if path == "/work/secret-dir":
+            raise Refusal(RefusalReason.POLICY_REFUSED, "permission denied")
+        return await super().children(path)
+
+
+async def test_broken_link_and_unreadable_entries_do_not_fail_list_or_stat(tmp_path: Path) -> None:
+    files = BrokenAndUnreadable(tmp_path)
+    assert (await files.stat("dangling")).kind == "broken_link"
+    assert [e.kind for e in await files.list("dangling")] == ["broken_link"]
+    assert (await files.stat("secret")).kind == "unreadable"
+    assert [e.kind for e in await files.list("secret")] == ["unreadable"]
+    assert [e.kind for e in await files.list("secret-dir")] == ["unreadable"]

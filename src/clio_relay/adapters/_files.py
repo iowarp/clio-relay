@@ -20,13 +20,25 @@ from clio_relay.jobs.file_rules import (
     protected_refusal,
     resume_refusal,
 )
-from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 
 def _entry(path: Path, shown: str) -> FileEntry:
-    info = path.stat()
-    kind = "dir" if path.is_dir() else "file" if path.is_file() else "other"
+    try:
+        info = path.stat()
+    except OSError as exc:
+        try:
+            link_info = path.lstat()
+        except OSError:
+            return FileEntry(path=shown, kind="unreadable")
+        modified = datetime.fromtimestamp(link_info.st_mtime, UTC)
+        if stat.S_ISLNK(link_info.st_mode):
+            kind: FileKind = "unreadable" if isinstance(exc, PermissionError) else "broken_link"
+            return FileEntry(path=shown, kind=kind, modified=modified)
+        return FileEntry(path=shown, kind="unreadable", modified=modified)
+    mode = info.st_mode
+    kind = "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
     return FileEntry(
         path=shown,
         kind=kind,
@@ -82,22 +94,36 @@ class LocalFileAccess:
         target = self.resolve(path)
 
         def _list() -> list[FileEntry]:
-            if not target.exists():
-                raise self._missing(path)
-            if not target.is_dir():
-                return [_entry(target, str(target))]
-            return [
-                _entry(child, str(child))
-                for child in sorted(target.iterdir(), key=lambda item: item.name)
-            ]
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                raise self._missing(path) from None
+            except OSError:
+                return [FileEntry(path=str(target), kind="unreadable")]
+            entry = _entry(target, str(target))
+            if entry.kind != "dir":
+                return [entry]
+            try:
+                children = sorted(target.iterdir(), key=lambda item: item.name)
+            except OSError:
+                return [FileEntry(path=str(target), kind="unreadable", modified=entry.modified)]
+            return [_entry(child, str(child)) for child in children]
 
         return await asyncio.to_thread(_list)
 
     async def stat(self, path: str) -> FileEntry:
         target = self.resolve(path)
-        if not target.exists():
-            raise self._missing(path)
-        return await asyncio.to_thread(_entry, target, str(target))
+
+        def _stat() -> FileEntry:
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                raise self._missing(path) from None
+            except OSError:
+                return FileEntry(path=str(target), kind="unreadable")
+            return _entry(target, str(target))
+
+        return await asyncio.to_thread(_stat)
 
     async def read(self, path: str, *, offset: int = 0, limit: int | None = None) -> bytes:
         target = self.resolve(path)

@@ -178,3 +178,25 @@ async def test_a_path_transfer_is_hashed_on_the_site(
     assert back.read_bytes() == b"0123456789"
     missing = await refusal(files.sha256("up/none.bin"))
     assert missing.reason == RefusalReason.PATH_NOT_FOUND
+
+
+async def test_list_and_stat_report_broken_links_and_unreadable_entries(
+    files: SshFileAccess, home: Path
+) -> None:
+    work = home / "relay"
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "ok.txt").write_bytes(b"ok")
+    (work / "dangling").symlink_to(work / "does-not-exist")
+    locked = work / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        entries = {Path(e.path).name: e for e in await files.list("")}
+        assert entries["ok.txt"].kind == "file"
+        assert entries["dangling"].kind == "broken_link"
+        assert (await files.stat("dangling")).kind == "broken_link"
+        assert [e.kind for e in await files.list("dangling")] == ["broken_link"]
+        if getattr(os, "geteuid", lambda: 1)() != 0:
+            assert [e.kind for e in await files.list("locked")] == ["unreadable"]
+    finally:
+        locked.chmod(0o700)

@@ -246,11 +246,14 @@ class Endpoint(BaseModel):
     )
 
 
+FileKind = Literal["file", "dir", "broken_link", "unreadable", "other"]
+
+
 class FileEntry(BaseModel):
     """One entry of a directory listing."""
 
     path: str
-    kind: Literal["file", "dir", "other"]
+    kind: FileKind
     size: int | None = None
     modified: datetime | None = None
 
