@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 
+from clio_relay.jobs import endings
 from clio_relay.jobs.handles import (
     PROVENANCE_METADATA,
     VIEW_METADATA,
@@ -117,6 +118,16 @@ async def test_a_long_log_shows_its_start_and_end_by_place_alone() -> None:
     assert tail.startswith("line ")
     text = logs_text({"stdout": found}, "lab")
     assert f"offset={found['head_to']}, limit={found['from'] - found['head_to']}" in text
+
+
+def test_the_card_sentence_leaves_where_the_output_is_to_typed_output() -> None:
+    status = JobStatus(state=JobState.FAILED, exit_code=1, message="fatal='MPI_ABORT'")
+    logs = {"stdout": {"path": "/run/out.log", "size": 9}, "stderr": {"path": "/run/err.log"}}
+    end = endings.ending(status, logs=logs)
+    assert "/run/out.log" in end["sentence"] and "/run/err.log" in end["sentence"]
+    assert "/run/" not in end["card_sentence"]
+    assert end["card_sentence"].endswith("JARVIS's record of it: fatal='MPI_ABORT'.")
+    assert set(end["output"]) == {"stdout", "stderr"}
 
 
 async def test_run_outputs_carry_relays_provenance(relay_paths: RelayPaths) -> None:

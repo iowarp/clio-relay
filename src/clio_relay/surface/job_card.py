@@ -127,15 +127,16 @@ def _outcome(record: OperationRecord) -> str | None:
 def _end(record: OperationRecord) -> dict[str, Any] | None:
     """How the job ended (``how``, ``headline``, ``sentence``), once it has.
 
-    A failed job's ``output`` is the start and end of its own stdout and stderr,
-    each with its whole file's path: the application's words, unpicked, from the
-    windows kept under ``result.logs``.
+    ``sentence`` says what ended and why (``end.card_sentence``); where the output
+    is lives only in ``output``: the start and end of the job's own stdout and
+    stderr, each with its whole file's path, from the windows under ``result.logs``.
     """
     result = record.result or {}
     end = cast(dict[str, Any], result.get("end") or {})
     if not record.state.final or not end:
         return None
     found = {key: end.get(key) for key in ("how", "headline", "sentence")}
+    found["sentence"] = end.get("card_sentence") or found["sentence"]
     logs = cast(dict[str, Any], result.get("logs") or {})
     keys = ("path", "size", "head", "head_to", "from", "text")
     found["output"] = {

@@ -260,8 +260,12 @@ read in the application's own words, by position alone, never by a pattern:
 `end.output` holds each stream's `path`, `size`, `head` (its first 4 KB, to
 `head_to`) and `text` (its last 8 KB, `from` on), or the whole file up to
 12 KB, and the result text shows both ends and the `files_read` call for the
-bytes between. Runs and services, on every adapter and transport, read it the
-same way.
+bytes between. The card's `end.sentence` says only what ended and why, with
+JARVIS's record; where the output is lives only in its typed `end.output`, so a
+host never cuts it out of the words. The operation's `result.end` keeps both:
+`sentence`, the agent's, with the files' paths, and `card_sentence`, the
+card's. Runs and services, on every adapter and transport, read it the same
+way.
 
 The card's times come from different clocks: the scheduler's start, a compute
 node's lines (JARVIS's `clock` on each `components.jsonl` line), or relay's own
