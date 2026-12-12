@@ -141,15 +141,17 @@ async def _records(files: FileAccess, directory: str) -> list[dict[str, Any]]:
     return [line for tail in tails for line in tail]
 
 
-def _view_output(name: object, view: object) -> OutputRef | None:
+def _view_output(name: object, view: object, execution: str | None = None) -> OutputRef | None:
     shown = _dict(view)
     path = shown.get("path")
     if not isinstance(path, str) or not path:
         return None
+    resolved = jarvis_submit.resolve_view_path(shown, execution)
+    resolved_path = str(resolved.get("path") or path)
     return OutputRef(
-        name=str(name or shown.get("name") or _name(path)),
-        path=path,
-        metadata={VIEW_METADATA: shown},
+        name=str(name or resolved.get("name") or _name(resolved_path)),
+        path=resolved_path,
+        metadata={VIEW_METADATA: resolved},
     )
 
 
@@ -292,7 +294,7 @@ def latest_step(
         [line for line in steps if line.get("package_name") == stepping] if counted else steps
     )
     clio = _dict(_dict(latest.get("metadata")).get("clio"))
-    output = _view_output(clio.get("output"), clio.get("view"))
+    output = _view_output(clio.get("output"), clio.get("view"), execution)
     data: dict[str, Any] = {
         EXECUTION: execution,
         "state": latest.get("state"),
