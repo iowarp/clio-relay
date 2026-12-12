@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from clio_relay.jobs.spec import JobSpec, Layout, PackageRef
 
@@ -34,6 +34,46 @@ def charge_steps(steps: Sequence[PackageRef], allocation: int) -> list[ChargeSte
             nodes = None if found is None else found[1] - found[0]
         shares.append(ChargeStep(package=step.name, host_slice=host_slice, nodes=nodes))
     return shares
+
+
+def _normalize_step(step: ChargeStep) -> ChargeStep:
+    """Fill a step's missing ranks or exact ranks_per_node when its node count gives it."""
+    ranks = step.ranks
+    per_node = step.ranks_per_node
+    if ranks is None and per_node is not None and step.nodes is not None:
+        ranks = per_node * step.nodes
+    if (
+        per_node is None
+        and ranks is not None
+        and step.nodes is not None
+        and ranks % step.nodes == 0
+    ):
+        per_node = ranks // step.nodes
+    if ranks == step.ranks and per_node == step.ranks_per_node:
+        return step
+    return step.model_copy(update={"ranks": ranks, "ranks_per_node": per_node})
+
+
+def _step_rank_summary(
+    steps: Sequence[ChargeStep], nodes: int
+) -> tuple[int | None, int | None] | None:
+    """Return ``(ranks, ranks_per_node)`` from ``steps``, or None when no step carries ranks.
+
+    When steps carry their own ranks, the job-level total is their sum (when every
+    step's ranks are known), and the job-level ``ranks_per_node`` is set only when
+    every step uses the same figure and it agrees with the allocation's total.
+    """
+    if not steps or all(step.ranks is None and step.ranks_per_node is None for step in steps):
+        return None
+    known_ranks = [step.ranks for step in steps if step.ranks is not None]
+    total = sum(known_ranks) if len(known_ranks) == len(steps) else None
+    known_per_node = [step.ranks_per_node for step in steps if step.ranks_per_node is not None]
+    if len(known_per_node) == len(steps) and len(set(known_per_node)) == 1:
+        only = known_per_node[0]
+        per_node: int | None = only if (total is None or total == nodes * only) else None
+    else:
+        per_node = None
+    return total, per_node
 
 
 class Charge(BaseModel):
@@ -78,6 +118,17 @@ class Charge(BaseModel):
     rationale: str | None = None
     alternatives: list[Layout] = Field(default_factory=list[Layout])
 
+    @model_validator(mode="after")
+    def _reconcile_step_ranks(self) -> Self:
+        if not self.steps:
+            return self
+        normalized = [_normalize_step(step) for step in self.steps]
+        summary = _step_rank_summary(normalized, self.nodes)
+        if summary is not None:
+            self.steps = normalized
+            self.ranks, self.ranks_per_node = summary
+        return self
+
     def with_layout(self, spec: JobSpec) -> Charge:
         """Return a copy with ``spec``'s threads, memory, steps and sizing filled in."""
         resources = spec.resources
@@ -101,16 +152,24 @@ class Charge(BaseModel):
         as its package contract reads them from its parameters. A pipeline's
         steps share one allocation but not one layout: a viewer may run one
         rank beside a solver's many, so the job's ranks per node alone misleads.
+        When steps carry their own ranks, the job-level total is their sum, and
+        ``ranks_per_node`` is kept only when every step uses the same one.
         """
         if len(layouts) != len(self.steps):
             return self
         steps = [
-            step.model_copy(
-                update={
-                    "ranks": step.ranks or ranks,
-                    "ranks_per_node": step.ranks_per_node or per_node,
-                }
+            _normalize_step(
+                step.model_copy(
+                    update={
+                        "ranks": step.ranks or ranks,
+                        "ranks_per_node": step.ranks_per_node or per_node,
+                    }
+                )
             )
             for step, (ranks, per_node) in zip(self.steps, layouts, strict=True)
         ]
-        return self.model_copy(update={"steps": steps})
+        update: dict[str, Any] = {"steps": steps}
+        summary = _step_rank_summary(steps, self.nodes)
+        if summary is not None:
+            update["ranks"], update["ranks_per_node"] = summary
+        return self.model_copy(update=update)

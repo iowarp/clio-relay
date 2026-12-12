@@ -131,3 +131,82 @@ def test_partition_specific_billing_override_and_describing_section() -> None:
     }
     assert pricing.billing_mode(described.info, "compute") == "per_core"
     assert pricing.billing_mode(described.info, "gpu") == "per_node"
+
+
+def test_pipeline_charge_rank_totals_and_nodes_line() -> None:
+    info = _site_info(billing="per_node", physical_cores=20)
+    site = _site_entry(ask="always")
+
+    mixed_spec = JobSpec.model_validate(
+        {
+            "packages": [
+                {"name": "clio_jarvis.pvserver", "parameters": {"host_slice": "0:1"}},
+                {"name": "clio_jarvis.xcompact3d", "parameters": {"host_slice": "1:5"}},
+            ],
+            "resources": {
+                "node_count": 5,
+                "process_count": 100,
+                "processes_per_node": 20,
+                "exclusive_node_use": True,
+            },
+            "attributes": {"duration": "PT50M", "queue_name": "compute"},
+        }
+    )
+    mixed = (
+        pricing.charge("cluster", mixed_spec, info=info)
+        .with_layout(mixed_spec)
+        .with_step_ranks([(4, 4), (80, 20)])
+    )
+    assert mixed.ranks == 84
+    assert mixed.ranks_per_node is None
+    mixed_card = approval_message("Start pipeline", site, mixed, mixed_spec.steps(), exclusive=True)
+    assert "- Nodes: 5, 84 ranks in all, whole nodes (exclusive)" in mixed_card
+    assert "  1. clio_jarvis.pvserver on nodes 0:1, 1 node, 4 ranks" in mixed_card
+    assert "  2. clio_jarvis.xcompact3d on nodes 1:5, 4 nodes, 80 ranks (20 per node)" in mixed_card
+
+    uniform_spec = JobSpec.model_validate(
+        {
+            "packages": [
+                {"name": "clio_jarvis.step_a", "parameters": {"host_slice": "0:1"}},
+                {"name": "clio_jarvis.step_b", "parameters": {"host_slice": "1:5"}},
+            ],
+            "resources": {
+                "node_count": 5,
+                "process_count": 100,
+                "processes_per_node": 20,
+                "exclusive_node_use": True,
+            },
+            "attributes": {"duration": "PT50M", "queue_name": "compute"},
+        }
+    )
+    uniform = (
+        pricing.charge("cluster", uniform_spec, info=info)
+        .with_layout(uniform_spec)
+        .with_step_ranks([(20, 20), (80, 20)])
+    )
+    assert uniform.ranks == 100
+    assert uniform.ranks_per_node == 20
+    uniform_card = approval_message(
+        "Start pipeline", site, uniform, uniform_spec.steps(), exclusive=True
+    )
+    assert "- Nodes: 5, 20 ranks per node (100 in all), whole nodes (exclusive)" in uniform_card
+
+    single_spec = JobSpec.model_validate(
+        {
+            "package": {"name": "clio_jarvis.xcompact3d"},
+            "resources": {
+                "node_count": 4,
+                "process_count": 80,
+                "processes_per_node": 20,
+                "exclusive_node_use": True,
+            },
+            "attributes": {"duration": "PT50M", "queue_name": "compute"},
+        }
+    )
+    single = pricing.charge("cluster", single_spec, info=info).with_layout(single_spec)
+    assert single.ranks == 80
+    assert single.ranks_per_node == 20
+    single_card = approval_message(
+        "Run xcompact3d", site, single, single_spec.steps(), exclusive=True
+    )
+    assert "- Nodes: 4, 20 ranks per node (80 in all), whole nodes (exclusive)" in single_card
