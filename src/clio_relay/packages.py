@@ -61,6 +61,8 @@ class PackageEntry(BaseModel):
     title: str | None = None
     """The contract's ``title``: the software's name as a person knows it (LAMMPS)."""
     summary: str | None = None
+    software_version: str | None = None
+    """The upstream software version declared in ``provenance.upstream`` (e.g. ``5.13.1``)."""
     parameters: dict[str, Any] = Field(default_factory=dict[str, Any])
     outputs: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     progress: dict[str, Any] | None = None
@@ -121,6 +123,38 @@ def _parameters(menu: list[dict[str, Any]] | None, contract: dict[str, Any]) -> 
     return schema
 
 
+def _contract_software_version(contract: Mapping[str, Any]) -> str | None:
+    """Return the first upstream software version declared in ``contract.provenance``."""
+    provenance = contract.get("provenance")
+    if not isinstance(provenance, Mapping):
+        return None
+    upstream = provenance.get("upstream")
+    if not isinstance(upstream, list):
+        return None
+    for item in cast(list[Any], upstream):
+        if not isinstance(item, Mapping):
+            continue
+        ver = str(item.get("version") or "").strip()
+        if ver:
+            return ver
+    return None
+
+
+_INSTALL_QUERY_VERSION_RE = re.compile(r"@([0-9]+(?:\.[0-9]+)*)")
+
+
+def step_software_version(
+    step: PackageRef, versions: Mapping[str, str] | None = None
+) -> str | None:
+    """Return a step's upstream software version, honoring an explicit ``install_query`` spec."""
+    query = step.parameters.get("install_query") if isinstance(step.parameters, Mapping) else None
+    if isinstance(query, str) and query.strip():
+        match = _INSTALL_QUERY_VERSION_RE.search(query)
+        if match:
+            return match.group(1)
+    return (versions or {}).get(step.name)
+
+
 def describe_package(listed: dict[str, Any]) -> PackageEntry:
     """Return the catalog entry of one package :func:`~clio_relay.jarvis_site.parse_packages` read.
 
@@ -149,6 +183,7 @@ def describe_package(listed: dict[str, Any]) -> PackageEntry:
         kind=str(contract["kind"]) if contract.get("kind") else None,
         title=" ".join(str(contract["title"]).split()) if contract.get("title") else None,
         summary=" ".join(str(contract["summary"]).split()) if contract.get("summary") else None,
+        software_version=_contract_software_version(contract),
         parameters=_parameters(cast(list[dict[str, Any]] | None, listed.get("menu")), contract),
         outputs=outputs,
         progress={
@@ -397,6 +432,12 @@ class PackageCatalog:
     def titles(self, site: str) -> dict[str, str]:
         """Each package's contract title, by package name."""
         return {entry.name: entry.title for entry in self.all(site) if entry.title}
+
+    def software_versions(self, site: str) -> dict[str, str]:
+        """Each package's declared upstream software version, by package name."""
+        return {
+            entry.name: entry.software_version for entry in self.all(site) if entry.software_version
+        }
 
     def store(self, site: str, listed: list[dict[str, Any]]) -> list[PackageEntry]:
         """Record what the site listed, every entry described from this listing.
