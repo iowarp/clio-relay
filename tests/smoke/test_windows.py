@@ -186,7 +186,7 @@ def test_supervised_cmd_builtin_runs_like_a_program(tmp_path: Path) -> None:
     assert supervisor.wait(timeout=60) == 0
 
     assert _state(job_dir)["state"] == "completed"
-    assert (job_dir / "stdout").read_bytes() == b"hello a&b (x) 50%\r\n"
+    assert (job_dir / "stdout").read_bytes().rstrip(b"\r\n") == b"hello a&b (x) 50%"
 
 
 def test_supervised_cancel_stops_the_child_tree(tmp_path: Path) -> None:

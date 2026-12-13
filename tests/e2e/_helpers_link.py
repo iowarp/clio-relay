@@ -196,6 +196,8 @@ def _page(url: str, action: str | None = None) -> str:
         if action is None or got.status_code != 200 or "name='csrf'" not in got.text:
             return got.text
         fields = dict(re.findall(r"type='hidden' name='([^']+)' value='([^']*)'", got.text))
+        # A browser sends the checked radio: the recommended choice.
+        fields.update(re.findall(r"type='radio' name='([^']+)' value='([^']*)' checked", got.text))
         token = re.search(r"name='t' value='([^']+)'", got.text)
         csrf = re.search(r"name='csrf' value='([^']+)'", got.text)
         assert token is not None and csrf is not None, got.text
@@ -236,7 +238,8 @@ async def settle(client: Client[Any], started: dict[str, Any]) -> dict[str, Any]
 
 async def sign_in(client: Client[Any], site: str) -> None:
     """Sign in to ``site`` through a small run's ask pages, unless relay already reaches it."""
-    probe = await call(client, "files", {"site": site, "op": "list", "path": "."})
+    # exec_read needs no directory on the site, which a fresh run directory lacks.
+    probe = await call(client, "exec_read", {"site": site, "command": ["true"]})
     if reason(probe) != "needs_sign_in":
         accepted(probe, "the first look at the site")
         return
@@ -247,7 +250,7 @@ async def sign_in(client: Client[Any], site: str) -> None:
     assert operation is not None, started
     await wait_state(client, operation, FINAL_STATES)
     accepted(
-        await call(client, "files", {"site": site, "op": "list", "path": "."}),
+        await call(client, "exec_read", {"site": site, "command": ["true"]}),
         "a look after the sign-in",
     )
 
