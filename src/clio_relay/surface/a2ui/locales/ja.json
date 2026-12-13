@@ -298,6 +298,7 @@
   "removed yesterday": "昨日削除",
   "ssh ConnectTimeout": "ssh の ConnectTimeout",
   "the MPI interconnect tool (ucx_info) was not found on the compute nodes, so this run uses standard networking instead (slower, but correct)": "計算ノードで MPI インターコネクトツール (ucx_info) が見つからなかったため、この実行では代わりに標準ネットワークを使用します（低速ですが正常です）",
+  "the MPI picked for this run was built without fast-interconnect support, so this run uses standard networking instead (slower, but correct)": "この実行で選択された MPI は高速インターコネクト対応なしでビルドされているため、この実行では代わりに標準ネットワークを使用します（低速ですが正常です）",
   "the fast interconnect could not be verified for MPI on all nodes, so this run uses standard networking instead (slower, but correct)": "全ノードで MPI 用の高速インターコネクトを確認できなかったため、この実行では標準ネットワークを使用します（低速ですが正しく動作します）",
   "the fast interconnect has not been verified on every node yet": "高速インターコネクトはまだすべてのノードで検証されていません",
   "the fast interconnect is not active on every node, so this run uses standard networking instead (slower, but correct)": "高速インターコネクトが全ノードで有効ではないため、この実行では標準ネットワークを使用します（低速ですが正しく動作します）",

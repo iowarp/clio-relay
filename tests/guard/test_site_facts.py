@@ -87,6 +87,65 @@ def test_a_ucx_device_unusable_advisory_passes_through_untouched() -> None:
     assert status.site_facts == facts
 
 
+def _mpi_no_rdma() -> dict[str, Any]:
+    issue = _issue("advisory", "sha256:c2")
+    issue["reason_codes"] = ["mpi_no_rdma_transport"]
+    issue["details"]["reasons"] = [
+        {
+            "code": "mpi_no_rdma_transport",
+            "severity": "advisory",
+            "roles": ["data"],
+            "rdma_device": "mlx5_0:1",
+            "mpi": {
+                "flavour": "openmpi",
+                "prefix": "/opt/spack/openmpi-5.0.5",
+                "probe_tool": "ompi_info",
+                "components": {"btl": ["self", "sm", "tcp"], "pml": ["ob1"]},
+                "rdma_transports": [],
+                "linked_rdma_libs": [],
+            },
+            "person_message": "The selected Open MPI build has no RDMA transport.",
+            "options": [
+                {"id": "keep_tcp"},
+                {"id": "reuse_site_mpi", "candidates": ["/opt/mpi/openmpi-ucx"]},
+                {"id": "build_mpi_with_ucx", "example_spec": "openmpi +ucx"},
+            ],
+        }
+    ]
+    return issue
+
+
+def test_an_mpi_no_rdma_transport_advisory_passes_through_with_plain_sentence() -> None:
+    from clio_relay import jarvis_plan
+
+    advisory = _mpi_no_rdma()
+    assert site_facts.plain_message(advisory) == (
+        "The MPI picked for this run was built without fast-interconnect support, "
+        "so this run uses standard networking instead (slower, but correct)."
+    )
+    check = json.dumps({"ok": True, "questions": [], "warnings": [advisory]})
+    install_failures.raise_for(3, check, site="ares")
+    assert site_facts.questions(check) == []
+    plan_doc = {
+        "schema_version": jarvis_plan.PLAN_SCHEMA,
+        "plan_sha256": "abc123",
+        "warnings": [advisory],
+    }
+    parsed = jarvis_plan.parse(json.dumps(plan_doc))
+    assert parsed is not None
+    assert parsed["warnings"] == [advisory]
+    (card_advisory,) = jarvis_plan.advisories(parsed)
+    assert card_advisory["message"] == site_facts.plain_message(advisory)
+    facts = {
+        "schema_version": "jarvis.site-facts.v1",
+        "issues": [advisory],
+        "advisories": [advisory],
+        "confirmed": [],
+    }
+    status = record_status({"state": "succeeded", "metadata": {"site_facts": facts}})
+    assert status.site_facts == facts
+
+
 def test_the_execution_carries_jarvis_site_facts_untouched() -> None:
     facts = {
         "schema_version": "jarvis.site-facts.v1",

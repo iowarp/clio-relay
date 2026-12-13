@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.7 (2026-12-12)
+
+### Changed
+
+- Relay installs jarvis-cd `18f37afc`, which probes the chosen MPI build's own
+  launch transport.
+- `site_facts.PLAIN_REASONS` and the A2UI locales carry a plain localized
+  sentence for `mpi_no_rdma_transport`, while the reason's structured evidence
+  and `options` pass through untouched on check `warnings[]` and execution
+  `metadata.site_facts`.
+
 ## 2.0.6 (2026-12-13)
 
 ### Changed
