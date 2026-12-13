@@ -770,7 +770,7 @@ def render_pipeline(document: Mapping[str, object]) -> str:
 
 # The site script (clio_relay.jarvis_site_script)
 
-SiteMode = Literal["submit", "plan", "install", "install_plan", "check", "recheck"]
+SiteMode = Literal["submit", "plan", "install", "install_plan", "check", "recheck", "recheck_plan"]
 
 
 def steps_argument(spec: JobSpec) -> str:
@@ -789,12 +789,12 @@ def site_arguments(
 ) -> list[str]:
     """Return the site script's arguments after ``$0``.
 
-    ``answers`` is for ``install``, ``install_plan`` and ``recheck`` only. ``pipeline`` is
-    the YAML text, for an adapter that cannot place ``relay.pipeline.yaml`` in the job
-    directory itself.
+    ``answers`` is for ``install``, ``install_plan``, ``recheck`` and ``recheck_plan`` only.
+    ``pipeline`` is the YAML text, for an adapter that cannot place ``relay.pipeline.yaml``
+    in the job directory itself.
     """
     arguments = [mode, jarvis, execution, steps_argument(spec)]
-    if mode in ("install", "install_plan", "recheck"):
+    if mode in ("install", "install_plan", "recheck", "recheck_plan"):
         arguments.append(json.dumps(dict(answers or {}), sort_keys=True, separators=(",", ":")))
     return arguments if pipeline is None else [*arguments, pipeline]
 
@@ -921,7 +921,10 @@ def install_command(
     instead: a job in which JARVIS checks the software with the answers
     (``+check +submit``) and builds nothing.
     """
-    mode: SiteMode = "install_plan" if plan else ("recheck" if is_recheck(answers) else "install")
+    if plan:
+        mode: SiteMode = "recheck_plan" if is_recheck(answers) else "install_plan"
+    else:
+        mode = "recheck" if is_recheck(answers) else "install"
     arguments = site_arguments(
         spec,
         mode=mode,
@@ -1134,8 +1137,9 @@ def record_status(
             started_at=scheduler_start(record, job_id),
         )
     state = _STATES[native]
-    queue = _dict(metadata.get("queue"))
-    waiting = state == JobState.QUEUED and queue.get("state", "pending") == "pending"
+    raw_queue = _dict(metadata.get("queue"))
+    waiting = state == JobState.QUEUED and raw_queue.get("state", "pending") == "pending"
+    queue = _stable_queue(raw_queue) if waiting and raw_queue else {}
     message = _control_message(control, state) or (
         error if isinstance(error, str) and error else None
     )
@@ -1161,7 +1165,7 @@ def record_status(
         message=message,
         control=control,
         progress=progress,
-        queue=queue if waiting and queue else None,
+        queue=queue or None,
         issues=issues,
         site_facts=_dict(metadata.get("site_facts")) or None,
         outcomes=_dict(metadata.get("outcomes")) or None,
@@ -1169,6 +1173,25 @@ def record_status(
         ended_at=scheduler_end_time(record) if state.final else None,
         scheduler_end=(_dict(metadata.get("scheduler_end")) or None) if state.final else None,
     )
+
+
+def _stable_queue(queue: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep scheduler queue facts without per-poll countdowns or look timestamps.
+
+    ``starts_in_s`` ticks down on every poll and ``observed_at`` stamps the look;
+    persisting either makes an unchanged pending job look changed every few seconds.
+    """
+    stable = {
+        key: value for key, value in queue.items() if key not in ("starts_in_s", "observed_at")
+    }
+    estimated = stable.get("estimated_start")
+    if not (isinstance(estimated, str) and estimated):
+        starts = _int(queue.get("starts_in_s"))
+        if starts is not None and starts >= 0:
+            stable["estimated_start"] = (
+                datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=starts)
+            ).isoformat()
+    return stable
 
 
 def spoken_duration(seconds: int) -> str:
@@ -1185,12 +1208,14 @@ def queue_message(queue: Mapping[str, Any]) -> str:
     where = f" in {partition}" if isinstance(partition, str) and partition else ""
     reason = queue.get("reason")
     why = f" ({reason})" if isinstance(reason, str) and reason else ""
-    starts = _int(queue.get("starts_in_s"))
     when = ""
-    if starts is not None:
-        when = f"; the scheduler expects it to start in about {spoken_duration(starts)}"
-    elif isinstance(queue.get("estimated_start"), str):
-        when = f"; the scheduler expects it to start at {queue['estimated_start']}"
+    estimated = queue.get("estimated_start")
+    if isinstance(estimated, str) and estimated:
+        when = f"; the scheduler expects it to start at {estimated}"
+    else:
+        starts = _int(queue.get("starts_in_s"))
+        if starts is not None:
+            when = f"; the scheduler expects it to start in about {spoken_duration(starts)}"
     fits = [
         str(item.get("partition"))
         for item in (_dict(raw) for raw in cast(list[Any], queue.get("partitions") or []))

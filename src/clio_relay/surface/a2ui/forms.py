@@ -31,6 +31,7 @@ def _first(raw: Any) -> str:
         return str(items[0]) if items and items[0] not in (None, "") else ""
     return "" if raw in (None, "") else str(raw)
 
+
 FORM_ERROR = ""
 """The error key for a message about the whole form, not one field."""
 

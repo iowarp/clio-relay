@@ -299,10 +299,46 @@ def _reported(
     return found
 
 
+def _handle_plan_data(data: Any) -> dict[str, Any] | None:
+    """Read the JARVIS plan from a handle's ``data`` dict, including a worker-wrapped handle."""
+    if not isinstance(data, dict):
+        return None
+    mapping = cast(dict[str, Any], data)
+    found = mapping.get(jarvis_plan.KEY)
+    if not isinstance(found, dict):
+        remote = mapping.get("remote")
+        if isinstance(remote, dict):
+            remote_data = cast(dict[str, Any], remote).get("data")
+            if isinstance(remote_data, dict):
+                found = cast(dict[str, Any], remote_data).get(jarvis_plan.KEY)
+    return cast(dict[str, Any], found) if isinstance(found, dict) else None
+
+
+def _install_handle_dict(record: OperationRecord) -> dict[str, Any] | None:
+    """Return the serialized active install handle from ``record.result``, if any."""
+    install = (record.result or {}).get("install")
+    if not isinstance(install, dict):
+        return None
+    install_map = cast(dict[str, Any], install)
+    if install_map.get("stage") != "installing":
+        return None
+    handle = install_map.get("handle")
+    return cast(dict[str, Any], handle) if isinstance(handle, dict) else None
+
+
 def _plan(record: OperationRecord) -> dict[str, Any] | None:
     """The plan JARVIS submitted the job with, else the one its card showed."""
-    found = record.handle.data.get(jarvis_plan.KEY) if record.handle else None
-    found = found or (record.result or {}).get(jarvis_plan.KEY)
+    if record.handle and (found := _handle_plan_data(record.handle.data)) is not None:
+        return found
+    if (ih := _install_handle_dict(record)) is not None and (
+        found := _handle_plan_data(ih.get("data"))
+    ) is not None:
+        return found
+    found = (record.result or {}).get(jarvis_plan.KEY)
+    if not isinstance(found, dict):
+        install = (record.result or {}).get("install")
+        if isinstance(install, dict):
+            found = cast(dict[str, Any], install).get("plan")
     return cast(dict[str, Any], found) if isinstance(found, dict) else None
 
 
@@ -687,7 +723,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     if walltime is None and job is not None and job.attributes.duration is not None:
         walltime = job.attributes.duration.total_seconds()
     plan = _plan(record) or {}
-    walltime = plan.get("time_limit_s") or walltime
+    walltime = plan.get("time_limit_s") or queue.get("time_limit_s") or walltime
     facts = cast(dict[str, Any] | None, (record.result or {}).get("site_facts"))
     couplings = _couplings(plan, job)
     titles = _titles(service, record.site, job)
@@ -698,6 +734,16 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         else _components(record, job, charge, state, titles)
     )
     software = _attach_software(components, software_by_pkg)
+    install_h = _install_handle_dict(record)
+    job_id = (
+        record.handle.native_id
+        if record.handle
+        else (
+            str(install_h["native_id"])
+            if install_h and install_h.get("native_id")
+            else (str(queue["native_id"]) if queue.get("native_id") else None)
+        )
+    )
     return {
         "version": VERSION,
         "operation_id": record.operation_id,
@@ -705,12 +751,12 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "kind": record.kind,
         "label": _label(service, record),
         "software": software,
-        "job_id": record.handle.native_id if record.handle else None,
+        "job_id": job_id,
         "revision": int(record.last_change.timestamp() * 1000),
         "updated_at": record.last_change.isoformat(),
         "source": "jarvis" if plan else "relay",
         "site": site,
-        "scheduler": plan.get("scheduler") or _scheduler(service, record),
+        "scheduler": plan.get("scheduler") or queue.get("provider") or _scheduler(service, record),
         "phase": phase,
         "outcome": outcome,
         "end": _end(record),
@@ -736,7 +782,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
             {
                 "reason": queue.get("reason"),
                 "position": None,
-                "starts_in_s": queue.get("starts_in_s"),
+                "estimated_start": queue.get("estimated_start"),
             }
             if phase == "queued" and queue
             else None

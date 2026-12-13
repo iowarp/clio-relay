@@ -61,7 +61,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ValidationError
 
 import clio_relay
-from clio_relay import programs
+from clio_relay import jarvis_batch, jarvis_plan, programs
 from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
@@ -582,10 +582,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 "its link was stored by an older version", "was placed by an older release"
             )
         if link.placed_by != await asyncio.to_thread(relay_code):
-            # Releases can share a protocol; each still runs its own worker code.
-            return self._outdated(
-                f"its code is not version {clio_relay.__version__}'s",
-                "runs code from another release",
+            # Two builds can share a version string yet still differ in code.
+            return Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                f"the worker on {self.context.title} runs different code than this relay; "
+                "sign in again to replace it",
+                provider="ssh",
+                why="the worker there runs different code than this relay, so it is replaced",
             )
         if link.link_mode != self.config.link_mode:
             return Refusal(
@@ -1226,10 +1229,14 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     def _wrap(self, remote: JobHandle) -> JobHandle:
+        data: dict[str, Any] = {"remote": remote.model_dump(mode="json")}
+        for key in (jarvis_plan.KEY, jarvis_batch.KEY):
+            if key in remote.data:
+                data[key] = remote.data[key]
         return JobHandle(
             adapter=self.name,
             native_id=remote.native_id,
-            data={"remote": remote.model_dump(mode="json")},
+            data=data,
         )
 
     def _unwrap(self, handle: JobHandle) -> dict[str, Any]:

@@ -206,6 +206,8 @@ def test_a_waiting_job_carries_jarvis_queue_facts() -> None:
                 "state": "pending",
                 "partition": "big",
                 "reason": "Resources",
+                "estimated_start": "2026-12-14T15:14:03",
+                "observed_at": "2026-12-13T15:20:22Z",
                 "starts_in_s": 7200,
                 "partitions": [
                     {"partition": "big", "fits": True},
@@ -218,10 +220,13 @@ def test_a_waiting_job_carries_jarvis_queue_facts() -> None:
     status = record_status(record)
     assert status.state == JobState.QUEUED
     assert status.queue is not None
+    assert "starts_in_s" not in status.queue
+    assert "observed_at" not in status.queue
+    assert status.queue["estimated_start"] == "2026-12-14T15:14:03"
     assert status.message == queue_message(status.queue)
     assert status.message == (
         "waiting in the queue in big (Resources); the scheduler expects it to start "
-        "in about 2 h. It would fit now in small"
+        "at 2026-12-14T15:14:03. It would fit now in small"
     )
 
 

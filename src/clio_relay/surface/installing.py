@@ -241,8 +241,45 @@ async def ask_install(
                     OperationState.FAILED,
                     jarvis_report.check_unrecorded(unchecked, site=site.title),
                 )
-            # Nobody answers this: JARVIS checks in a job, which writes the record.
             state["recheck"] = True
+            plan = await _plan_install(service, site, record, state, report, recheck=True)
+            if plan is not None:
+                state["plan"] = plan
+            if not _check_on_login(report) and site.spend.needs_approval(_planned_node_hours(plan)):
+                package = _what(job_of(record))
+                runs = record.kind != "install"
+                if plan is not None:
+                    record = record.model_copy(
+                        update={
+                            "state": OperationState.AWAITING_INPUT,
+                            "result": {**(record.result or {}), jarvis_plan.KEY: plan},
+                        }
+                    )
+                card = job_card.snapshot(service, record) if plan is not None else None
+                title, yes, no = install_wording.check_meanings(
+                    site=site.title, package=package, run=runs
+                )
+                approval = await provider.approve(
+                    site=site,
+                    operation_id=operation_id,
+                    message=install_wording.check_message(
+                        site=site.title,
+                        package=package,
+                        walltime=cast(str | None, refusal.data.get("install_walltime")),
+                        run=runs,
+                        plan=plan,
+                    ),
+                    binding={**binding, "kind": SOFTWARE_KIND, "recheck": True},
+                    title=title,
+                    yes=yes,
+                    no=no,
+                    plain=False,
+                )
+                if card is not None:
+                    approval.meta = {**(approval.meta or {}), job_card.JOB_META: card}
+                service.asks.put(approval.ask_id, approval)
+                return _hold(service, operation_id, state, [approval], refusal.message)
+            # No spend approval needed (login-host check or site never asks).
             _hold(service, operation_id, state, [], refusal.message)
             return await service.advance(operation_id)
         approved = _approved(service, record, missing_keys)
@@ -414,18 +451,63 @@ def _hold(
     return record
 
 
+def _check_on_login(report: dict[str, Any]) -> bool:
+    """Return whether JARVIS placed the software check on the login host."""
+    placement = report.get("placement")
+    check = cast(dict[str, Any], placement).get("check") if isinstance(placement, dict) else None
+    return isinstance(check, dict) and cast(dict[str, Any], check).get("choice") == "login_limited"
+
+
+def _planned_node_hours(plan: dict[str, Any] | None) -> float | None:
+    """Return the planned install/check job's node-hours, or ``None`` if unknown."""
+    if not isinstance(plan, dict):
+        return None
+    nodes = plan.get("nodes")
+    seconds = plan.get("time_limit_s")
+    if (
+        isinstance(nodes, int)
+        and not isinstance(nodes, bool)
+        and nodes > 0
+        and isinstance(seconds, (int, float))
+        and not isinstance(seconds, bool)
+        and seconds > 0
+    ):
+        return (nodes * float(seconds)) / 3600.0
+    return None
+
+
+def _handle_plan(handle: JobHandle) -> dict[str, Any] | None:
+    """Return the JARVIS plan attached to ``handle``, unwrapping a worker handle if needed."""
+    found = handle.data.get(jarvis_plan.KEY)
+    if not isinstance(found, dict):
+        remote = handle.data.get("remote")
+        if isinstance(remote, dict):
+            remote_data = cast(dict[str, Any], remote).get("data")
+            if isinstance(remote_data, dict):
+                found = cast(dict[str, Any], remote_data).get(jarvis_plan.KEY)
+    return cast(dict[str, Any], found) if isinstance(found, dict) else None
+
+
 async def _plan_install(
     service: RelayService,
     site: SiteEntry,
     record: OperationRecord,
     state: dict[str, Any],
     report: dict[str, Any],
+    *,
+    recheck: bool = False,
 ) -> dict[str, Any] | None:
-    """Plan the install job before asking approval, so the card shows its real shape."""
-    placement = report.get("placement")
-    build = cast(dict[str, Any], placement).get("build") if isinstance(placement, dict) else None
-    if isinstance(build, dict) and cast(dict[str, Any], build).get("choice") == "login_limited":
-        return None
+    """Plan the install or check job before asking approval, so the card shows its real shape."""
+    if recheck:
+        if _check_on_login(report):
+            return None
+    else:
+        placement = report.get("placement")
+        build = (
+            cast(dict[str, Any], placement).get("build") if isinstance(placement, dict) else None
+        )
+        if isinstance(build, dict) and cast(dict[str, Any], build).get("choice") == "login_limited":
+            return None
     try:
         adapter = service.adapter_named(site, record.adapter)
         job = await service.guard.prepare(
@@ -437,6 +519,8 @@ async def _plan_install(
         }
         if record.kind == "install":
             answers[jarvis_submit.KEEP_TIME] = True
+        if recheck:
+            answers[jarvis_submit.RECHECK] = True
         return await adapter.plan_install(job, operation_id=record.operation_id, answers=answers)
     except Refusal:
         logger.debug("planning the install of %s refused", record.operation_id, exc_info=True)
@@ -484,10 +568,8 @@ async def start_install(
         if state.get("recheck"):
             answers[jarvis_submit.RECHECK] = True
         approved_plan = state.get("plan")
-        if (
-            isinstance(approved_plan, dict)
-            and not state.get("recheck")
-            and not any(key not in jarvis_submit.RELAY_ANSWERS for key in answers)
+        if isinstance(approved_plan, dict) and not any(
+            key not in jarvis_submit.RELAY_ANSWERS for key in answers
         ):
             job = jarvis_plan.bound(job, cast(dict[str, Any], approved_plan))
         handle = await adapter.install(job, operation_id=operation_id, answers=answers)
@@ -506,6 +588,7 @@ async def start_install(
             OperationState.FAILED,
             Refusal(RefusalReason.INSTALL_FAILED, f"starting the install failed: {exc}"),
         )
+    submitted_plan = _handle_plan(handle)
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
         state = {
@@ -514,6 +597,8 @@ async def start_install(
             "handle": handle.model_dump(mode="json"),
             "log_offset": 0,
         }
+        if submitted_plan is not None:
+            state["plan"] = submitted_plan
         message = (
             "JARVIS checks the package's software in a job on the site"
             if state.get("recheck")
@@ -524,7 +609,10 @@ async def start_install(
                 "JARVIS builds the package's software on the site's login host under its "
                 "own limits, in the background with no time limit; cancel stops it"
             )
-        record.result = {**(record.result or {}), INSTALL_KEY: state, "message": message}
+        extra: dict[str, Any] = {INSTALL_KEY: state, "message": message}
+        if submitted_plan is not None:
+            extra[jarvis_plan.KEY] = submitted_plan
+        record.result = {**(record.result or {}), **extra}
         cancelled = record.state.final
         record.move(OperationState.QUEUED, message)
         service.operations.put(operation_id, record)

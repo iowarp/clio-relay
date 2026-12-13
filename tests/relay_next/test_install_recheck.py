@@ -278,3 +278,46 @@ def test_jarvis_sizes_the_build_job_unless_the_site_sets_a_walltime() -> None:
     assert "time: 08:00:00" in jarvis_submit.install_pipeline(own, 4 * 3600, {})
     assert jarvis_submit.install_walltime(None) is None
     assert jarvis_submit.install_walltime(3 * 3600) == "03:00:00"
+
+
+def test_recheck_asks_spend_approval_when_site_always_asks(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planned = {
+        "action": "install",
+        "scheduler": "slurm",
+        "partition": "compute",
+        "nodes": 1,
+        "time": "00:30:00",
+        "time_limit_s": 1800,
+        "install_job": {"nodes": 1, "ntasks": 1, "cpus_per_task": 40, "exclusive": True},
+        "slurm_cpus": {"cores_per_rank": 20, "cpus_per_task": 40},
+    }
+
+    async def plan_install(
+        self: FixtureAdapter, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any]:
+        assert jarvis_submit.is_recheck(answers)
+        return planned
+
+    monkeypatch.setattr(FixtureAdapter, "plan_install", plan_install)
+
+    async def scenario() -> None:
+        add_site(relay_paths, spend="always")
+        service = RelayService(relay_paths)
+        operation_id = (await install_op.start(service, "fx", XCOMPACT)).operation_id
+        record = service.operation(operation_id)
+        assert record.state == OperationState.AWAITING_INPUT
+        assert _kinds(service, operation_id) == ["approve"]
+        assert site.calls == ["check"]
+        (approval,) = service.outstanding(record)
+        assert "1 node, 20 cores, on compute, up to 00:30:00" in ask_text(approval)
+        card = (approval.meta or {}).get("job")
+        assert isinstance(card, dict)
+        assert card["partition"] == "compute"
+        assert card["time_limit_s"] == 1800
+        assert card["components"][0]["nodes"] == 1
+        assert card["components"][0]["cores"] == 20
+        await service.close()
+
+    asyncio.run(scenario())
