@@ -60,10 +60,12 @@ def _settings_line(settings: Sequence[tuple[str, str]], *, site: str) -> str:
     return f"With the install setting(s) the agent gives, which JARVIS records for {site}: {named}."
 
 
-def _plan_job_phrase(plan: Mapping[str, Any] | None, walltime: str | None) -> str:
-    """Describe the planned install job's shape (partition, nodes, cores, walltime)."""
+def _plan_job_phrase(
+    plan: Mapping[str, Any] | None, walltime: str | None, *, kind: str = "an install job"
+) -> str:
+    """Describe the planned install or check job's shape (partition, nodes, cores, walltime)."""
     if not plan:
-        return f"an install job of up to {walltime}" if walltime else "an install job"
+        return f"{kind} of up to {walltime}" if walltime else kind
     bits: list[str] = []
     nodes = plan.get("nodes")
     if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 0:
@@ -85,7 +87,36 @@ def _plan_job_phrase(plan: Mapping[str, Any] | None, walltime: str | None) -> st
     time_text = plan.get("time") if isinstance(plan.get("time"), str) else walltime
     if isinstance(time_text, str) and time_text:
         bits.append(f"up to {time_text}")
-    return f"an install job ({', '.join(bits)})" if bits else "an install job"
+    return f"{kind} ({', '.join(bits)})" if bits else kind
+
+
+def check_message(
+    *,
+    site: str,
+    package: str,
+    walltime: str | None = None,
+    run: bool = True,
+    plan: Mapping[str, Any] | None = None,
+) -> str:
+    """Return the approval question for submitting a JARVIS software check job."""
+    job = _plan_job_phrase(plan, walltime, kind="a check job")
+    after = f"before {package} runs" if run else f"for {package} (nothing runs after it)"
+    return (
+        f"JARVIS has no recorded software check for {package} on {site} yet. "
+        f"It checks what is installed in {job} {after}. "
+        f"Submit the check job on {site}?"
+    )
+
+
+def check_meanings(*, site: str, package: str, run: bool = True) -> tuple[str, str, str]:
+    """Return the check-job approval's title and what Approve and Decline each do."""
+    then = f", then continues with {package}." if run else "; nothing runs after it."
+    stops = f" and {package} does not run." if run else "."
+    return (
+        f"Software check for {package} on {site}",
+        f"JARVIS submits a check job on {site}{then}",
+        f"No job is submitted on {site}{stops}",
+    )
 
 
 def _install_message(

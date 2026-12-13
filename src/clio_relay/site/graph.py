@@ -199,6 +199,10 @@ else:
         record["scheduler"] = sched
         own = block.get("install")
         own = dict(own) if isinstance(own, dict) else {}
+        changed = False
+        if sched != "local" and not own.get("exclusive"):
+            own["exclusive"] = True
+            changed = True
         existing = own.get("cpus_per_task")
         if isinstance(existing, int) and not isinstance(existing, bool) and existing > 0:
             record["unit"] = "hardware threads" if sched == "slurm" else "cores"
@@ -226,10 +230,12 @@ else:
                 record["cpus_per_task"] = cpus
                 record["cores_per_rank"] = cores or cpus
                 own["cpus_per_task"] = cpus
-                block["install"] = own
-                with open(pipeline + ".tmp", "w", encoding="utf-8") as f:
-                    yaml.safe_dump(document, f, sort_keys=False, default_flow_style=False)
-                os.replace(pipeline + ".tmp", pipeline)
+                changed = True
+        if changed:
+            block["install"] = own
+            with open(pipeline + ".tmp", "w", encoding="utf-8") as f:
+                yaml.safe_dump(document, f, sort_keys=False, default_flow_style=False)
+            os.replace(pipeline + ".tmp", pipeline)
 if record["cpus_per_task"] is not None:
     print(json.dumps(record, separators=(",", ":")))
 """
@@ -237,7 +243,7 @@ if record["cpus_per_task"] is not None:
 allocation (Slurm hardware threads, PBS cores, or local CPUs) when not already set."""
 assert "'" not in INSTALL_CORES_PY
 
-INSTALL_CORES_STEP = r"""if [ "$mode" = install_plan ] || [ "$mode" = install ]; then
+INSTALL_CORES_STEP = r"""case $mode in install|install_plan|recheck|recheck_plan)
   rm -f "$job/relay.cores.json"
   if [ -n "$py" ]; then
     "$py" -c "$INSTALL_CORES_PY" "$pipeline" "$G" "$GS" > "$job/relay.cores.json.tmp" \
@@ -258,7 +264,8 @@ print(n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else "")' \
       rm -f "$job/relay.cores.json.tmp"
     fi
   fi
-fi
+  ;;
+esac
 """
 """The site script's lines that size ``scheduler.install.cpus_per_task`` to all cores
 of the install allocation and match ``CMAKE_BUILD_PARALLEL_LEVEL``."""

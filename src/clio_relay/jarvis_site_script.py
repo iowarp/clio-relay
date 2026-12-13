@@ -19,8 +19,8 @@ SITE_SCRIPT = (
 shift 4
 job=$PWD
 fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
-case $mode in submit|plan|install|install_plan|check|recheck) ;;
-  *) fail 64 "mode $mode is not submit, plan, install, install_plan, check or recheck" ;;
+case $mode in submit|plan|install|install_plan|check|recheck|recheck_plan) ;;
+  *) fail 64 "unknown mode $mode" ;;
 esac
 printf '%s\n' "$steps" | tr , '\n' \
   | grep -Evq '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+@[0-9a-f]{64}$' \
@@ -31,12 +31,14 @@ printf '%s\n' "$execution" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' \
   || fail 64 "execution id $execution is not a JARVIS id"
 pipeline="$job/relay.pipeline.yaml"
 answers="$job/relay.answers.json"
-if [ "$mode" = install ] || [ "$mode" = install_plan ] || [ "$mode" = recheck ]; then
-  [ $# -ge 1 ] || fail 64 "an $mode needs the answers"
-  printf '%s\n' "$1" > "$answers.tmp" && mv -f "$answers.tmp" "$answers"
-  shift
-  [ $# -eq 0 ] || pipeline="$job/relay.install-pipeline.yaml"
-fi
+case $mode in
+  install|install_plan|recheck|recheck_plan)
+    [ $# -ge 1 ] || fail 64 "an $mode needs the answers"
+    printf '%s\n' "$1" > "$answers.tmp" && mv -f "$answers.tmp" "$answers"
+    shift
+    [ $# -eq 0 ] || pipeline="$job/relay.install-pipeline.yaml"
+    ;;
+esac
 [ $# -eq 0 ] || printf '%s' "$1" > "$pipeline"
 [ -f "$pipeline" ] || fail 66 "the pipeline $pipeline is missing"
 """
@@ -362,15 +364,16 @@ if [ "$mode" = plan ]; then
   [ "$prc" -ne 0 ] || prc=1
   exit "$prc"
 fi
-if [ "$mode" = install_plan ]; then
+if [ "$mode" = install_plan ] || [ "$mode" = recheck_plan ]; then
   base=$execution n=1
   while [ -e "$shared/executions/$execution" ]; do
     n=$((n + 1)); execution=$base-$n
   done
+  check=; [ "$mode" = install_plan ] || check=+check
   prc=0
   rm -f "$job/relay.plan.json"
   if [ -n "$plans" ]; then
-    "$found" ppl install yaml "$pipeline" --answers "$answers" +submit +plan \
+    "$found" ppl install yaml "$pipeline" --answers "$answers" $check +submit +plan \
       --execution-id "$execution" +json > "$job/relay.plan.json.tmp" || prc=$?
     if grep -qF '"schema_version":"jarvis.submit-plan.v1"' "$job/relay.plan.json.tmp"; then
       tail -n 1 "$job/relay.plan.json.tmp" > "$job/relay.plan.json"

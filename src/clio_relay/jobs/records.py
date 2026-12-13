@@ -262,6 +262,8 @@ class RecordStore[RecordT: BaseModel]:
             except (OSError, ValueError):
                 previous = None
             changed = record.note_changes(previous)
+            if not changed:
+                return
         fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=self.root)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
