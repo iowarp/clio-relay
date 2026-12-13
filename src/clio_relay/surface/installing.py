@@ -74,6 +74,7 @@ the decisions JARVIS applies
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -84,8 +85,8 @@ from clio_relay import (
     jarvis_report,
     jarvis_submit,
 )
-from clio_relay.adapters.base import BaseAdapter
-from clio_relay.adapters.hooks import Ask
+from clio_relay.adapters.base import BaseAdapter, SiteInfo
+from clio_relay.adapters.hooks import Ask, Charge
 from clio_relay.asks.core import approval_covers as approval_covers
 from clio_relay.jarvis_exits import build_refused, built_here, quoted, ran_here
 from clio_relay.jarvis_site import Unset, pin_words, root_sentence
@@ -94,6 +95,7 @@ from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
+from clio_relay.site import pricing
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface import install_logs, job_card, last_known, queue_switch
 from clio_relay.surface.install_share import CHOICE_FIELD as CHOICE_FIELD
@@ -244,22 +246,33 @@ async def ask_install(
                 )
             state["recheck"] = True
             plan = await _plan_install(service, site, record, state, report, recheck=True)
+            charge = await _install_charge(service, site, plan, job_of(record))
             if plan is not None:
                 state["plan"] = plan
-            if site.spend.needs_approval(_planned_node_hours(plan)):
+            if charge is not None:
+                state["charge"] = charge.model_dump(mode="json")
+            if site.spend.needs_approval(charge.node_hours if charge is not None else None):
                 package = _what(job_of(record))
                 runs = record.kind != "install"
-                if plan is not None:
+                if plan is not None or charge is not None:
+                    extra_result: dict[str, Any] = {**(record.result or {})}
+                    if plan is not None:
+                        extra_result[jarvis_plan.KEY] = plan
+                    if charge is not None:
+                        extra_result["charge"] = charge.model_dump(mode="json")
                     record = record.model_copy(
                         update={
                             "state": OperationState.AWAITING_INPUT,
-                            "result": {**(record.result or {}), jarvis_plan.KEY: plan},
+                            "result": extra_result,
                         }
                     )
                 card = job_card.snapshot(service, record) if plan is not None else None
                 title, yes, no = install_wording.check_meanings(
-                    site=site.title, package=package, run=runs
+                    site=site.title, package=package, run=runs, charge=charge
                 )
+                check_binding: dict[str, Any] = {**binding, "kind": SOFTWARE_KIND, "recheck": True}
+                if charge is not None:
+                    check_binding["charge"] = charge.model_dump(mode="json")
                 approval = await provider.approve(
                     site=site,
                     operation_id=operation_id,
@@ -269,8 +282,9 @@ async def ask_install(
                         walltime=cast(str | None, refusal.data.get("install_walltime")),
                         run=runs,
                         plan=plan,
+                        charge=charge,
                     ),
-                    binding={**binding, "kind": SOFTWARE_KIND, "recheck": True},
+                    binding=check_binding,
                     title=title,
                     yes=yes,
                     no=no,
@@ -297,18 +311,34 @@ async def ask_install(
             package = _what(job_of(record))
             runs = record.kind != "install"
             plan = await _plan_install(service, site, record, state, report)
+            charge = await _install_charge(service, site, plan, job_of(record))
             if plan is not None:
                 state["plan"] = plan
+            if charge is not None:
+                state["charge"] = charge.model_dump(mode="json")
+            if plan is not None or charge is not None:
+                extra_result = {**(record.result or {})}
+                if plan is not None:
+                    extra_result[jarvis_plan.KEY] = plan
+                if charge is not None:
+                    extra_result["charge"] = charge.model_dump(mode="json")
                 record = record.model_copy(
                     update={
                         "state": OperationState.AWAITING_INPUT,
-                        "result": {**(record.result or {}), jarvis_plan.KEY: plan},
+                        "result": extra_result,
                     }
                 )
             card = job_card.snapshot(service, record) if plan is not None else None
             title, yes, no = install_wording.install_meanings(
-                report, site=site.title, package=package, names=names, run=runs
+                report, site=site.title, package=package, names=names, run=runs, charge=charge
             )
+            install_binding: dict[str, Any] = {
+                **binding,
+                "kind": SOFTWARE_KIND,
+                BUILD_KEY: sorted(missing_keys),
+            }
+            if charge is not None:
+                install_binding["charge"] = charge.model_dump(mode="json")
             approval = await provider.approve(
                 site=site,
                 operation_id=operation_id,
@@ -321,12 +351,9 @@ async def ask_install(
                     run=runs,
                     settings=_settings_said(service, site, job_of(record)),
                     plan=plan,
+                    charge=charge,
                 ),
-                binding={
-                    **binding,
-                    "kind": SOFTWARE_KIND,
-                    BUILD_KEY: sorted(missing_keys),
-                },
+                binding=install_binding,
                 title=title,
                 yes=yes,
                 no=no,
@@ -466,22 +493,30 @@ def _build_on_login(report: dict[str, Any]) -> bool:
     return not (isinstance(limits, dict) and cast(dict[str, Any], limits).get("defer"))
 
 
-def _planned_node_hours(plan: dict[str, Any] | None) -> float | None:
-    """Return the planned install/check job's node-hours, or ``None`` if unknown."""
+async def _install_charge(
+    service: RelayService,
+    site: SiteEntry,
+    plan: dict[str, Any] | None,
+    fallback_spec: JobSpec,
+) -> Charge | None:
+    """Price a planned install or check job through :mod:`~clio_relay.site.pricing`."""
     if not isinstance(plan, dict):
         return None
-    nodes = plan.get("nodes")
-    seconds = plan.get("time_limit_s")
-    if (
-        isinstance(nodes, int)
-        and not isinstance(nodes, bool)
-        and nodes > 0
-        and isinstance(seconds, (int, float))
-        and not isinstance(seconds, bool)
-        and seconds > 0
-    ):
-        return (nodes * float(seconds)) / 3600.0
-    return None
+    info: SiteInfo | None = None
+    site_info_fn: object = getattr(service.guard, "site_info", None)
+    if callable(site_info_fn):
+        try:
+            read = cast(Callable[[SiteEntry], Awaitable[SiteInfo | None]], site_info_fn)
+            info = await read(site)
+        except Exception:  # noqa: BLE001 - pricing works without SiteInfo
+            logger.debug("reading site_info for %s install pricing failed", site.id, exc_info=True)
+    if info is None:
+        described_fn: object = getattr(service.guard, "described", None)
+        if callable(described_fn):
+            raw_info = cast(Callable[[SiteEntry], object], described_fn)(site)
+            if isinstance(raw_info, SiteInfo):
+                info = raw_info
+    return pricing.charge_plan(site.id, plan, info=info, fallback_spec=fallback_spec)
 
 
 def _handle_plan(handle: JobHandle) -> dict[str, Any] | None:
@@ -614,6 +649,8 @@ async def start_install(
         extra: dict[str, Any] = {INSTALL_KEY: state, "message": message}
         if submitted_plan is not None:
             extra[jarvis_plan.KEY] = submitted_plan
+        if isinstance(state.get("charge"), dict):
+            extra["charge"] = state["charge"]
         record.result = {**(record.result or {}), **extra}
         cancelled = record.state.final
         record.move(OperationState.QUEUED, message)

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from clio_relay.adapters.charge import Charge
 from clio_relay.jarvis_report import (
     applied_decisions,
     build_facts,
@@ -17,6 +18,7 @@ from clio_relay.jarvis_report import (
     install_summary,
     site_copy_facts,
 )
+from clio_relay.surface.guarding import cost_text
 
 
 def install_message(
@@ -29,6 +31,7 @@ def install_message(
     run: bool = True,
     settings: Sequence[tuple[str, str]] = (),
     plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
 ) -> str:
     """Return the approval question for installing the package's software on the site.
 
@@ -50,6 +53,7 @@ def install_message(
         run=run,
         given=_settings_line(settings, site=site),
         plan=plan,
+        charge=charge,
     )
 
 
@@ -61,16 +65,29 @@ def _settings_line(settings: Sequence[tuple[str, str]], *, site: str) -> str:
 
 
 def _plan_job_phrase(
-    plan: Mapping[str, Any] | None, walltime: str | None, *, kind: str = "a build job"
+    plan: Mapping[str, Any] | None,
+    walltime: str | None,
+    *,
+    kind: str = "a build job",
+    charge: Charge | None = None,
 ) -> str:
-    """Describe JARVIS's planned install or check job directly from ``install_job``."""
-    if not plan:
-        return f"{kind} of up to {walltime}" if walltime else kind
-    bits: list[str] = []
-    raw_install_job = plan.get("install_job")
+    """Describe JARVIS's planned install or check job using the shared spend wording."""
+    raw_install_job = plan.get("install_job") if plan else None
     install_job: Mapping[str, Any] = (
         cast(Mapping[str, Any], raw_install_job) if isinstance(raw_install_job, Mapping) else {}
     )
+    partition = (
+        install_job.get("partition")
+        or (plan.get("partition") if plan else None)
+        or (charge.queue if charge is not None else None)
+    )
+    cost = cost_text(charge) if charge is not None else None
+    if cost is not None:
+        where = f" on {partition}" if isinstance(partition, str) and partition else ""
+        return f"{kind}{where} for {cost}"
+    if not plan:
+        return f"{kind} of up to {walltime}" if walltime else kind
+    bits: list[str] = []
     nodes = install_job.get("nodes") or plan.get("nodes")
     exclusive = install_job.get("exclusive") is True
     if exclusive:
@@ -84,7 +101,6 @@ def _plan_job_phrase(
             bits.append(f"{nodes} nodes")
         elif not bits and isinstance(nodes, int) and not isinstance(nodes, bool) and nodes == 1:
             bits.append("1 node")
-    partition = install_job.get("partition") or plan.get("partition")
     if isinstance(partition, str) and partition:
         bits.append(f"on {partition}")
     time_text = install_job.get("time") or plan.get("time") or walltime
@@ -100,9 +116,10 @@ def check_message(
     walltime: str | None = None,
     run: bool = True,
     plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
 ) -> str:
     """Return the approval question for submitting a JARVIS dependency check job."""
-    job = _plan_job_phrase(plan, walltime, kind="a dependency check job")
+    job = _plan_job_phrase(plan, walltime, kind="a dependency check job", charge=charge)
     after = f"before {package} runs" if run else f"for {package} (nothing runs after it)"
     return (
         f"JARVIS has no recorded software check for {package} on {site} yet. "
@@ -112,14 +129,18 @@ def check_message(
     )
 
 
-def check_meanings(*, site: str, package: str, run: bool = True) -> tuple[str, str, str]:
+def check_meanings(
+    *, site: str, package: str, run: bool = True, charge: Charge | None = None
+) -> tuple[str, str, str]:
     """Return the dependency-check approval's title and what Approve and Decline each do."""
     then = f", then continues with {package}." if run else "; nothing runs after it."
     stops = f" and {package} does not run." if run else "."
+    cost = cost_text(charge) if charge is not None else None
+    using = f" ({cost})" if cost else ""
     return (
         f"Dependency check for {package} on {site}",
         (
-            f"JARVIS submits a dependency check job on {site} (builds nothing; "
+            f"JARVIS submits a dependency check job on {site}{using} (builds nothing; "
             f"any build follows as its own job with its own ask){then}"
         ),
         f"No job is submitted on {site}{stops}",
@@ -136,6 +157,7 @@ def _install_message(
     run: bool,
     given: str,
     plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
 ) -> str:
     summary = install_summary(report, names)
     applied = applied_decisions(report)
@@ -174,7 +196,7 @@ def _install_message(
         parts.append(f"JARVIS has {asked} question(s) for you after this.")
     if reuse:
         parts.append(reuse.strip())
-    job = _plan_job_phrase(plan, walltime)
+    job = _plan_job_phrase(plan, walltime, charge=charge)
     parts.append(_where_built(report, site=site, job=job, last=last))
     raw_install_job = plan.get("install_job") if plan else None
     install_job: Mapping[str, Any] = (
@@ -292,6 +314,7 @@ def install_meanings(
     package: str,
     names: Mapping[str, str] | None = None,
     run: bool = True,
+    charge: Charge | None = None,
 ) -> tuple[str, str, str]:
     """Return the install approval's title and what Approve and Decline each do.
 
@@ -315,9 +338,11 @@ def install_meanings(
             actions.append(f"builds {what} with Spack{took}")
         else:
             actions.append(f"installs {what} with {item['method']}")
+    cost = cost_text(charge) if charge is not None else None
+    using = f" ({cost})" if cost else ""
     return (
         f"Software for {package} on {site}",
-        f"JARVIS {_joined(actions)} on {site}{_where_short(report)}{then}",
+        f"JARVIS {_joined(actions)} on {site}{_where_short(report)}{using}{then}",
         f"Nothing is built or installed on {site}{stops}",
     )
 
