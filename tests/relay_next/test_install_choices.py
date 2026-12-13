@@ -2,9 +2,10 @@
 
 Two installs started together both get JARVIS's "which MPI" question: the same
 ``issue_id`` with the same candidates, scoped to the site. Relay asks it once;
-both operations hold the ask, and the one answer reaches both installs. A
-question that offers other candidates, or one scoped to a package, is asked on
-its own. Cancelling one holder leaves the ask to the other.
+both operations hold the ask, and the one answer reaches both installs. JARVIS
+records a package-scope question's answer for the site too, so it is shared the
+same way. A question that offers other candidates, or one scoped to the run, is
+asked on its own. Cancelling one holder leaves the ask to the other.
 """
 
 from __future__ import annotations
@@ -175,7 +176,7 @@ def test_an_answered_question_covers_an_operation_that_gets_it_later(
     asyncio.run(scenario())
 
 
-def test_other_candidates_or_a_package_question_are_asked_on_their_own(
+def test_other_candidates_or_a_run_question_are_asked_on_their_own(
     relay_paths: RelayPaths, site: _Site
 ) -> None:
     site.issues["demo.pvserver"] = [_issue(candidates=[*MPIS, {"constraint": "^intel-mpi"}])]
@@ -189,10 +190,10 @@ def test_other_candidates_or_a_package_question_are_asked_on_their_own(
 
     asyncio.run(scenario())
     site.issues.clear()
-    site.issues["demo.xcompact3d"] = [_issue(scope="package")]
-    site.issues["demo.pvserver"] = [_issue(scope="package")]
+    site.issues["demo.xcompact3d"] = [_issue(scope="run")]
+    site.issues["demo.pvserver"] = [_issue(scope="run")]
 
-    async def packages() -> None:
+    async def runs() -> None:
         service = RelayService(relay_paths)
         before = len(_choices(service))
         await _both(service)
@@ -201,7 +202,25 @@ def test_other_candidates_or_a_package_question_are_asked_on_their_own(
         assert all("scope" not in ask.binding for ask in fresh)
         await service.close()
 
-    asyncio.run(packages())
+    asyncio.run(runs())
+
+
+def test_the_same_package_question_is_asked_once_for_the_site(
+    relay_paths: RelayPaths, site: _Site
+) -> None:
+    site.issues["demo.xcompact3d"] = [_issue(scope="package")]
+    site.issues["demo.pvserver"] = [_issue(scope="package")]
+
+    async def scenario() -> None:
+        add_site(relay_paths)
+        service = RelayService(relay_paths)
+        first, second = await _both(service)
+        (choice,) = _choices(service)
+        assert choice.binding["scope"] == "package"
+        assert sorted(install_share.holders(service, choice)) == sorted([first, second])
+        await service.close()
+
+    asyncio.run(scenario())
 
 
 def test_cancelling_one_holder_leaves_the_question_to_the_other(

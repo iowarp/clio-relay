@@ -95,7 +95,7 @@ async def test_srun_reads_reach_every_job_relay_holds_live(guard: Guard) -> None
     for job in ("7", "1"):
         refused = await guard.check_exec(site(), ["srun", f"--jobid={job}", *read], read_only=True)
         assert not refused.allowed
-        assert "it holds: 30561" in (refused.message or "")
+        assert "(held: 30561)" in (refused.message or "")
         assert refused.data["allocations"] == {"30561": "op-serve"}
 
 

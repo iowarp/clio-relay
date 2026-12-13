@@ -150,7 +150,7 @@ def test_a_code_site_needs_sign_in_only_when_relay_can_ask() -> None:
     refused = _refuse(CODE_SITE)
     assert refused.reason == RefusalReason.INTERACTIVE_AUTH_REQUIRED
     assert refused.data["adapter"] == "worker"
-    assert "interactive_sign_in" in refused.message
+    assert "Turn on interactive sign-in for the site" in refused.message
     assert _refuse(CODE_SITE, sign_in=True).reason == RefusalReason.NEEDS_SIGN_IN
 
 

@@ -99,9 +99,9 @@ def test_the_approval_says_where_jarvis_builds() -> None:
 
     login = said("login_limited")
     assert "on Lab's login host under its own limits" in login
-    assert "no time limit that you can stop" in login and "install job" not in login
-    assert "as an install job of up to 04:00:00" in said("compute_job")
-    assert "as an install job of up to 04:00:00" in said(None)
+    assert "no time limit that you can stop" in login and "build job" not in login
+    assert "as a build job of up to 04:00:00" in said("compute_job")
+    assert "as a build job of up to 04:00:00" in said(None)
     assert "is one of its questions" in said(None, ["sha256:b"])
 
 

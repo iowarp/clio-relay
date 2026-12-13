@@ -151,7 +151,7 @@ async def test_a_cancelled_job_says_it_ended_nothing(relay_paths: RelayPaths) ->
     assert record.state == OperationState.CANCELLED and cancelled == []
     held = service.view(record)["result"][held_services.KEY]
     assert held["outcome"] == "cancelled" and held["left_running"] == ["op_pilot"]
-    assert "ended nothing" in held["said"]
+    assert "nothing was ended" in held["said"]
     await service.close()
 
 

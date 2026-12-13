@@ -164,7 +164,9 @@ def test_page_uses_only_the_catalog_components(relay_paths: RelayPaths) -> None:
                 assert f"add-a-{name}-add" in visible
                 schema = form(name, registry.config_schema(name))
                 for field in schema.fields:
-                    assert f"add-a-{name}-f-{field.key}" in visible
+                    # A nested group shows as a titled section of its own fields.
+                    shown = "g-{}-title" if field.kind == "group" else "f-{}"
+                    assert f"add-a-{name}-{shown.format(field.key)}" in visible
             assert host.get("relay-add", "/drafts/add/config/fixture") is None
             assert host.get("relay-sites", "/drafts/fx/adapters/fixture") is not None
 

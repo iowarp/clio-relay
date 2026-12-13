@@ -29,7 +29,7 @@ from clio_relay.jobs.spec import (
 )
 from clio_relay.login_load import light_argv
 from clio_relay.site import jobs as site_jobs
-from clio_relay.site import scripts
+from clio_relay.site import pricing, scripts
 from clio_relay.site.render import walltime
 from clio_relay.site.statuses import accounted_status
 from clio_relay.sites.models import SpendPolicy
@@ -155,12 +155,15 @@ def test_a_package_job_on_slurm_is_a_jarvis_pipeline(tmp_path: Path) -> None:
     render = adapter.site._render_jarvis  # pyright: ignore[reportPrivateUsage]
     rendered = render(_package_spec(), "op_x", job_dir, "relay-op_x", "submit", scheduler="slurm")
     pipeline = rendered.files["relay.pipeline.yaml"]
-    assert pipeline.splitlines()[:11] == [
+    assert pipeline.splitlines()[:14] == [
         "name: op_x",
         "scheduler:",
         "  name: slurm",
         "  job_name: relay-op_x",
         "  nodes: 4",
+        "  stop_timeout: 60",
+        "  stop_wait: 120",
+        "  stop_grace: 20",
         "  ntasks_per_node: 32",
         "  time: 00:30:00",
         "  partition: compute",
@@ -501,14 +504,13 @@ def test_no_duration_renders_no_walltime(tmp_path: Path, scheduler: str) -> None
     assert directive in rendered.files["submit.sh"]
 
 
-def test_a_job_without_a_walltime_has_an_unknown_charge(tmp_path: Path) -> None:
-    adapter = _adapter(tmp_path)
+def test_a_job_without_a_walltime_has_an_unknown_charge() -> None:
     bare = JobSpec(
         executable="true",
         resources=JobResources(node_count=2),
         attributes=JobAttributes(queue_name="debug", account="proj"),
     )
-    charge = asyncio.run(adapter.price(bare))
+    charge = pricing.charge("unit", bare)
     assert (charge.site, charge.queue, charge.account, charge.nodes) == ("unit", "debug", "proj", 2)
     assert (charge.walltime_s, charge.node_hours, charge.amount) == (None, None, None)
     assert SpendPolicy(ask=1000.0).needs_approval(charge.node_hours)
@@ -516,7 +518,7 @@ def test_a_job_without_a_walltime_has_an_unknown_charge(tmp_path: Path) -> None:
     timed = bare.model_copy(
         update={"attributes": JobAttributes(queue_name="debug", duration=timedelta(minutes=90))}
     )
-    charge = asyncio.run(adapter.price(timed))
+    charge = pricing.charge("unit", timed)
     assert (charge.walltime_s, charge.node_hours, charge.amount) == (5400.0, 3.0, 3.0)
     assert charge.unit == "node-hours"
     assert not SpendPolicy(ask=4.0).needs_approval(charge.node_hours)

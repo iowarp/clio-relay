@@ -288,9 +288,9 @@ class RelayTasksExtension(ServerExtension):
             logger.exception("refreshing task %s", params.task_id)
             record = self._record(params.task_id)
         from clio_relay.surface.a2ui import i18n
-        from clio_relay.surface.a2ui.protocol import request_locale
+        from clio_relay.surface.a2ui.protocol import meta_locale
 
-        spoken = i18n.use(request_locale(ctx))
+        spoken = i18n.use(meta_locale(ctx.meta))
         try:
             return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
         finally:

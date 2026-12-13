@@ -61,12 +61,14 @@ n=$(wc -l < {calls})
 if [ "$n" -le 4 ]; then printf '7.batch\\n7.0\\n'; else printf '7.batch\\n7.extern\\n'; fi
 """,
     )
-    done = _holder(_env(tmp_path, bin_dir, SLURM_JOB_ID="7"), tmp_path, limit=2, step=1)
+    # The holder counts whole seconds, so a limit of 3 means more than two real
+    # idle seconds: at least two idle looks one step apart, then the last look.
+    done = _holder(_env(tmp_path, bin_dir, SLURM_JOB_ID="7"), tmp_path, limit=3, step=1)
     assert done.returncode == 0, done.stderr
     assert "relay warm allocation 7: held" in done.stdout
     assert re.search(r"idle for [0-9]+ s; released", done.stdout), done.stdout
     looks = len(calls.read_text().splitlines())
-    assert looks >= 7, "four busy looks, then idle looks for two seconds"
+    assert looks >= 7, "four busy looks, then idle looks for more than two seconds"
 
 
 def test_a_short_step_between_looks_still_counts_as_use(tmp_path: Path) -> None:

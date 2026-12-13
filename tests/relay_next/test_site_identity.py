@@ -55,10 +55,14 @@ def test_a_worker_over_another_link_is_another_endpoint(store: SiteStore) -> Non
     store.add(
         SiteEntry(id="lab-2", adapter="worker", config={"ssh_profile": "lab", "link_mode": "xtcp"})
     )
+    store.add(
+        SiteEntry(id="lab-3", adapter="worker", config={"ssh_profile": "lab", "link_mode": "stcp"})
+    )
+    # The default link is ssh: naming it is the same endpoint as leaving it out.
     with pytest.raises(Refusal) as refused:
         store.add(
             SiteEntry(
-                id="lab-3", adapter="worker", config={"ssh_profile": "lab", "link_mode": "stcp"}
+                id="lab-4", adapter="worker", config={"ssh_profile": "lab", "link_mode": "ssh"}
             )
         )
     assert refused.value.data["existing"] == "lab"

@@ -17,6 +17,12 @@ if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
 
 
+_TCP = (
+    "The fast interconnect could not be verified for MPI on all nodes, so this run uses "
+    "standard networking instead (slower, but correct)."
+)
+
+
 def _advisory(issue_id: str, message: str = "launching over TCP") -> dict[str, Any]:
     return {
         "schema_version": "jarvis.issue.v1",
@@ -46,17 +52,17 @@ def test_advisories_are_jarvis_warnings_without_their_evidence() -> None:
         "subject": "net",
         "fact": "net.launch",
         "reason_codes": ["ucx_device_unusable"],
-        "message": "launching over TCP",
+        "message": _TCP,
         "pick": {"data": "10.0.0.0/24"},
         "consequence_if_wrong": ["slower MPI"],
         "remedy": "jarvis rg facts answer sha256:aa --value accept --reason <why>",
-        "agent_guidance": None,
+        "agent_guidance": "launching over TCP",
         "probes": [{"command": "ucx_info -d", "why": "x"}],
         "settled_at_launch": False,
     }
     assert plain["message"] == "a plain warning" and plain["issue_id"] is None
     assert jarvis_plan.summary(plan).splitlines()[1:] == [
-        "JARVIS notes: launching over TCP",
+        f"JARVIS notes: {_TCP}",
         "JARVIS notes: a plain warning",
     ]
 
@@ -69,15 +75,19 @@ def test_the_person_sees_no_instruction_meant_for_the_agent() -> None:
         "Investigate with details.probes, propose a value, and have the person confirm it.",
     )
     (advisory,) = jarvis_plan.advisories(_document(warnings=[told]))
-    assert advisory["message"] == (
+    assert advisory["message"] == _TCP
+    assert advisory["agent_guidance"] == told["message"]
+    assert "details.probes" not in jarvis_plan.summary(_document(warnings=[told]))
+    other = {**told, "kind": "plan_note"}
+    (noted,) = jarvis_plan.advisories(_document(warnings=[other]))
+    assert noted["message"] == (
         "The MPI launch network rests on uncertain cluster facts: data 10.0.0.0/24 has "
         "an RDMA device that is not ACTIVE on every node, so UCX_NET_DEVICES is not set."
     )
-    assert advisory["agent_guidance"] == (
+    assert noted["agent_guidance"] == (
         "Investigate with details.probes, propose a value, and have the person confirm it."
     )
-    assert "details.probes" not in jarvis_plan.summary(_document(warnings=[told]))
-    split = {**told, "person_message": "TCP for now", "agent_guidance": "check ucx_info"}
+    split = {**other, "person_message": "TCP for now", "agent_guidance": "check ucx_info"}
     (given,) = jarvis_plan.advisories(_document(warnings=[split]))
     assert (given["message"], given["agent_guidance"]) == ("TCP for now", "check ucx_info")
 
@@ -99,10 +109,11 @@ def test_an_advisory_jarvis_settles_at_launch_is_for_the_agent_only() -> None:
     (settled,) = jarvis_plan.advisories(plan, settled=True)
     assert settled["issue_id"] == "sha256:aa" and settled["settled_at_launch"] is True
     assert settled["message"] == (
-        "The MPI launch network rests on uncertain cluster facts: the job asks 3 nodes but "
-        "the graph was collected on 2."
+        "Cluster network details have not been collected on all of this job's nodes yet, "
+        "so they will be checked when the job starts."
     )
-    assert "collected on 2" not in jarvis_plan.summary(plan)
+    assert settled["agent_guidance"] == larger["message"]
+    assert settled["message"] not in jarvis_plan.summary(plan)
     assert jarvis_plan.changes(_document(warnings=[]), _document(warnings=[larger])) == []
     larger["details"]["reasons"].append({"code": "ucx_device_unusable"})
     (mixed,) = jarvis_plan.advisories(_document(warnings=[larger]))
@@ -124,7 +135,8 @@ def test_once_submitted_the_record_says_which_advisories_stand() -> None:
     }
     plan = _document(warnings=[_advisory("sha256:aa")])
     (left,) = jarvis_plan.advisories(plan, facts)
-    assert (left["issue_id"], left["message"]) == ("sha256:cc", "launch: TCP on n3")
+    assert (left["issue_id"], left["message"]) == ("sha256:cc", _TCP)
+    assert left["agent_guidance"] == "launch: TCP on n3"
     assert jarvis_plan.advisories(None) == []
 
 
