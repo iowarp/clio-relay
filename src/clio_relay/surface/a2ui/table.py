@@ -90,6 +90,12 @@ _STATUS = {
     "ready": ("Ready", "Answers and needs nothing from you", "check", "positive"),
     "needs_sign_in": ("Sign-in needed", "Connect it from the row's menu", "warning", "warning"),
     "unavailable": ("Unavailable", "Cannot reach it now", "error", "negative"),
+    "reconnecting": (
+        "Reconnecting",
+        "Relay is bringing it back by itself; no sign-in needed",
+        "refresh",
+        "warning",
+    ),
     "checking": ("Checking", "Checking its state now", "refresh", "neutral"),
 }
 

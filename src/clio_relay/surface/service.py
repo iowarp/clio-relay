@@ -123,6 +123,20 @@ def _job_name(adapter: BaseAdapter[Any], operation_id: str) -> str | None:
     return name if isinstance(name, str) else None
 
 
+async def _sign_in_needed(adapter: BaseAdapter[Any]) -> object | None:
+    """``adapter``'s sign-in, or a stand-in while relay reconnects the site by itself.
+
+    A site relay is bringing back needs no sign-in yet, nor is it signed in: a sign-in
+    ask on it stays pending until it answers or only a person can bring it back.
+    """
+    try:
+        return await adapter.sign_in_needed()
+    except Refusal as refusal:
+        if refusal.data.get("reconnecting"):
+            return refusal
+        raise
+
+
 class RelayService:
     """One relay host's view of its sites and operations."""
 
@@ -545,12 +559,12 @@ class RelayService:
     async def _signed_in(self, ask: Ask, record: OperationRecord) -> bool:
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is None:
+        if await _sign_in_needed(adapter) is None:
             return True
         if not await self.ask_provider.satisfied(ask):
             return False
         await adapter.sign_in_done(ask.answer or {})
-        return await adapter.sign_in_needed() is None
+        return await _sign_in_needed(adapter) is None
 
     async def _signed_in_elsewhere(self, ask: Ask, record: OperationRecord) -> bool:
         """Close a pending sign-in ask the person finished outside relay's page.
@@ -560,7 +574,7 @@ class RelayService:
         """
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is not None:
+        if await _sign_in_needed(adapter) is not None:
             return False
         with self.asks.locked(ask.ask_id):
             stored = self.asks.get(ask.ask_id)

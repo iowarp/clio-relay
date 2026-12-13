@@ -191,6 +191,7 @@ _STATUS = {
     "ready": "Ready",
     "needs_sign_in": "Needs a sign-in",
     "unavailable": "Unavailable",
+    "reconnecting": "Reconnecting",
     "checking": "Checking",
 }
 _PROBE = {

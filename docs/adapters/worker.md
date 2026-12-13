@@ -63,7 +63,8 @@ access, or another platform, sets `site_frpc`, `frpc_url` with `frpc_sha256`
 Relay's end of the link is the same one a served port uses: its own frp
 visitor (see [running a rendezvous host](../rendezvous-host.md)), so the desktop
 needs no `frpc`, or its ssh forwarder. When the link drops, calls are refused with `unreachable`. If
-the worker is gone, sign in again.
+the worker is gone, relay places it again by itself (see
+[keep the worker running](../operations.md#keep-the-worker-running)).
 
 ## The link
 
@@ -107,9 +108,11 @@ the link's path under `link`, for example
 and a served port's endpoint carries the same record. A link that cannot start
 on either path is refused with `punch_failed` and frp's reason. When frps says
 the worker's proxy "doesn't exist", the worker is not running (it exited idle,
-or the site restarted it), so on every `link_mode` the answer is
-`needs_sign_in` with the same `link` record in its data, and signing in places
-the worker again.
+or the site restarted it). On every `link_mode`, relay then places it again over
+ssh with no prompt. While that cannot reach the site, the answer is
+`unreachable` with `reconnecting` set, and relay tries again by itself in 30
+seconds. Only when ssh needs the person is the answer `needs_sign_in`, with the
+same `link` record in its data, and signing in places the worker again.
 
 A gap after the link is up shows the same way. When a connection through the
 rendezvous host cannot reach the site's end (the site's proxy dropped off frps),
