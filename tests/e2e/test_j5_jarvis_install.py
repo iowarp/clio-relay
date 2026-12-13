@@ -232,7 +232,10 @@ async def test_person_installs_and_runs_their_jarvis_package(tmp_path: Path) -> 
 
     async with relay_session(home) as client:
         where = await _site_home(client, remote_dir, seen)
-        output = f"{where}/out/marker.json"
+        # Outputs belong outside relay's own directory on the site.
+        site_home = where.removesuffix(remote_dir).rstrip("/")
+        outputs = f"{site_home}/clio-relay-e2e-out/{where.rsplit('/', 1)[-1]}"
+        output = f"{outputs}/marker.json"
         package = {"name": PACKAGE, "parameters": {"output": output}}
         try:
             # The site has no JARVIS: relay asks to set up its own, and the person says yes.
@@ -297,10 +300,11 @@ async def test_person_installs_and_runs_their_jarvis_package(tmp_path: Path) -> 
             assert VENV_PART in str(marker["prefix"]), marker
         finally:
             # Best effort: a failed clean-up must not hide why the journey failed.
-            with contextlib.suppress(Exception):
-                await tool(
-                    client,
-                    "files",
-                    {"site": SITE, "op": "delete", "path": where, "recursive": True},
-                    seen,
-                )
+            for path in (where, outputs):
+                with contextlib.suppress(Exception):
+                    await tool(
+                        client,
+                        "files",
+                        {"site": SITE, "op": "delete", "path": path, "recursive": True},
+                        seen,
+                    )

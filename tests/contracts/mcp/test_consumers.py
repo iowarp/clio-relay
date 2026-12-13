@@ -444,7 +444,7 @@ def test_the_job_card_carries_what_compute_reads(tmp_path: Path) -> None:
             await task.result()
             status = await task.status()
         operation_id = str(task.task_id)
-        meta = cast(dict[str, Any], status.meta or {})
+        meta = status.meta or {}
         if key not in meta:
             # The client kept no _meta; read what relay's tasks/get answers instead.
             service = RelayService(paths)
@@ -498,7 +498,7 @@ def _returned(function: ast.FunctionDef) -> set[str]:
 
 
 def _relay_function(name: str) -> ast.FunctionDef:
-    tree = ast.parse(Path(cast(str, job_card.__file__)).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(job_card.__file__).read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return node

@@ -251,6 +251,7 @@ async def test_local_site_journey(tmp_path: Path) -> None:
         while _alive(pid):
             assert time.monotonic() < deadline, f"process {pid} still runs after cancel"
             await asyncio.sleep(0.5)
-        logs = cast(dict[str, Any], (ended.get("result") or {}).get("logs") or {})
+        result = cast(dict[str, Any], ended.get("result") or {})
+        logs = cast(dict[str, Any], result.get("logs") or {})
         stdout = cast(dict[str, Any], logs.get("stdout") or {})
         assert "never" not in str(stdout.get("text") or ""), stdout

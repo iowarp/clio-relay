@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +87,7 @@ def reason(shown: Mapping[str, Any]) -> str | None:
 def asks_of(shown: Mapping[str, Any]) -> list[dict[str, Any]]:
     found = refusal(shown) or {}
     data = cast(dict[str, Any], found.get("data") or {})
-    return [cast(dict[str, Any], ask) for ask in data.get("asks") or []]
+    return [cast(dict[str, Any], ask) for ask in cast(list[Any], data.get("asks") or [])]
 
 
 def operation_of(shown: Mapping[str, Any]) -> str | None:
@@ -390,7 +390,7 @@ def serve_pid(home: RelayHome) -> int:
 
 
 @contextlib.contextmanager
-def sleeper() -> Iterator[subprocess.Popen[bytes]]:
+def sleeper() -> Generator[subprocess.Popen[bytes]]:
     """A harmless process of this test's own: the stranger a reused pid would name."""
     process = subprocess.Popen(  # noqa: S603 - this interpreter, a fixed script
         [sys.executable, "-c", "import time; time.sleep(600)"],
@@ -439,13 +439,13 @@ class Crashable:
 
 
 @asynccontextmanager
-async def crashable_session(home: RelayHome) -> AsyncIterator[Crashable]:
+async def crashable_session(home: RelayHome) -> AsyncGenerator[Crashable]:
     """:func:`relay_session`, with the serve process's pid so the test can kill it hard."""
     stack = AsyncExitStack()
     client = await stack.enter_async_context(relay_session(home))
     session: Crashable | None = None
     try:
-        await client.ping()
+        await client.list_tools()
         session = Crashable(client, serve_pid(home))
         yield session
     finally:
@@ -489,7 +489,7 @@ def docker(*args: str) -> str:
 
 
 @contextlib.contextmanager
-def rendezvous_down() -> Iterator[Callable[[], None]]:
+def rendezvous_down() -> Generator[Callable[[], None]]:
     """Stop the rendezvous host's container; yield a function that starts it again.
 
     It is started again on the way out whatever happens, so one test never

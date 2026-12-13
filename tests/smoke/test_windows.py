@@ -53,7 +53,7 @@ def _until[T](check: Callable[[], T | None], timeout_s: float = 30.0) -> T:
 
 def _supervise(job_dir: Path, executable: str, arguments: list[str]) -> subprocess.Popen[bytes]:
     job_dir.mkdir(parents=True)
-    job = {
+    job: dict[str, Any] = {
         "executable": executable,
         "arguments": arguments,
         "directory": str(job_dir),

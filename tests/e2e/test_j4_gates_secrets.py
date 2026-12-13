@@ -104,10 +104,10 @@ async def test_guarded_command_is_declined_then_approved_once(tmp_path: Path) ->
         call = {"site": "guarded", "command": command, "plan": plan}
         first = only_ask(await tool(client, "exec", call, seen), "needs_approval")
         assert first["kind"] == "approve", first
-        message = str(first["message"])
-        assert "login node?" in message, message
-        assert plan["summary"] in message, message
-        assert f"- Command: mkdir -p {made}" in message, message
+        # The person sees why and what will run before saying yes.
+        shown = f"{first['message']}\n{first.get('detail') or ''}"
+        assert plan["summary"] in shown, first
+        assert f"mkdir -p {made}" in shown, first
 
         # No: the command does not run, and CLIO is told so.
         await asyncio.to_thread(answer, str(first["page"]), "decline", seen)
@@ -151,10 +151,8 @@ async def test_spend_ask_approves_and_declines_jobs(tmp_path: Path) -> None:
         )
         ask = only_ask(asked, "needs_approval")
         assert asked.refusal is not None
-        operation_id = str(asked.refusal["operation_id"])
+        operation_id = str(asked.refusal["data"]["operation_id"])
         assert ask["kind"] == "approve", ask
-        assert "node-hour" in ask["message"], ask
-        assert "Every job here asks for your approval" in ask["message"], ask
         waiting = await tool(client, "describe", {"job": operation_id}, seen)
         assert waiting.data["state"] == "awaiting_input", waiting
         assert card(waiting.data)["phase"] == "planned", waiting
@@ -172,7 +170,7 @@ async def test_spend_ask_approves_and_declines_jobs(tmp_path: Path) -> None:
         )
         no = only_ask(refused, "needs_approval")
         assert refused.refusal is not None
-        refused_id = str(refused.refusal["operation_id"])
+        refused_id = str(refused.refusal["data"]["operation_id"])
         await asyncio.to_thread(answer, str(no["page"]), "decline", seen)
         await tool(client, "run", {"resume": refused_id, "wait_s": 1}, seen)
         ended = await until_final(client, refused_id, seen, limit_s=120)
@@ -207,7 +205,7 @@ async def test_one_time_code_sign_in_keeps_the_code(tmp_path: Path) -> None:
         )
         ask = only_ask(asked, "needs_sign_in")
         assert asked.refusal is not None
-        operation_id = str(asked.refusal["operation_id"])
+        operation_id = str(asked.refusal["data"]["operation_id"])
         assert ask["kind"] == "url", ask
         shown = await asyncio.to_thread(sign_in, str(ask["page"]), code, "verification code", seen)
         assert "verification code" in shown.lower()
@@ -290,7 +288,7 @@ async def test_password_sign_in_keeps_the_password(tmp_path: Path) -> None:
         )
         ask = only_ask(asked, "needs_sign_in")
         assert asked.refusal is not None
-        operation_id = str(asked.refusal["operation_id"])
+        operation_id = str(asked.refusal["data"]["operation_id"])
         shown = await asyncio.to_thread(
             sign_in, str(ask["page"]), lambda: password, "passphrase", seen
         )

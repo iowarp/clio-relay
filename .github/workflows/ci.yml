@@ -166,7 +166,7 @@ jobs:
           uv venv --python "${{ matrix.python-version }}" "$venv"
           if [ "$RUNNER_OS" = "Windows" ]; then bin="$venv/Scripts"; else bin="$venv/bin"; fi
           wheel="$(ls "$RUNNER_TEMP"/dist/clio_relay-*.whl)"
-          uv pip install --python "$bin/python" "${wheel}[testing]" "pytest-timeout>=2.3"
+          uv pip install --python "$venv" "${wheel}[testing]" "pytest-timeout>=2.3"
           echo "SMOKE_BIN=$bin" >>"$GITHUB_ENV"
       - name: run the entry points
         run: |

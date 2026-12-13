@@ -35,7 +35,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, cast
@@ -564,10 +564,15 @@ def _new_job(pid: int) -> int | None:
 
 
 @contextlib.contextmanager
-def _pidfd(pid: int) -> Iterator[int | None]:
+def _pidfd(pid: int) -> Generator[int | None]:
     """Hold ``pid`` on Linux, so a signal sent through it never reaches a reused pid."""
     descriptor: int | None = None
-    if sys.platform == "linux":
+    # Some Python builds (python-build-standalone among them) lack the pidfd calls.
+    if (
+        sys.platform == "linux"
+        and hasattr(os, "pidfd_open")
+        and hasattr(signal, "pidfd_send_signal")
+    ):
         with contextlib.suppress(OSError):
             descriptor = os.pidfd_open(pid)
     try:

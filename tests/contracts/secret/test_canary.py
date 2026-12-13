@@ -683,7 +683,9 @@ async def test_an_identity_credential(
         )
         sweep.result("run", ran)
 
-    shown = CliRunner().invoke(
+    # The CLI runs its own event loop, so it can't be called from this test's loop.
+    shown = await asyncio.to_thread(
+        CliRunner().invoke,
         cli.app,
         ["asks", "identities"],
         env={

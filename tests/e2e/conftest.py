@@ -17,7 +17,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,7 +115,7 @@ def relay_home(tmp_path: Path) -> RelayHome:
 
 
 @asynccontextmanager
-async def relay_session(home: RelayHome, *, timeout_s: float = 600) -> AsyncIterator[Client[Any]]:
+async def relay_session(home: RelayHome, *, timeout_s: float = 600) -> AsyncGenerator[Client[Any]]:
     """Start relay over stdio in ``home`` and yield an MCP client connected to it."""
     command = relay_command()
     transport = StdioTransport(

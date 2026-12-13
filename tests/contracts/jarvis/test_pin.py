@@ -14,7 +14,7 @@ _PINNED = re.compile(r"^jarvis-cd\s*@\s*git\+https://github\.com/grc-iit/jarvis-
 
 
 def test_dev_jarvis_cd_is_the_site_pin() -> None:
-    document = cast(dict[str, Any], tomllib.loads(PYPROJECT.read_text(encoding="utf-8")))
+    document: dict[str, Any] = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     dev = cast(list[object], document["dependency-groups"]["dev"])
     named = [item for item in dev if isinstance(item, str) and item.startswith("jarvis-cd")]
     assert len(named) == 1, named

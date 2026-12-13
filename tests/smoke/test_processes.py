@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import pytest
@@ -20,7 +20,7 @@ from clio_relay.serve import forward
 
 
 @contextmanager
-def _sleeper() -> Iterator[subprocess.Popen[bytes]]:
+def _sleeper() -> Generator[subprocess.Popen[bytes]]:
     child = subprocess.Popen(  # noqa: S603 - this interpreter, a fixed script
         [sys.executable, "-c", "import time; time.sleep(600)"],
         stdin=subprocess.DEVNULL,
