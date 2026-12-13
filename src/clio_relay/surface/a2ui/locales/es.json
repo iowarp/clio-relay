@@ -298,6 +298,7 @@
   "removed yesterday": "quitado ayer",
   "ssh ConnectTimeout": "ConnectTimeout de ssh",
   "the MPI interconnect tool (ucx_info) was not found on the compute nodes, so this run uses standard networking instead (slower, but correct)": "no se encontró la herramienta de interconexión MPI (ucx_info) en los nodos de cómputo, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",
+  "the MPI picked for this run was built without fast-interconnect support, so this run uses standard networking instead (slower, but correct)": "el MPI elegido para esta ejecución se compiló sin soporte para interconexión rápida, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",
   "the fast interconnect could not be verified for MPI on all nodes, so this run uses standard networking instead (slower, but correct)": "no se pudo verificar la interconexión rápida para MPI en todos los nodos, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",
   "the fast interconnect has not been verified on every node yet": "la interconexión rápida aún no se ha verificado en todos los nodos",
   "the fast interconnect is not active on every node, so this run uses standard networking instead (slower, but correct)": "la interconexión rápida no está activa en todos los nodos, así que esta ejecución usa red estándar en su lugar (más lenta, pero correcta)",

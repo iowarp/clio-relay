@@ -41,6 +41,10 @@ PLAIN_REASONS: dict[str, str] = {
         "the fast interconnect is not active on every node, so this run uses "
         "standard networking instead (slower, but correct)"
     ),
+    "mpi_no_rdma_transport": (
+        "the MPI picked for this run was built without fast-interconnect support, "
+        "so this run uses standard networking instead (slower, but correct)"
+    ),
     "ucx_device_unusable": (
         "the fast interconnect could not be verified for MPI on all nodes, so "
         "this run uses standard networking instead (slower, but correct)"

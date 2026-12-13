@@ -298,6 +298,7 @@
   "removed yesterday": "αφαιρέθηκε χθες",
   "ssh ConnectTimeout": "ConnectTimeout του ssh",
   "the MPI interconnect tool (ucx_info) was not found on the compute nodes, so this run uses standard networking instead (slower, but correct)": "το εργαλείο διασύνδεσης MPI (ucx_info) δεν βρέθηκε στους κόμβους υπολογισμού, οπότε αυτή η εκτέλεση χρησιμοποιεί τυπική δικτύωση (πιο αργή, αλλά σωστή)",
+  "the MPI picked for this run was built without fast-interconnect support, so this run uses standard networking instead (slower, but correct)": "το MPI που επιλέχθηκε για αυτή την εκτέλεση δημιουργήθηκε χωρίς υποστήριξη γρήγορης διασύνδεσης, οπότε αυτή η εκτέλεση χρησιμοποιεί τυπική δικτύωση (πιο αργή, αλλά σωστή)",
   "the fast interconnect could not be verified for MPI on all nodes, so this run uses standard networking instead (slower, but correct)": "δεν ήταν δυνατή η επαλήθευση της γρήγορης διασύνδεσης για MPI σε όλους τους κόμβους, οπότε αυτή η εκτέλεση χρησιμοποιεί το τυπικό δίκτυο (πιο αργό, αλλά σωστό)",
   "the fast interconnect has not been verified on every node yet": "η γρήγορη διασύνδεση δεν έχει επαληθευτεί ακόμα σε κάθε κόμβο",
   "the fast interconnect is not active on every node, so this run uses standard networking instead (slower, but correct)": "η γρήγορη διασύνδεση δεν είναι ενεργή σε κάθε κόμβο, οπότε αυτή η εκτέλεση χρησιμοποιεί το τυπικό δίκτυο (πιο αργό, αλλά σωστό)",
