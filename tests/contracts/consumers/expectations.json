@@ -1,0 +1,28 @@
+{
+  "about": "What a person reviewed in the vendored consumer files. tests/contracts/mcp/test_consumers.py fails when MANIFEST.json names a blob not listed under reviewed: re-read that file, update the contract test if what it reads changed, then copy the new blob here. known_gaps lists what the consumer reads that relay does not write where it looks; the test fails when a gap closes, so it is removed here.",
+  "reviewed": {
+    "iowarp/clio-agent-marketplace": {
+      "plugins/clio-relay/mcp.json": "6d287561531763039fa97d7f43989b27adb58c6f",
+      "plugins/clio-relay/tools.json": "c65ee6004e5b851496d648dc35c2c4e40408e21f"
+    },
+    "iowarp/clio-agent": {
+      "src/clio_agent/gact/protocol/constants.py": "9c416891ee60a4e770ae1636aa8af69c2e5790da",
+      "src/clio_agent/gact/relay_quit.py": "be9f4c99d56acce9a34488d670054836408d7c28",
+      "src/clio_agent/gact/routes/compute.py": "5b856d4e0bb7a630afba5fa53e22aa839ab7e84c",
+      "src/clio_agent/tools/mcp_extension_registry.py": "9aadc1cc910fee085b40ddecc11a71ee9c33dcab"
+    }
+  },
+  "known_gaps": {
+    "sites": {
+      "protocol": "compute.py reads protocol, kind or config.kind; relay writes the adapter under adapter",
+      "local": "compute.py calls a site local only by protocol, address or the id 'local'; relay marks it with adapter: local",
+      "account": "compute.py reads account or config.account; relay keeps it in defaults.account",
+      "queue": "compute.py reads partition, queue or their config twins; relay keeps it in defaults.queue",
+      "security": "compute.py reads security or config.security; relay writes policy",
+      "spending": "compute.py reads spending or config.spending as text; relay writes spend.ask"
+    },
+    "job_outcomes": {
+      "time_limit": "compute.py knows timed_out and past_limit; relay's card says time_limit, which compute.py shows as completed"
+    }
+  }
+}

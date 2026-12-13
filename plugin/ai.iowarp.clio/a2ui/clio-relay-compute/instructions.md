@@ -3,7 +3,7 @@
 This catalog holds the components relay's Compute page draws with. It has the
 part of the Basic catalog it uses (`Text`, `Row`, `Column`, `Card`, `Tabs`,
 `Divider`, `Button`, `Icon`, `TextField`, `CheckBox` and `ChoicePicker`, each
-unmodified) and three of CLIO's own components:
+as CLIO draws it) and three of CLIO's own components:
 
 - `clio.choice-table.v1`, the endpoint list. It lays the person's endpoints
   out like CLIO's Tools settings: column headers (Endpoint, Protocol, Security,
@@ -25,9 +25,11 @@ unmodified) and three of CLIO's own components:
   computers saved in CLIO and, closed until a search matches inside it, the
   hosts in `~/.ssh/config`. A client on an older catalog gets the list.
 
-A `TextField` can be shaded with `enabled`, computed with the `includes`
-function: the spending limit is active only once the person picks the option
-that asks above a limit.
+`TextField` is clio-workspace/v1's: it has no `validationRegexp`, and it can
+be shaded with `enabled`, computed with the `includes` function. The spending
+limit is active only once the person picks the option that asks above a limit.
+The three CLIO components keep clio-workspace/v1's length limits, and the
+table's `rows` may be a binding to a data-model array.
 
 Spending decides when relay asks the person before it submits a job there:
 every time, above a node-hour threshold, or never (Always allow). A client that

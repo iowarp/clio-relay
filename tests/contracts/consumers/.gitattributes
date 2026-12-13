@@ -1,0 +1,2 @@
+# Vendored consumer files are compared by git blob sha; keep their bytes as fetched.
+* -text

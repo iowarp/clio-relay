@@ -98,7 +98,7 @@ prerelease = "allow"
 [dependency-groups]
 dev = [
     "hatchling==1.31.0",
-    "jarvis-cd @ https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.31/jarvis_cd-1.9.31-py3-none-any.whl",
+    "jarvis-cd @ git+https://github.com/grc-iit/jarvis-cd@18f37afc3fa8af67a994507c1801e9272cfb7884",
     "pip-audit>=2.10.0",
     "pyright>=1.1.390",
     "pytest>=8.3",

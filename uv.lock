@@ -446,7 +446,7 @@ provides-extras = ["tapis", "globus", "iri", "testing"]
 [package.metadata.requires-dev]
 dev = [
     { name = "hatchling", specifier = "==1.31.0" },
-    { name = "jarvis-cd", url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.31/jarvis_cd-1.9.31-py3-none-any.whl" },
+    { name = "jarvis-cd", git = "https://github.com/grc-iit/jarvis-cd?rev=18f37afc3fa8af67a994507c1801e9272cfb7884" },
     { name = "pip-audit", specifier = ">=2.10.0" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },
@@ -967,25 +967,14 @@ wheels = [
 
 [[package]]
 name = "jarvis-cd"
-version = "1.9.31"
-source = { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.31/jarvis_cd-1.9.31-py3-none-any.whl" }
+version = "1.9.31.post1.dev44+g18f37afc"
+source = { git = "https://github.com/grc-iit/jarvis-cd?rev=18f37afc3fa8af67a994507c1801e9272cfb7884#18f37afc3fa8af67a994507c1801e9272cfb7884" }
 dependencies = [
     { name = "pandas" },
     { name = "podman-compose" },
     { name = "psij-python" },
+    { name = "psutil" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
-    { name = "pyyaml" },
-]
-wheels = [
-    { url = "https://github.com/grc-iit/jarvis-cd/releases/download/v1.9.31/jarvis_cd-1.9.31-py3-none-any.whl", hash = "sha256:6b8d4d5cab25f92c6f2c175d425a7d6dad28346cc3a7557c4e46aa88de5771da" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pandas" },
-    { name = "podman-compose" },
-    { name = "psij-python", specifier = "==0.9.11" },
-    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "pyyaml" },
 ]
 

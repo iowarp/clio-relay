@@ -458,10 +458,6 @@
               ],
               "default": "shortText"
             },
-            "validationRegexp": {
-              "type": "string",
-              "description": "A regular expression used for client-side validation of the input."
-            },
             "enabled": {
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicBoolean",
               "description": "Whether the field can be edited; shaded when false. Bind it, or compute it, to switch a field on with another choice."
@@ -611,7 +607,8 @@
             },
             "label": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 120
             },
             "columns": {
               "type": "array",
@@ -628,14 +625,17 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 128
                   },
                   "title": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 120
                   },
                   "help": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 500
                   },
                   "editable": {
                     "type": "boolean",
@@ -655,14 +655,17 @@
                       "properties": {
                         "value": {
                           "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "maxLength": 128
                         },
                         "label": {
                           "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "maxLength": 120
                         },
                         "description": {
-                          "type": "string"
+                          "type": "string",
+                          "maxLength": 500
                         },
                         "icon": {
                           "type": "string",
@@ -762,178 +765,196 @@
               }
             },
             "rows": {
-              "type": "array",
-              "maxItems": 500,
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "id",
-                  "title",
-                  "values"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "title": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "subtitle": {
-                    "type": "string"
-                  },
-                  "caption": {
-                    "type": "string"
-                  },
-                  "icon": {
-                    "type": "string",
-                    "enum": [
-                      "accountCircle",
-                      "add",
-                      "alertCircle",
-                      "alertTriangle",
-                      "arrowBack",
-                      "arrowForward",
-                      "attachFile",
-                      "calendarToday",
-                      "call",
-                      "camera",
-                      "cancel",
-                      "check",
-                      "checkCircle",
-                      "close",
-                      "cloud",
-                      "computer",
-                      "delete",
-                      "dns",
-                      "download",
-                      "edit",
-                      "error",
-                      "event",
-                      "fastForward",
-                      "favorite",
-                      "favoriteOff",
-                      "folder",
-                      "help",
-                      "home",
-                      "hub",
-                      "info",
-                      "key",
-                      "lan",
-                      "locationOn",
-                      "lock",
-                      "lockOpen",
-                      "mail",
-                      "memory",
-                      "menu",
-                      "moreHoriz",
-                      "moreVert",
-                      "notifications",
-                      "notificationsOff",
-                      "pause",
-                      "payment",
-                      "person",
-                      "phone",
-                      "photo",
-                      "play",
-                      "print",
-                      "public",
-                      "refresh",
-                      "rewind",
-                      "search",
-                      "security",
-                      "send",
-                      "settings",
-                      "share",
-                      "shield",
-                      "shoppingCart",
-                      "skipNext",
-                      "skipPrevious",
-                      "star",
-                      "starHalf",
-                      "starOff",
-                      "stop",
-                      "storage",
-                      "terminal",
-                      "upload",
-                      "verifiedUser",
-                      "visibility",
-                      "visibilityOff",
-                      "volumeDown",
-                      "volumeMute",
-                      "volumeOff",
-                      "volumeUp",
-                      "warning"
+              "description": "Inline rows (at most 500) or a binding to a data-model array of the same row shape.",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "maxItems": 500,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "title",
+                      "values"
                     ],
-                    "description": "Material-style name; kebab or snake case also accepted. Unknown names render no glyph."
-                  },
-                  "values": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "column id -> option value"
-                  },
-                  "inherited": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "column ids whose value follows the defaults"
-                  },
-                  "error": {
-                    "type": "string"
-                  },
-                  "context": {
-                    "type": "object",
-                    "additionalProperties": true,
-                    "description": "Merged into onChoose context for this row; row/column/value win."
-                  },
-                  "menu": {
-                    "type": "array",
-                    "maxItems": 8,
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "id",
-                        "label",
-                        "action"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "label": {
-                          "type": "string",
-                          "minLength": 1
-                        },
-                        "destructive": {
-                          "type": "boolean"
-                        },
-                        "action": {
-                          "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
-                        }
-                      }
-                    },
-                    "description": "Replaces rowMenu for this row. Each item's context gets {row}."
-                  },
-                  "options": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "type": "array",
-                      "items": {
+                    "properties": {
+                      "id": {
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "subtitle": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "caption": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "icon": {
+                        "type": "string",
+                        "enum": [
+                          "accountCircle",
+                          "add",
+                          "alertCircle",
+                          "alertTriangle",
+                          "arrowBack",
+                          "arrowForward",
+                          "attachFile",
+                          "calendarToday",
+                          "call",
+                          "camera",
+                          "cancel",
+                          "check",
+                          "checkCircle",
+                          "close",
+                          "cloud",
+                          "computer",
+                          "delete",
+                          "dns",
+                          "download",
+                          "edit",
+                          "error",
+                          "event",
+                          "fastForward",
+                          "favorite",
+                          "favoriteOff",
+                          "folder",
+                          "help",
+                          "home",
+                          "hub",
+                          "info",
+                          "key",
+                          "lan",
+                          "locationOn",
+                          "lock",
+                          "lockOpen",
+                          "mail",
+                          "memory",
+                          "menu",
+                          "moreHoriz",
+                          "moreVert",
+                          "notifications",
+                          "notificationsOff",
+                          "pause",
+                          "payment",
+                          "person",
+                          "phone",
+                          "photo",
+                          "play",
+                          "print",
+                          "public",
+                          "refresh",
+                          "rewind",
+                          "search",
+                          "security",
+                          "send",
+                          "settings",
+                          "share",
+                          "shield",
+                          "shoppingCart",
+                          "skipNext",
+                          "skipPrevious",
+                          "star",
+                          "starHalf",
+                          "starOff",
+                          "stop",
+                          "storage",
+                          "terminal",
+                          "upload",
+                          "verifiedUser",
+                          "visibility",
+                          "visibilityOff",
+                          "volumeDown",
+                          "volumeMute",
+                          "volumeOff",
+                          "volumeUp",
+                          "warning"
+                        ],
+                        "description": "Material-style name; kebab or snake case also accepted. Unknown names render no glyph."
+                      },
+                      "values": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 128
+                        },
+                        "description": "column id -> option value"
+                      },
+                      "inherited": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "column ids whose value follows the defaults"
+                      },
+                      "error": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "context": {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "description": "Merged into onChoose context for this row; row/column/value win."
+                      },
+                      "menu": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "id",
+                            "label",
+                            "action"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "destructive": {
+                              "type": "boolean"
+                            },
+                            "action": {
+                              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
+                            }
+                          }
+                        },
+                        "description": "Replaces rowMenu for this row. Each item's context gets {row}."
+                      },
+                      "options": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "maxItems": 24
+                        },
+                        "description": "column id -> the option values this row offers; every column option when absent."
                       }
-                    },
-                    "description": "column id -> the option values this row offers; every column option when absent."
+                    }
                   }
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DataBinding"
                 }
-              }
+              ]
             },
             "defaults": {
               "type": "object",
@@ -945,12 +966,14 @@
               "properties": {
                 "title": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "maxLength": 120
                 },
                 "values": {
                   "type": "object",
                   "additionalProperties": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 128
                   }
                 },
                 "context": {
@@ -978,11 +1001,13 @@
                 "properties": {
                   "id": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 128
                   },
                   "label": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 120
                   },
                   "destructive": {
                     "type": "boolean"
@@ -1003,7 +1028,8 @@
               "properties": {
                 "label": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "maxLength": 120
                 },
                 "action": {
                   "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
@@ -1011,10 +1037,8 @@
               }
             },
             "empty": {
-              "type": "string"
-            },
-            "accessibility": {
-              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/AccessibilityAttributes"
+              "type": "string",
+              "maxLength": 500
             },
             "weight": {
               "type": "number"

@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from clio_relay import programs
+from clio_relay import processes, programs
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.links import (
     FrpRoute,
@@ -43,7 +43,6 @@ from clio_relay.serve.forward_exit import (
 )
 from clio_relay.serve.forward_link import LinkLog, reader_for
 from clio_relay.serve.forward_lock import ForwardLock
-from clio_relay.serve.forward_pid import is_ours as _is_ours
 from clio_relay.serve.plan import ServePlan, free_loopback_port
 
 MAX_BACKOFF_S = 30.0
@@ -140,28 +139,22 @@ def mark_closed(directory: Path) -> Path:
     return directory
 
 
+def _is_ours(pid: int, marker: str) -> bool:
+    """Whether ``pid`` still runs and is relay's forward, by ``marker`` in its command line.
+
+    A command line that cannot be read is not ours (:mod:`clio_relay.processes`).
+    """
+    return processes.match(pid, marker)[0] == "ours"
+
+
 def kill_recorded(pid: int | None, marker: str) -> bool:
     """Stop a forward a previous relay process left behind, if it is still ours.
 
-    Returns whether it signalled one.
+    The pid is read again just before the kill. Returns whether it signalled one.
     """
     if not pid or not _is_ours(pid, marker):
         return False
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                check=False,
-            )
-        else:
-            import signal
-
-            os.kill(pid, signal.SIGTERM)
-    except OSError:
-        return False
-    return True
+    return processes.kill(pid) is None
 
 
 class Forward:

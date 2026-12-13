@@ -20,8 +20,15 @@ permissions:
   contents: read
 
 jobs:
+  # The whole of ci, on the tagged commit: a red tag never publishes.
+  ci:
+    name: ci on the tagged commit
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: build the tagged distributions
+    needs: ci
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:

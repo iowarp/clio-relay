@@ -38,7 +38,14 @@ from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from clio_relay import jarvis_exits, jarvis_plan, jarvis_remote, jarvis_submit, site_outputs
+from clio_relay import (
+    jarvis_exits,
+    jarvis_plan,
+    jarvis_remote,
+    jarvis_submit,
+    processes,
+    site_outputs,
+)
 from clio_relay.adapters._files import LocalFileAccess
 from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
@@ -172,28 +179,6 @@ _PSIJ_STATES = {
     "FAILED": JobState.FAILED,
     "CANCELED": JobState.CANCELLED,
 }
-
-
-def pid_alive(pid: object) -> bool:
-    """Say whether process ``pid`` still runs (a zombie does not)."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if not POSIX:
-        from clio_relay.shutdown import probe_windows  # noqa: PLC0415
-
-        # A process relay cannot open (another user, a sandbox) counts as alive.
-        return probe_windows(pid)[0] != "gone"
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    with contextlib.suppress(OSError):
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        if stat.rsplit(")", 1)[-1].split()[0] == "Z":
-            return False
-    return True
 
 
 class LocalAdapter(BaseAdapter[LocalConfig]):
@@ -875,7 +860,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except FileNotFoundError:
-            if pid_alive(handle.data.get("supervisor_pid")):
+            if processes.alive(handle.data.get("supervisor_pid")):
                 return JobStatus(state=JobState.QUEUED, native_state="starting")
             return JobStatus(
                 state=JobState.FAILED,
@@ -890,7 +875,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             job_state = JobState(name)
         except ValueError:
             job_state = JobState.RUNNING
-        if not job_state.final and not pid_alive(state.get("supervisor_pid")):
+        if not job_state.final and not processes.alive(state.get("supervisor_pid")):
             return JobStatus(
                 state=JobState.FAILED,
                 native_state="lost",
@@ -974,6 +959,9 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
 
     @staticmethod
     def _signal_supervised(job_dir: Path) -> None:
+        # On Windows the supervisor sees the cancel file and stops the child's tree itself.
+        if not POSIX:
+            return
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
@@ -982,10 +970,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         if not isinstance(child, int):
             return
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            if POSIX:
-                os.killpg(child, signal.SIGTERM)
-            else:
-                os.kill(child, signal.SIGTERM)
+            os.killpg(child, signal.SIGTERM)
 
     async def exec(
         self,

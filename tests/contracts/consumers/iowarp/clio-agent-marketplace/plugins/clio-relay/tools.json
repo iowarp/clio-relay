@@ -1,0 +1,2563 @@
+{
+  "plugin_version": "1.6.296",
+  "tools": [
+    {
+      "name": "describe",
+      "title": "Describe relay, a site, or an operation",
+      "description": "Without arguments, list the sites. With site, describe it, its routes and\nthe JARVIS packages its root holds (packages, with their parameters),\nand return its guide (skill.text) when it has one: read it before the first\nrun there. describe reaches the site, and a site relay cannot reach comes\nback with a refusal or the sign-in it needs; the site's config is how relay\nreaches it, never a host or file to check yourself. With job, observe one\noperation, a service from serve included:\nits state, when relay last looked (result.observed_at), the latest step\n(result.progress) and the outputs. This only reads.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A site id"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "An operation id, a service's included"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "exec_read",
+      "title": "Run one read-only command on a site",
+      "description": "Run one command that only reads, on any site, and return bounded output.\nRelay's guard checks the argv against its read-only list whatever the\nsite's policy: files (ls, cat, grep, find without actions), every\nscheduler's queries (Slurm squeue, sinfo, sacct, sstat, scontrol\nshow|listpids; PBS qstat, tracejob; LSF bjobs, bhist; flux jobs, job info),\nthe machine (hostname, nproc),\nmodules and quotas, JARVIS reads (ppl list, ppl status, and exactly\njarvis sched info +json, jarvis rg facts show +json, jarvis rg skill list\n+json, jarvis rg skill show NAME +json) and Spack queries (spack find,\ninfo, spec). While relay holds a Slurm job, a read-only command can run on\nthat job's own nodes with srun --jobid=<id> --overlap [-w nodes] <command>;\nwith -l, cat /proc/sys/kernel/hostname beside a file names each task's node.\nAnything else is refused: use exec.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "command": {
+            "description": "argv, no shell",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional limit; by default the command runs until it ends"
+          },
+          "max_output_bytes": {
+            "default": 65536,
+            "maximum": 4194304,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "site",
+          "command"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "packages_read",
+      "title": "List the packages relay can run",
+      "description": "List the JARVIS packages the site's JARVIS root holds, as the site lists\nthem now: each one's version, review digest, summary and git source. Look\nhere for the application before writing a package: an application's\npackage takes its own input (a script, an input bundle, a settings file),\nso a new case is that input, not a new package. match (\"lammps\",\n\"molecular dynamics\") narrows the list. run takes a package by its name.\nThis only reads.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Keep the packages whose name, title or summary has these words"
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "files_read",
+      "title": "List, stat and read files on a site",
+      "description": "The reads of files, on any site, with no question: list a directory, stat\na path, and read a file (up to 4 MiB a call, for content you need to see;\noffset and limit read any part of it). An ended job shows the end of its\nstdout and stderr (and an install its log); when a file is longer, it\nnames the file's path and size and the files_read call that reads the rest,\nso a run's logs and the other files in its run folder are all readable here.\nTo copy a file to this machine, use files op download with local_path.\nWrites, deletes, stage, upload and download are in files.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "list",
+              "stat",
+              "read"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute, ~/ for home, or relative to relay's work directory"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Where a read starts",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "site",
+          "op"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "cancel",
+      "title": "Cancel a job or stop a service",
+      "description": "Cancel a job from run, or stop a service from serve, and return the\noperation as it ends. The same as run(cancel=...) and serve(stop=...).\nA job's pipeline runs its own stop first when a package declares one.\nA pilot ends with no further ask. Any other job asks the person once when\nthe host leaves the confirm to relay, and so does a running job on a\nguarded site.",
+      "inputSchema": {
+        "properties": {
+          "operation": {
+            "description": "The operation id run or serve returned, or its task id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "site_clean",
+      "title": "Remove relay's deployment from a site",
+      "description": "Remove what relay deployed on a site, so the next use deploys it again:\nrelay stops its processes there, then deletes its worker, scripts, job\ndirectories and JARVIS bootstrap, and drops its local state for the site.\nThe Spack store stays, and so do JARVIS's recorded install answers unless\nforget_decisions is set, and so does what the runs and file uploads wrote\noutside relay's directories unless remove_outputs is set. It refuses while a job of\nthe site runs, cancels operations that wait on a person with no job yet,\nand asks the person first, naming what goes and what stays. The site stays\nregistered.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "forget_decisions": {
+            "default": false,
+            "description": "Also delete JARVIS's recorded install answers (which MPI, which compiler), so the next install asks them again. Only when the person asks to forget them",
+            "type": "boolean"
+          },
+          "remove_outputs": {
+            "default": false,
+            "description": "Also delete what relay's runs and file uploads wrote outside its directories (the outputs the ask names, a case's results say). Only when the person asks to remove them",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "site_fact",
+      "title": "Record a fact about a site's node",
+      "description": "Propose one fact about a site's node, such as a measured clock or that it is\nslow or unhealthy. Relay asks the person once, quoting the evidence verbatim;\non yes JARVIS records it, with who measured it, how, when and the evidence,\nin the site's resource graph, and describe returns it under\nfacts.resource_graph.node_facts. Relay excludes no node and changes no\nplacement: choosing what to do with a fact stays yours.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's host name, as the scheduler names it",
+            "type": "string"
+          },
+          "key": {
+            "description": "What the fact is about, an open dotted name such as cpu.clock_ghz or health",
+            "type": "string"
+          },
+          "value": {
+            "description": "The fact's value, any JSON; null records an explicit unknown"
+          },
+          "evidence": {
+            "description": "What shows it, verbatim as measured: the lines, not a summary (at most 16384 bytes)",
+            "type": "string"
+          },
+          "method": {
+            "description": "How it was measured: the command or probe",
+            "type": "string"
+          },
+          "measured_by": {
+            "description": "Who or what measured it",
+            "type": "string"
+          },
+          "measured_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When it was measured (ISO 8601); now if not given"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why it should be recorded, in one sentence"
+          }
+        },
+        "required": [
+          "site",
+          "node",
+          "key",
+          "value",
+          "evidence",
+          "method",
+          "measured_by"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "files",
+      "title": "List, read, write, delete and stage files on a site",
+      "description": "To move a file that exists on this machine, use upload (local_path to\npath) or download (path to local_path): relay streams the bytes itself,\nchecks the SHA-256 on the site and returns only metadata. Never send a file\nas base64 chunks you could name by path. write and read move content\ninline, up to 4 MiB; write chunks (offset, final=false, then final=true) are\nfor bytes that exist only in the conversation. stage puts bytes in the\nsite's content store and returns the SHA-256 a JobSpec input names. On a\nguarded site, delete and an upload or write that replaces a file wait for\nthe person's yes. list, stat and read only read: files_read does them\nand never asks.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "list",
+              "stat",
+              "read",
+              "write",
+              "delete",
+              "stage",
+              "upload",
+              "download"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute, ~/ for home, or relative to relay's work directory"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Text to write or stage"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bytes to write or stage, base64"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Where a read starts, or where a write chunk goes",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "overwrite": {
+            "default": false,
+            "type": "boolean"
+          },
+          "final": {
+            "default": true,
+            "description": "False while more chunks follow",
+            "type": "boolean"
+          },
+          "recursive": {
+            "default": false,
+            "description": "Delete a non-empty directory",
+            "type": "boolean"
+          },
+          "local_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "upload: the file on the relay host to send. download: where on the relay host to save it. Absolute, or ~/"
+          }
+        },
+        "required": [
+          "site",
+          "op"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "run",
+      "title": "Run a job on a site",
+      "description": "Submit a job: an executable, or a JARVIS package as package: {name,\nparameters} (relay pins its version and SHA-256). With tasks this returns a\ntask; without, it waits up to wait_s and returns the operation, which\ndescribe(job=...) observes.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The site id"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "A job, in PSI/J terms, plus relay's inputs and package reference.",
+                "properties": {
+                  "executable": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "arguments": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "directory": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "environment": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "inherit_environment": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "stdin_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "stdout_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "stderr_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "launcher": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "resources": {
+                    "additionalProperties": false,
+                    "description": "PSI/J ``ResourceSpecV1`` fields.",
+                    "properties": {
+                      "node_count": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "process_count": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "processes_per_node": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "cpu_cores_per_process": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Whole physical cores per rank; each rank runs that many threads. Left out, JARVIS threads each rank with the CPUs the allocation gives a node divided by its ranks per node, so on an exclusive node the ranks share the whole node. On Slurm, which counts hardware threads, the site script asks these cores times the site's resource graph's threads per core"
+                      },
+                      "gpu_cores_per_process": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "exclusive_node_use": {
+                        "default": false,
+                        "description": "Keep the nodes to this job; otherwise cores it leaves free can go to others",
+                        "type": "boolean"
+                      },
+                      "memory": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Bytes of memory per node"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "attributes": {
+                    "additionalProperties": false,
+                    "description": "PSI/J ``JobAttributes`` fields.",
+                    "properties": {
+                      "duration": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          {
+                            "format": "duration",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Walltime, as seconds or an ISO 8601 duration (PT2H). Leave it out to use the site's default walltime or, with none, the scheduler's own limit"
+                      },
+                      "queue_name": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "The partition or queue. Leave it out unless the person names one: relay uses the site's defaults.queue (describe shows it) or, with none, the scheduler's"
+                      },
+                      "account": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "reservation_id": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "project_name": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "custom_attributes": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "inputs": {
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One input file, named by its SHA-256 and placed at ``name`` in the job directory.",
+                      "properties": {
+                        "name": {
+                          "description": "Relative path inside the job directory",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "sha256": {
+                          "type": "string"
+                        },
+                        "transient": {
+                          "default": false,
+                          "description": "Never outlives its job: relay and the site drop their copies when it ends",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "sha256"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "package": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                        "properties": {
+                          "name": {
+                            "description": "<repository>.<package>",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "version": {
+                            "anyOf": [
+                              {
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                          },
+                          "sha256": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                          },
+                          "parameters": {
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            },
+                            "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                            "type": "object"
+                          },
+                          "service": {
+                            "default": false,
+                            "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "A one-step pipeline: the same as packages with one entry"
+                  },
+                  "packages": {
+                    "description": "A JARVIS pipeline's steps, in the order JARVIS starts them, sharing the job's allocation. Give each its nodes with the host_slice parameter, e.g. '0:12'",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                      "properties": {
+                        "name": {
+                          "description": "<repository>.<package>",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "version": {
+                          "anyOf": [
+                            {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                        },
+                        "sha256": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                        },
+                        "parameters": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          },
+                          "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                          "type": "object"
+                        },
+                        "service": {
+                          "default": false,
+                          "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "sizing": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "description": "Why a job asks for its layout, and what else was weighed. The spend ask shows it.",
+                        "properties": {
+                          "rationale": {
+                            "description": "Why these nodes, ranks and walltime, e.g. the grid and the partition",
+                            "maxLength": 600,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "alternatives": {
+                            "description": "Other layouts that would work, each with a note",
+                            "items": {
+                              "additionalProperties": false,
+                              "description": "A way to lay a job out on the allocation: what the agent chose, or an alternative.",
+                              "properties": {
+                                "nodes": {
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "ranks_per_node": {
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null
+                                },
+                                "threads_per_rank": {
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null
+                                },
+                                "walltime_s": {
+                                  "anyOf": [
+                                    {
+                                      "exclusiveMinimum": 0,
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null
+                                },
+                                "memory_mb": {
+                                  "anyOf": [
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "description": "Per node"
+                                },
+                                "queue": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null
+                                },
+                                "note": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "description": "Why not this one, in a few words"
+                                }
+                              },
+                              "required": [
+                                "nodes"
+                              ],
+                              "type": "object"
+                            },
+                            "maxItems": 4,
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "rationale"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Why the job asks for its nodes, ranks per node and walltime, and the alternatives. The person sees them in the spend ask"
+                  },
+                  "couplings": {
+                    "description": "Which way data moves between a pipeline's steps, producer to consumer, e.g. {from: clio_jarvis.gray_scott, to: clio_jarvis.pvserver}. Optional: relay takes them from the packages' contracts when left out. The packages' order is the order JARVIS starts them in, not the data's direction",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "Data moving from one pipeline step to another: producer to consumer.\n\nThe direction is the data's, not the order JARVIS starts the steps in: JARVIS\nstarts a service before the solver that feeds it. Relay declares each\ncoupling to JARVIS as the pipeline's ``couplings:``.",
+                      "properties": {
+                        "from": {
+                          "description": "The step whose data flows out: its package, e.g. clio_jarvis.gray_scott, or its step name when the package appears twice (gray_scott_2)",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "to": {
+                          "description": "The step that reads it",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "default": "stream",
+                          "enum": [
+                            "stream",
+                            "file",
+                            "service",
+                            "interceptor",
+                            "control",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        "label": {
+                          "anyOf": [
+                            {
+                              "maxLength": 120,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "to"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "install_settings": {
+                    "description": "Answers to install settings an earlier install failure on this site offered (its failure records' settings, by issue_id). JARVIS gets them with the install answers and records them for the site",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "An answer to one of the install settings a JARVIS failure record offered.\n\nJARVIS offers a site's install settings (its temp dir, for one) under a\nfailure record's ``settings``, each with its ``issue_id``, its question and\nwhat an answer does. Relay sends the value with the job's install answers;\nJARVIS records it for the site. Relay takes only an issue id a failure on\nthe same site offered.",
+                      "properties": {
+                        "issue_id": {
+                          "description": "The setting's issue_id from the record",
+                          "pattern": "^sha256:[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "value": {
+                          "description": "The answer, as JARVIS asks it",
+                          "maxLength": 4096,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "basis": {
+                          "anyOf": [
+                            {
+                              "maxLength": 2048,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "description": "Why this value, e.g. what the person said; JARVIS records it"
+                        }
+                      },
+                      "required": [
+                        "issue_id",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "pilot": {
+                    "default": false,
+                    "description": "A short sizing run you end with cancel once its rate settles. The person's yes to the run covers that end, so cancel asks nothing more",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The job, as a PSI/J JobSpec"
+          },
+          "cancel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "An operation id to cancel"
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "An operation id waiting on a person"
+          },
+          "wait_s": {
+            "default": 20,
+            "description": "Seconds to wait without a task",
+            "maximum": 300,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "install",
+      "title": "Install a package",
+      "description": "Install a package's software (or a pipeline's) on a site ahead of a\nrun, and run nothing. JARVIS checks what the site has; when something is\nmissing, relay asks the person to approve the install and any choice JARVIS\nneeds, then JARVIS builds it as a job on the site's compute nodes and checks\nagain. A site not set up gets its JARVIS root first (jarvis-cd and the site's\npackages), after a yes. The\noperation completes with what is installed; describe(job=...) observes it.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The site id"
+          },
+          "package": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                "properties": {
+                  "name": {
+                    "description": "<repository>.<package>",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                  },
+                  "sha256": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                  },
+                  "parameters": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    },
+                    "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                    "type": "object"
+                  },
+                  "service": {
+                    "default": false,
+                    "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The package to install, {name, parameters}, as run takes it"
+          },
+          "packages": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                  "properties": {
+                    "name": {
+                      "description": "<repository>.<package>",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "version": {
+                      "anyOf": [
+                        {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                    },
+                    "sha256": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                    },
+                    "parameters": {
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "boolean"
+                          }
+                        ]
+                      },
+                      "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                      "type": "object"
+                    },
+                    "service": {
+                      "default": false,
+                      "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A pipeline's packages, as run takes them, to install them all"
+          },
+          "install_settings": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "An answer to one of the install settings a JARVIS failure record offered.\n\nJARVIS offers a site's install settings (its temp dir, for one) under a\nfailure record's ``settings``, each with its ``issue_id``, its question and\nwhat an answer does. Relay sends the value with the job's install answers;\nJARVIS records it for the site. Relay takes only an issue id a failure on\nthe same site offered.",
+                  "properties": {
+                    "issue_id": {
+                      "description": "The setting's issue_id from the record",
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "The answer, as JARVIS asks it",
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "basis": {
+                      "anyOf": [
+                        {
+                          "maxLength": 2048,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Why this value, e.g. what the person said; JARVIS records it"
+                    }
+                  },
+                  "required": [
+                    "issue_id",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Answers to install settings an earlier install failure offered"
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "PSI/J ``JobAttributes`` fields.",
+                "properties": {
+                  "duration": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      {
+                        "format": "duration",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Walltime, as seconds or an ISO 8601 duration (PT2H). Leave it out to use the site's default walltime or, with none, the scheduler's own limit"
+                  },
+                  "queue_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The partition or queue. Leave it out unless the person names one: relay uses the site's defaults.queue (describe shows it) or, with none, the scheduler's"
+                  },
+                  "account": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "reservation_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "project_name": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "custom_attributes": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The install job's queue_name and account; the site's defaults fill what is left out"
+          },
+          "cancel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "An install operation id to cancel"
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "An install operation id waiting on a person"
+          },
+          "wait_s": {
+            "default": 20,
+            "description": "Seconds to wait without a task",
+            "maximum": 300,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "exec",
+      "title": "Run one short command on a site",
+      "description": "Run one command on the site's login side and return bounded output. A\ncommand that only reads (ls, squeue, jarvis sched info +json and the like)\nruns through exec_read, which never asks.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "command": {
+            "description": "argv, no shell",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional limit; by default the command runs until it ends"
+          },
+          "max_output_bytes": {
+            "default": 65536,
+            "maximum": 4194304,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "What a command that changes a guarded site is for.",
+                "properties": {
+                  "kind": {
+                    "description": "e.g. spack",
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9][a-z0-9_.-]*$",
+                    "type": "string"
+                  },
+                  "summary": {
+                    "description": "What the command does, for the person",
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "submits": {
+                    "default": false,
+                    "description": "The command submits a scheduler job and the work runs there; the login node only submits it",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "summary"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "On a guarded site, what a command that is not read-only is for. Relay asks the person once for that exact argv, then runs it lightly"
+          }
+        },
+        "required": [
+          "site",
+          "command"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "packages",
+      "title": "Add a package repository to a site's JARVIS root",
+      "description": "Register a JARVIS repository the person wrote with the site's JARVIS root,\nthen list the site's packages. Copy the repository's directory, laid out\n<name>/<name>/<package>/pkg.py, into the site's user space with files first,\nand give that site path. add runs jarvis repo add there and installs\nnothing (force replaces a repository of that name). The Python\nrequirements its pyproject.toml declares are part of each package's\nreview digest and card; relay installs them into the site's JARVIS\n(wheels only) once a run is approved, before JARVIS checks it. A guarded\nsite reviews each package by its digest before its first run there. To list\nwhat a site's root holds, use packages_read, which only reads.",
+      "inputSchema": {
+        "properties": {
+          "op": {
+            "const": "add",
+            "type": "string"
+          },
+          "site": {
+            "description": "The site id",
+            "type": "string"
+          },
+          "path": {
+            "description": "The repository directory on the site, from files",
+            "type": "string"
+          },
+          "force": {
+            "default": false,
+            "description": "Replace a repository of the same name",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "op",
+          "site",
+          "path"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "serve",
+      "title": "Start a service on a site",
+      "description": "Start a job with ports and return how to reach it. With tasks this returns\na task whose status names the endpoint; without, it waits up to wait_s for\nthe service to be ready. service observes one; stop ends it, as cancel does. Each\nendpoint port has an address, host:port: that is what you hand to clients. A job\ncomputing beside its service runs on after ready: service with until=\"steps\"\nwaits, as a task, for its compute steps to end and returns their result.",
+      "inputSchema": {
+        "properties": {
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The site id"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "A service is a job with ports (RL19).",
+                "properties": {
+                  "job": {
+                    "additionalProperties": false,
+                    "description": "A job, in PSI/J terms, plus relay's inputs and package reference.",
+                    "properties": {
+                      "executable": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "arguments": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "directory": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "name": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "environment": {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "type": "object"
+                      },
+                      "inherit_environment": {
+                        "default": true,
+                        "type": "boolean"
+                      },
+                      "stdin_path": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "stdout_path": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "stderr_path": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "launcher": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null
+                      },
+                      "resources": {
+                        "additionalProperties": false,
+                        "description": "PSI/J ``ResourceSpecV1`` fields.",
+                        "properties": {
+                          "node_count": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "process_count": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "processes_per_node": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "cpu_cores_per_process": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "Whole physical cores per rank; each rank runs that many threads. Left out, JARVIS threads each rank with the CPUs the allocation gives a node divided by its ranks per node, so on an exclusive node the ranks share the whole node. On Slurm, which counts hardware threads, the site script asks these cores times the site's resource graph's threads per core"
+                          },
+                          "gpu_cores_per_process": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "exclusive_node_use": {
+                            "default": false,
+                            "description": "Keep the nodes to this job; otherwise cores it leaves free can go to others",
+                            "type": "boolean"
+                          },
+                          "memory": {
+                            "anyOf": [
+                              {
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "Bytes of memory per node"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "attributes": {
+                        "additionalProperties": false,
+                        "description": "PSI/J ``JobAttributes`` fields.",
+                        "properties": {
+                          "duration": {
+                            "anyOf": [
+                              {
+                                "minimum": 0,
+                                "type": "number"
+                              },
+                              {
+                                "format": "duration",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "Walltime, as seconds or an ISO 8601 duration (PT2H). Leave it out to use the site's default walltime or, with none, the scheduler's own limit"
+                          },
+                          "queue_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "The partition or queue. Leave it out unless the person names one: relay uses the site's defaults.queue (describe shows it) or, with none, the scheduler's"
+                          },
+                          "account": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "reservation_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "project_name": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "custom_attributes": {
+                            "additionalProperties": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "inputs": {
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "One input file, named by its SHA-256 and placed at ``name`` in the job directory.",
+                          "properties": {
+                            "name": {
+                              "description": "Relative path inside the job directory",
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "sha256": {
+                              "type": "string"
+                            },
+                            "transient": {
+                              "default": false,
+                              "description": "Never outlives its job: relay and the site drop their copies when it ends",
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "sha256"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "package": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                            "properties": {
+                              "name": {
+                                "description": "<repository>.<package>",
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "version": {
+                                "anyOf": [
+                                  {
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                              },
+                              "sha256": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                              },
+                              "parameters": {
+                                "additionalProperties": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "boolean"
+                                    }
+                                  ]
+                                },
+                                "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                                "type": "object"
+                              },
+                              "service": {
+                                "default": false,
+                                "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "A one-step pipeline: the same as packages with one entry"
+                      },
+                      "packages": {
+                        "description": "A JARVIS pipeline's steps, in the order JARVIS starts them, sharing the job's allocation. Give each its nodes with the host_slice parameter, e.g. '0:12'",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "A reviewed JARVIS package, pinned by version and hash (RL24).\n\nA request may leave out ``version`` and ``sha256``. Relay then fills them\nfrom its package catalog before the guard sees the job, so what is stored,\nreviewed and run is always pinned.",
+                          "properties": {
+                            "name": {
+                              "description": "<repository>.<package>",
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "version": {
+                              "anyOf": [
+                                {
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "Leave out when relay has one archive of the package; with several, relay refuses and lists them, so pin one (describe(site=) lists them)"
+                            },
+                            "sha256": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "The archive's SHA-256. Leave out to use the catalogued archive"
+                            },
+                            "parameters": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "number"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  }
+                                ]
+                              },
+                              "description": "The package's parameters. To pass a run input, set the parameter to the input's name, such as body.stl; relay puts in its absolute path on the site. Do not write a directory placeholder: nothing on the site expands one",
+                              "type": "object"
+                            },
+                            "service": {
+                              "default": false,
+                              "description": "Run the package as a service: start it and keep it up until it is stopped. Optional: in a serve pipeline JARVIS decides which step serves, on which node and when it starts, from each package's deployment profile, host_slice and start_mode, and relay's connector runs on that node.",
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "sizing": {
+                        "anyOf": [
+                          {
+                            "additionalProperties": false,
+                            "description": "Why a job asks for its layout, and what else was weighed. The spend ask shows it.",
+                            "properties": {
+                              "rationale": {
+                                "description": "Why these nodes, ranks and walltime, e.g. the grid and the partition",
+                                "maxLength": 600,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "alternatives": {
+                                "description": "Other layouts that would work, each with a note",
+                                "items": {
+                                  "additionalProperties": false,
+                                  "description": "A way to lay a job out on the allocation: what the agent chose, or an alternative.",
+                                  "properties": {
+                                    "nodes": {
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    "ranks_per_node": {
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null
+                                    },
+                                    "threads_per_rank": {
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null
+                                    },
+                                    "walltime_s": {
+                                      "anyOf": [
+                                        {
+                                          "exclusiveMinimum": 0,
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null
+                                    },
+                                    "memory_mb": {
+                                      "anyOf": [
+                                        {
+                                          "minimum": 1,
+                                          "type": "integer"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "description": "Per node"
+                                    },
+                                    "queue": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null
+                                    },
+                                    "note": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "description": "Why not this one, in a few words"
+                                    }
+                                  },
+                                  "required": [
+                                    "nodes"
+                                  ],
+                                  "type": "object"
+                                },
+                                "maxItems": 4,
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "rationale"
+                            ],
+                            "type": "object"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Why the job asks for its nodes, ranks per node and walltime, and the alternatives. The person sees them in the spend ask"
+                      },
+                      "couplings": {
+                        "description": "Which way data moves between a pipeline's steps, producer to consumer, e.g. {from: clio_jarvis.gray_scott, to: clio_jarvis.pvserver}. Optional: relay takes them from the packages' contracts when left out. The packages' order is the order JARVIS starts them in, not the data's direction",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "Data moving from one pipeline step to another: producer to consumer.\n\nThe direction is the data's, not the order JARVIS starts the steps in: JARVIS\nstarts a service before the solver that feeds it. Relay declares each\ncoupling to JARVIS as the pipeline's ``couplings:``.",
+                          "properties": {
+                            "from": {
+                              "description": "The step whose data flows out: its package, e.g. clio_jarvis.gray_scott, or its step name when the package appears twice (gray_scott_2)",
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "to": {
+                              "description": "The step that reads it",
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "kind": {
+                              "default": "stream",
+                              "enum": [
+                                "stream",
+                                "file",
+                                "service",
+                                "interceptor",
+                                "control",
+                                "other"
+                              ],
+                              "type": "string"
+                            },
+                            "label": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 120,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "install_settings": {
+                        "description": "Answers to install settings an earlier install failure on this site offered (its failure records' settings, by issue_id). JARVIS gets them with the install answers and records them for the site",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "An answer to one of the install settings a JARVIS failure record offered.\n\nJARVIS offers a site's install settings (its temp dir, for one) under a\nfailure record's ``settings``, each with its ``issue_id``, its question and\nwhat an answer does. Relay sends the value with the job's install answers;\nJARVIS records it for the site. Relay takes only an issue id a failure on\nthe same site offered.",
+                          "properties": {
+                            "issue_id": {
+                              "description": "The setting's issue_id from the record",
+                              "pattern": "^sha256:[0-9a-f]{64}$",
+                              "type": "string"
+                            },
+                            "value": {
+                              "description": "The answer, as JARVIS asks it",
+                              "maxLength": 4096,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "basis": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 2048,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "Why this value, e.g. what the person said; JARVIS records it"
+                            }
+                          },
+                          "required": [
+                            "issue_id",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "maxItems": 16,
+                        "type": "array"
+                      },
+                      "pilot": {
+                        "default": false,
+                        "description": "A short sizing run you end with cancel once its rate settles. The person's yes to the run covers that end, so cancel asks nothing more",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "ports": {
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One port a service listens on (RL19).",
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "pattern": "^[a-z][a-z0-9_-]*$",
+                          "type": "string"
+                        },
+                        "port": {
+                          "anyOf": [
+                            {
+                              "maximum": 65535,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
+                        },
+                        "protocol": {
+                          "default": "tcp",
+                          "enum": [
+                            "tcp",
+                            "http",
+                            "ws",
+                            "mcp"
+                          ],
+                          "type": "string"
+                        },
+                        "health_path": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
+                        },
+                        "protection": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "description": "How the service protects this port. Required for http and ws (RL22)"
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "lifetime": {
+                    "additionalProperties": false,
+                    "description": "How long a service lives (RL19).",
+                    "properties": {
+                      "bound_to": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Operation id of a job it follows. When that job ends the service stays up, so the person can see its last output, until it is closed, its idle_release passes, its own walltime ends, or hold_after_bound passes"
+                      },
+                      "idle_release": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          {
+                            "format": "duration",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Seconds or an ISO 8601 duration of idleness before release"
+                      },
+                      "hold_after_bound": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "number"
+                          },
+                          {
+                            "format": "duration",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "How long the service stays up after the bound_to job ends, as seconds or an ISO 8601 duration. Its allocation is charged while held, so size it to how long the person needs to look. Unset: no hold limit of its own"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "job",
+                  "ports"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The service: a job with ports"
+          },
+          "service": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A service's operation id, to observe it"
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A service's operation id, to stop it"
+          },
+          "wait_s": {
+            "default": 20,
+            "description": "Seconds to wait without a task",
+            "maximum": 300,
+            "minimum": 0,
+            "type": "number"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "const": "steps",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "With service: wait for its compute steps to end"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "shutdown",
+      "title": "Stop relay's long-lived processes",
+      "description": "Stop what relay keeps running for a site, or for all of them: the worker's\nsite-serve, login hops, desktop tunnels and connectors, frpc, and a detached\nrelay server. Give exactly one of all=true or site. Jobs keep running and are\nlisted in still_running; an unreachable site is listed in failures. A host\ncalls this when it closes.",
+      "inputSchema": {
+        "properties": {
+          "all": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True: every site, and relay on this host"
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "One site id"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 120.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Per site; default 15"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      }
+    }
+  ]
+}
