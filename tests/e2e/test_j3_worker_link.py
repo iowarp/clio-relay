@@ -298,6 +298,9 @@ async def test_link_drop_is_last_known_then_recovers(
             h.accepted(await call(client, "run", {"cancel": run}), "cancel")
             h.accepted(await call(client, "serve", {"stop": service}), "stop")
             left.clear()
+            # Both end on the site, not only on this computer.
+            await h.wait_state(client, run, h.FINAL_STATES, timeout_s=300)
+            await h.wait_state(client, service, h.FINAL_STATES, timeout_s=300)
         finally:
             for verb, key, operation in left:
                 with contextlib.suppress(Exception):

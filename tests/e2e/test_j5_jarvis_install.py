@@ -33,6 +33,7 @@ from typing import Any, cast
 
 import pytest
 
+from tests.e2e._helpers_link import site_shell
 from tests.e2e._helpers_local_ssh import (
     FINAL,
     Called,
@@ -136,6 +137,12 @@ def _asks(called: Called) -> tuple[str, list[dict[str, Any]]]:
     return str(data["operation_id"]), asks
 
 
+def _queue() -> str:
+    """Return every job the fixture Slurm site holds, to say what kept one waiting."""
+    fx = fixtures_env()
+    return site_shell(fx, PROFILE, "squeue -a -o '%i %j %u %T %M %l %P %R'", check=False)
+
+
 async def settle(
     client: Any,
     verb: str,
@@ -186,7 +193,8 @@ async def settle(
             operation_id = str(view["operation_id"])
             if view["state"] in FINAL:
                 return view
-        assert time.monotonic() < deadline, f"{verb} {operation_id} did not end: {called}"
+        if time.monotonic() >= deadline:
+            pytest.fail(f"{verb} {operation_id} did not end: {called}\nthe queue:\n{_queue()}")
         called = await tool(client, verb, {"resume": operation_id, "wait_s": _WAIT_S}, seen)
 
 
