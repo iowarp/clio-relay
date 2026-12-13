@@ -301,6 +301,12 @@ async def test_link_drop_is_last_known_then_recovers(
             # Both end on the site, not only on this computer.
             await h.wait_state(client, run, h.FINAL_STATES, timeout_s=300)
             await h.wait_state(client, service, h.FINAL_STATES, timeout_s=300)
+
+            def gone() -> bool:
+                jobs = h.site_shell(worker, HOST, "squeue -h -o %j", check=False)
+                return not any(op in jobs for op in (run, service))
+
+            h.eventually(gone, what=f"Slurm to drop {run} and {service}", timeout_s=120)
         finally:
             for verb, key, operation in left:
                 with contextlib.suppress(Exception):

@@ -140,7 +140,7 @@ def _asks(called: Called) -> tuple[str, list[dict[str, Any]]]:
 def _queue() -> str:
     """Return every job the fixture Slurm site holds, to say what kept one waiting."""
     fx = fixtures_env()
-    return site_shell(fx, PROFILE, "squeue -a -o '%i %j %u %T %M %l %P %R'", check=False)
+    return site_shell(fx, PROFILE, "scontrol show job -o", check=False)
 
 
 async def settle(
