@@ -382,7 +382,8 @@ async def test_recorded_forward_pid_reused_is_not_killed(
         finally:
             if real in h.forwards_with(marker):
                 h.hard_kill(real)
-    # The service outlives relay, as a person's does; this test ends it.
+    # The service outlives relay and its worker, as a person's does; this test ends it.
     async with h.crashable_session(relay_home) as session:
+        await h.sign_in(session.client, SITE)
         h.accepted(await call(session.client, "serve", {"stop": service}), "stop")
         await h.wait_state(session.client, service, h.FINAL_STATES, timeout_s=300)
