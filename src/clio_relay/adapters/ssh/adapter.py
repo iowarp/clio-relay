@@ -197,6 +197,11 @@ class SshAdapter(BaseAdapter[SshConfig]):
     ) -> JobHandle:
         return await self.site.install(spec, operation_id=operation_id, answers=answers)
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        return await self.site.plan_install(spec, operation_id=operation_id, answers=answers)
+
     async def jarvis_home(self) -> str:
         return self.config.remote_dir
 

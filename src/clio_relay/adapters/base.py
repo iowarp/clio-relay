@@ -663,6 +663,16 @@ class BaseAdapter[ConfigT: BaseModel]:
         """
         raise not_implemented(self.name, "install")
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan the job :meth:`install` would submit, without submitting it.
+
+        Returns JARVIS's ``jarvis.submit-plan.v1`` document (with ``plan_sha256``),
+        or ``None`` when the adapter does not plan installs.
+        """
+        return None
+
     async def jarvis_home(self) -> str | None:
         """The site home relay's JARVIS root is under, as the site's shell names it.
 

@@ -6,19 +6,21 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 from __future__ import annotations
 
 from clio_relay.jarvis_site import DIGEST_FUNCTIONS, INSTALL_FUNCTIONS, REQUIREMENTS_FUNCTIONS
-from clio_relay.site.graph import CORES_PY, CORES_STEP
+from clio_relay.site.graph import CORES_PY, CORES_STEP, INSTALL_CORES_PY, INSTALL_CORES_STEP
 from clio_relay.site.graph import GRAPH_LOOKUP as GRAPH_LOOKUP
 
 SITE_SCRIPT = (
     "set -eu\nCORES_PY='"
     + CORES_PY
+    + "'\nINSTALL_CORES_PY='"
+    + INSTALL_CORES_PY
     + "'\n"
     + r"""mode=$1 jarvis=$2 execution=$3 steps=$4
 shift 4
 job=$PWD
 fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
-case $mode in submit|plan|install|check|recheck) ;;
-  *) fail 64 "mode $mode is not submit, plan, install, check or recheck" ;;
+case $mode in submit|plan|install|install_plan|check|recheck) ;;
+  *) fail 64 "mode $mode is not submit, plan, install, install_plan, check or recheck" ;;
 esac
 printf '%s\n' "$steps" | tr , '\n' \
   | grep -Evq '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+@[0-9a-f]{64}$' \
@@ -29,7 +31,7 @@ printf '%s\n' "$execution" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' \
   || fail 64 "execution id $execution is not a JARVIS id"
 pipeline="$job/relay.pipeline.yaml"
 answers="$job/relay.answers.json"
-if [ "$mode" = install ] || [ "$mode" = recheck ]; then
+if [ "$mode" = install ] || [ "$mode" = install_plan ] || [ "$mode" = recheck ]; then
   [ $# -ge 1 ] || fail 64 "an $mode needs the answers"
   printf '%s\n' "$1" > "$answers.tmp" && mv -f "$answers.tmp" "$answers"
   shift
@@ -190,6 +192,7 @@ case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 """
     + CORES_STEP
+    + INSTALL_CORES_STEP
     + r"""# Each step runs only as reviewed: its digest in the root now is the one the person saw.
 for step in $(printf '%s' "$steps" | tr , ' '); do
   name=${step%@*} digest=${step##*@}
@@ -359,6 +362,32 @@ if [ "$mode" = plan ]; then
   [ "$prc" -ne 0 ] || prc=1
   exit "$prc"
 fi
+if [ "$mode" = install_plan ]; then
+  base=$execution n=1
+  while [ -e "$shared/executions/$execution" ]; do
+    n=$((n + 1)); execution=$base-$n
+  done
+  prc=0
+  rm -f "$job/relay.plan.json"
+  if [ -n "$plans" ]; then
+    "$found" ppl install yaml "$pipeline" --answers "$answers" +submit +plan \
+      --execution-id "$execution" +json > "$job/relay.plan.json.tmp" || prc=$?
+    if grep -qF '"schema_version":"jarvis.submit-plan.v1"' "$job/relay.plan.json.tmp"; then
+      tail -n 1 "$job/relay.plan.json.tmp" > "$job/relay.plan.json"
+    else
+      rm -f "$job/relay.plan.json"; tail -n 1 "$job/relay.plan.json.tmp" >&2
+    fi
+    rm -f "$job/relay.plan.json.tmp"
+  else
+    prc=1
+  fi
+  if [ -f "$job/relay.plan.json" ]; then
+    cat "$job/relay.plan.json"
+    case $prc in 0|3|4) exit 10 ;; esac
+  fi
+  [ "$prc" -ne 0 ] || prc=1
+  exit "$prc"
+fi
 rc=0
 if [ "$mode" = install ] || [ "$mode" = recheck ]; then
   # Each install round is its own execution, as JARVIS refuses to reuse one.
@@ -367,9 +396,11 @@ if [ "$mode" = install ] || [ "$mode" = recheck ]; then
     n=$((n + 1)); execution=$base-$n
   done
   check=; [ "$mode" = install ] || check=+check
+  sealed=
+  case $bind in sha256:*) sealed=${bind#sha256:} ;; esac
   step install_submit
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" $check \
-    +submit --execution-id "$execution" +json) || rc=$?
+    +submit --execution-id "$execution" ${sealed:+--plan_sha256 "$sealed"} +json) || rc=$?
   saved=relay.install.json
 else
   # JARVIS checks the pipeline's coupling and rules; relay keeps its answer, and the
@@ -420,7 +451,7 @@ printf '%s\n' "$out" | tail -n 1 > "$job/$saved.tmp"
 mv -f "$job/$saved.tmp" "$job/$saved"
 # The batch script PSI/J wrote for this submit, read back as the site holds it, so
 # relay shows the very file the scheduler was given (relay.batch.json).
-if [ "$saved" = relay.submission.json ]; then
+if [ "$saved" = relay.submission.json ] || [ "$saved" = relay.install.json ]; then
   psij="$shared/executions/$execution/psij"
   written=$(ls -t "$psij"/*/*.job "$psij"/*.job 2>/dev/null | head -n 1) || written=
   if [ -n "$written" ] && [ -f "$written" ]; then

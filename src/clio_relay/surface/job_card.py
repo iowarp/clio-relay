@@ -349,6 +349,38 @@ def _planned(
                 "reason": (line or {}).get("reason"),
             }
         )
+    if plan.get("action") == "install" and not any(item.get("nodes") for item in found):
+        nodes = plan.get("nodes") or 1
+        install_job = (
+            cast(dict[str, Any], plan.get("install_job"))
+            if isinstance(plan.get("install_job"), dict)
+            else {}
+        )
+        sized = (
+            cast(dict[str, Any], plan.get("slurm_cpus"))
+            if isinstance(plan.get("slurm_cpus"), dict)
+            else {}
+        )
+        cores = sized.get("cores_per_rank") or install_job.get("cpus_per_task")
+        allocated = nodes if held else 0
+        found = [
+            {
+                "id": "install",
+                "label": "Install",
+                "package": None,
+                "role": "compute",
+                "nodes": nodes,
+                "ranks": 1,
+                "cores": cores,
+                "host_slice": None,
+                "node_range": None,
+                "state": state,
+                "nodes_allocated": allocated,
+                "nodes_running": allocated if state == "running" else 0,
+                "hosts": [],
+                "reason": None,
+            }
+        ]
     return found
 
 

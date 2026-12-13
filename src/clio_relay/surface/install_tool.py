@@ -47,8 +47,8 @@ def install_tool(relay: RelayServer) -> Tool:
             JobAttributes | None,
             Field(
                 description=(
-                    "The install job's queue_name and account; the site's defaults fill "
-                    "what is left out"
+                    "The install job's duration, queue_name and account; the site's "
+                    "defaults fill what is left out"
                 )
             ),
         ] = None,
