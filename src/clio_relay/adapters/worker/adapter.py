@@ -101,6 +101,8 @@ from clio_relay.site_prune import (
 )
 
 if TYPE_CHECKING:
+    from filelock import BaseFileLock
+
     from clio_relay.adapters.worker.link import WorkerConnection
 
 WORKER_LINK_FILE = "worker-link.json"
@@ -119,6 +121,8 @@ _EXEC_POLL_WAIT_S = 20.0
 _NEXT_SLOT = "next"
 # Installing relay and fetching frpc on the site, through the old worker.
 _REPLACE_S = 900.0
+# How often a relay waiting on another's placement looks whether it finished.
+_PLACEMENT_POLL_S = 0.5
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 # A replacement that failed is not tried again for this long; the calls get the sign-in.
 _REPLACE_RETRY_S = 300.0
@@ -397,14 +401,81 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     async def connect(
-        self, env: Mapping[str, str] | None = None, *, batch: bool = False
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        batch: bool = False,
+        instead_of: WorkerLink | None = None,
     ) -> WorkerLink:
         """Place the worker in one ssh pass, then hold the link to it.
 
         ``env`` is the askpass environment the sign-in page hands over. When
         ``batch`` is true, placement uses ``BatchMode=yes`` with no askpass and
         a bounded timeout so an offline worker can restart without prompting.
+
+        Every relay on this computer that shares the site's state places it one at a
+        time (:meth:`_placement_lock`). ``instead_of`` is the link that stopped
+        answering: when another relay placed a worker meanwhile and it answers, that
+        one is kept and nothing is placed again.
         """
+        lock = await self._placement_lock(
+            Refusal(
+                RefusalReason.UNREACHABLE,
+                f"could not place the worker on {self.context.title}: another placement "
+                "of it under way did not finish",
+                why="another placement of it under way did not finish",
+            )
+        )
+        try:
+            if instead_of is not None:
+                current = self.load_link()
+                if (
+                    current is not None
+                    and current.generation_id != instead_of.generation_id
+                    and await self._unusable(current) is None
+                ):
+                    try:
+                        await self._connection(link=current, strict=True, restart=False)
+                    except Refusal:
+                        pass
+                    else:
+                        log.info(
+                            "kept the worker another relay placed on %s meanwhile",
+                            self.context.title,
+                        )
+                        return current
+            return await self._place(env, batch=batch)
+        finally:
+            lock.release()
+
+    async def _placement_lock(self, busy: Refusal) -> BaseFileLock:
+        """Take the one lock under which relays on this computer place the site's worker.
+
+        Relays that share a state directory (a host runs one per conversation) find a
+        stopped worker together. Placed together, each one's placement stopped the
+        others' workers and reinstalled relay under a worker another had just started.
+        ``busy`` is the refusal when the lock stays held too long. The caller releases
+        the lock it returns.
+        """
+        from filelock import FileLock, Timeout
+
+        self.context.state_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(
+            str(self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"), thread_local=False
+        )
+        deadline = time.monotonic() + _REPLACE_S
+        # Tried without blocking, so a caller that stops waiting leaves no lock behind.
+        while True:
+            try:
+                lock.acquire(timeout=0)
+            except Timeout:
+                if time.monotonic() >= deadline:
+                    raise busy from None
+                await asyncio.sleep(_PLACEMENT_POLL_S)
+            else:
+                return lock
+
+    async def _place(self, env: Mapping[str, str] | None, *, batch: bool) -> WorkerLink:
         from clio_relay.adapters.worker.link import relay_code
 
         key = self._site_key()
@@ -668,7 +739,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 **facts,
             )
             if allow_restart:
-                return await reconnect.restart(self, refusal)
+                return await reconnect.restart(self, refusal, link)
             raise refusal
         if failed is not None and failed.path.requested == "xtcp" and failed.path.fallback:
             raise Refusal(
@@ -689,7 +760,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             **facts,
         )
         if allow_restart:
-            return await reconnect.restart(self, refusal)
+            return await reconnect.restart(self, refusal, link)
         raise refusal
 
     def _outdated(self, why: str, plain: str) -> Refusal:
@@ -755,18 +826,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     async def _replace(self, old: WorkerLink, refusal: Refusal) -> WorkerLink:
         """Replace the worker once among the relays on this computer that share its link."""
-        from filelock import FileLock, Timeout
-
-        self.context.state_dir.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(
-            str(self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"), thread_local=False
-        )
-        try:
-            await asyncio.to_thread(lock.acquire, timeout=_REPLACE_S)
-        except Timeout:
-            raise self._not_replaced(
-                refusal, "another replacement of it under way did not finish"
-            ) from None
+        busy = self._not_replaced(refusal, "another placement of it under way did not finish")
+        lock = await self._placement_lock(busy)
         try:
             current = self.load_link()
             if current is None:
@@ -1467,13 +1528,32 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     async def sign_in_needed(self) -> SignInNeed | None:
         reason: str | None = None
         if self.load_link() is not None:
+            if reconnect.under_way(self) or await asyncio.to_thread(self._placing_elsewhere):
+                raise reconnect.reconnecting(self, "the worker is being placed again now")
             try:
                 await self._answering()
             except Refusal as refusal:
+                if refusal.data.get("reconnecting"):
+                    raise
                 reason = _why(refusal)
             else:
                 return None
         return self._placement_sign_in(reason)
+
+    def _placing_elsewhere(self) -> bool:
+        """Say whether a relay holds the placement lock (:meth:`_placement_lock`) now."""
+        from filelock import FileLock, Timeout
+
+        path = self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"
+        if not path.exists():
+            return False
+        lock = FileLock(str(path), thread_local=False)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            return True
+        lock.release()
+        return False
 
     async def _answering(self) -> None:
         """Check that the worker answers now, not only that relay's end of its link runs.

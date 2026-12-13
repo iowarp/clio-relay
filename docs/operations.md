@@ -67,8 +67,15 @@ older relay, or when the replacement failed. The ask gives the reason.
 
 The worker starts in the background at sign-in and needs no systemd user
 manager, so it runs on clusters that have none. It stops when the login node
-reboots, or when the site kills user processes at logout. Sign in again after
-either.
+reboots, or when the site kills user processes at logout. Relay then places it
+again by itself on the next call, with the same ssh key and no prompt.
+
+While the login node is still down, the site's status is `reconnecting`, not
+`needs_sign_in`, and relay tries again by itself every 30 seconds. It asks for a
+sign-in only when ssh needs the person: the key was refused, the host key
+changed, or the key needs its passphrase. Only one placement runs in a worker's
+directory at a time, so relays started together wait for each other and use the
+worker the first one placed.
 
 frpc reconnects on its own while the worker runs. If the rendezvous server was
 down, the link comes back once it is up again.

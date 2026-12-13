@@ -114,7 +114,8 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
 
     It asks the adapter that serves ``describe`` whether a sign-in is needed. Most read
     the local credential or connection state; the worker adapter also checks that its
-    worker answers, with one status request that runs nothing on the site.
+    worker answers, with one status request that runs nothing on the site. A site
+    relay is bringing back by itself is ``reconnecting``: it needs no sign-in.
     """
     try:
         name, _config, skipped = service.route(site, "describe")
@@ -124,6 +125,8 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
         adapter = service.adapter_named(site, name)
         need = await adapter.sign_in_needed()
     except Refusal as refusal:
+        if refusal.data.get("reconnecting"):
+            return {"state": "reconnecting", "detail": refusal.message}
         return {"state": "unavailable", "reason": refusal.reason.value, "detail": refusal.message}
     if need is not None:
         return {"state": "needs_sign_in", "provider": need.provider, "detail": need.text}

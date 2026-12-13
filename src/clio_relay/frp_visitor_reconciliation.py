@@ -11,19 +11,18 @@ or crashed CLI leaves its visitor process (and its rendered-config temp dir,
 secret included) with no owner, and no atexit hook ever runs for a process
 that was signaled, not asked to exit.
 
-The cross-platform process-table READ primitives (POSIX ``/proc``, Windows
-``Get-CimInstance Win32_Process``) live in the owner module
-:mod:`clio_relay.frp_visitor_process_inspection` -- split out purely for file
-size; this module owns the POLICY built on top of them (what counts as one
-of OUR visitors, when to reap one, when to sweep a config dir).
+The process-table reads and the kill live in :mod:`clio_relay.processes`,
+relay's one owner of pid questions; this module owns the POLICY built on top
+of them (what counts as one of OUR visitors, when to reap one, when to sweep
+a config dir).
 
 :func:`reconcile_stale_frp_visitors` is the one entry point production code
 calls, at the START of every new visitor spawn
 (``links.Link.start``, before the new visitor is
 even rendered). It takes ONE process-table snapshot
-(:func:`~clio_relay.frp_visitor_process_inspection.default_process_snapshot`,
+(:func:`~clio_relay.processes.snapshot`,
 the injectable seam every test in this module's own suite replaces with
-fake :class:`~clio_relay.frp_visitor_process_inspection.ProcessRecord` rows)
+fake :class:`~clio_relay.processes.ProcessRecord` rows)
 and:
 
 * :func:`reap_stale_frp_visitors` reaps every candidate row whose cmdline
@@ -80,38 +79,29 @@ attempted without a pinned, verified serialization format to parse against.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
-import signal
-import subprocess
 import tempfile
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from clio_relay import frp_visitor
+from clio_relay import frp_visitor, processes
 from clio_relay.frp_link import VISITOR_CONFIG_DIR_PREFIX
-from clio_relay.frp_visitor_process_inspection import (
-    DEFAULT_RECONCILE_TIMEOUT_SECONDS,
+from clio_relay.processes import ProcessRecord as ProcessRecord
+from clio_relay.processes import ProcessSnapshot as ProcessSnapshot
+from clio_relay.processes import (
     ProcessSnapshotProvider,
     default_process_snapshot,
     default_single_process_lookup,
 )
-from clio_relay.frp_visitor_process_inspection import (
-    ProcessRecord as ProcessRecord,
-)
-from clio_relay.frp_visitor_process_inspection import (
-    ProcessSnapshot as ProcessSnapshot,
-)
-from clio_relay.frp_visitor_process_inspection import (
-    SingleProcessLookup as SingleProcessLookup,
-)
+from clio_relay.processes import SingleProcessLookup as SingleProcessLookup
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_RECONCILE_TIMEOUT_SECONDS: Final = 5.0
 
 # "say 1 hour" (iowarp/clio-relay#285's own fix direction): a crash-path
 # residual younger than this might still belong to a visitor this exact
@@ -421,40 +411,22 @@ def _terminate_pid(pid: int) -> None:
 
     Injectable via :func:`reap_stale_frp_visitors`'s ``terminate_process`` --
     this, the real implementation, is deliberately the ONLY call site here
-    that ever reaches the OS to kill anything. POSIX: SIGTERM then SIGKILL,
-    matching ``links.Link.stop``'s own escalation. Windows: ``taskkill
-    /PID <pid> /F`` -- deliberately WITHOUT ``/T`` (D1 adversarial-review
-    fix): descending the process tree only ever adds blast radius; the
-    reviewer's own repro fed a stale row and watched ``/T`` amplify the
-    (already-wrong, now separately fixed by the D1 re-verify above) kill
-    into an unrelated child process too. The visitor's one possible child is
-    the base interpreter a venv's launcher starts (``uv``'s and CPython's
-    alike); the launcher holds it in a kill-on-close job, so killing the
-    orphaned launcher ends it too, and a child whose launcher already died
-    is itself a candidate with no live parent.
-    Either way this is a best-effort bound, not a verified teardown -- a
-    process that survives is left for the NEXT reconciliation pass, which
-    reaps it again (idempotent: a genuinely-dead pid is simply absent from
-    the next snapshot's candidate rows).
+    that ever reaches the OS to kill anything. It goes through
+    :func:`clio_relay.processes.terminate`, which reads the pid again while
+    holding the process and kills it only if it is still one of our visitors.
+    POSIX: SIGTERM, then SIGKILL after a bound, matching ``links.Link.stop``.
+    Windows: the visitor alone, never its tree (D1): descending the tree only
+    adds blast radius. The visitor's one possible child is the base
+    interpreter a venv's launcher starts; the launcher holds it in a
+    kill-on-close job, so killing the orphaned launcher ends it too, and a
+    child whose launcher already died is itself a candidate with no live
+    parent. Either way this is a best-effort bound, not a verified teardown --
+    a process that survives is left for the NEXT reconciliation pass.
     """
-    if os.name == "nt":
-        with suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"],
-                stdin=subprocess.DEVNULL,
-                check=False,
-                capture_output=True,
-                timeout=DEFAULT_RECONCILE_TIMEOUT_SECONDS,
-            )
-        return
-    with suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + DEFAULT_RECONCILE_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    with suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
+    outcome, reason = processes.terminate(
+        pid,
+        lambda line: _is_stale_visitor_candidate(ProcessRecord(pid, None, line)),
+        grace_s=DEFAULT_RECONCILE_TIMEOUT_SECONDS,
+    )
+    if outcome in ("unknown", "failed"):
+        logger.warning("clio-relay: visitor_reap_failed pid=%s reason=%s", pid, reason)

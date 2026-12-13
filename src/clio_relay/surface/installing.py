@@ -472,6 +472,9 @@ def _hold(
         extra: dict[str, Any] = {INSTALL_KEY: state, "message": message}
         if isinstance(state.get("plan"), dict):
             extra[jarvis_plan.KEY] = state["plan"]
+        # The approval is bound to this charge; the record must show the same one.
+        if isinstance(state.get("charge"), dict):
+            extra["charge"] = state["charge"]
         record.result = {**(record.result or {}), **extra}
         record.asks = [*record.asks, *(ask.ask_id for ask in asks if ask.ask_id not in record.asks)]
         record.move(OperationState.AWAITING_INPUT, message)

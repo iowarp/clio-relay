@@ -168,6 +168,40 @@ class _Client(asyncssh.SSHClient):
         return answer
 
 
+def _locked(path: str) -> bool:
+    """Return whether a key file needs a passphrase to load."""
+    try:
+        asyncssh.read_private_key(path)
+    except asyncssh.KeyImportError as exc:
+        return "passphrase" in str(exc).lower()
+    except (OSError, ValueError, asyncssh.KeyEncryptionError):
+        return False
+    return False
+
+
+async def _keys(profile: Profile, ask: Ask | None) -> list[Any]:
+    """Return the profile's keys. A locked one is unlocked with the person's passphrase,
+    asked the way ssh asks; declined, it is left out as ssh leaves it out."""
+    if ask is None:
+        return list(profile.identity_files)
+    keys: list[Any] = []
+    for path in profile.identity_files:
+        if not await asyncio.to_thread(_locked, path):
+            keys.append(path)
+            continue
+        for _ in range(SIGN_IN_ATTEMPTS):
+            passphrase = await ask(f"Enter passphrase for key '{path}': ", False)
+            if passphrase is None:
+                break
+            try:
+                key = await asyncio.to_thread(asyncssh.read_private_key, path, passphrase)
+            except (asyncssh.KeyImportError, asyncssh.KeyEncryptionError):
+                continue
+            keys.append(key)
+            break
+    return keys
+
+
 @dataclass
 class Conn:
     """One held connection and the calls on it."""
@@ -339,7 +373,7 @@ async def connect(
         "known_hosts": (
             _known_hosts([*profile.known_hosts, *extra_known]) if profile.check_host_keys else None
         ),
-        "client_keys": profile.identity_files,
+        "client_keys": await _keys(profile, ask),
         "client_certs": profile.certificate_files,
         "ignore_encrypted": True,
         "preferred_auth": ",".join(

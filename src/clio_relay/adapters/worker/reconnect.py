@@ -1,16 +1,19 @@
 """Silent restart of an offline worker without a sign-in ask.
 
 A placed worker on a login node exits after ``idle_exit_s`` with no request
-from relay. When the next call finds it offline, relay tries to place it again
-through the same placement script, wheel/pin and link factory using a
-non-interactive ``ssh`` (``BatchMode=yes``) that never prompts for a secret.
-Only when that cannot authenticate without a person (missing or expired
-credential, passphrase, 2FA, or unreachable host) does relay fall back to the
-sign-in refusal.
+from relay, and goes with the node when it reboots. When the next call finds it
+offline, relay tries to place it again through the same placement script,
+wheel/pin and link factory using a non-interactive ``ssh`` (``BatchMode=yes``)
+that never prompts for a secret. Only when that cannot authenticate without a
+person (missing or expired credential, passphrase, 2FA, an unchecked host key)
+does relay fall back to the sign-in refusal. A host it cannot reach now (down,
+rebooting, behind a proxy that could not open it) is no reason to sign in: the
+call is refused as :func:`reconnecting`, and relay tries again by itself.
 
 Concurrent callers share one restart attempt, and a failed attempt is not
-retried for :data:`RESTART_RETRY_S` so periodic status checks (such as Compute
-polling every 30 s) never hammer SSH or lock an account.
+retried for :data:`RECONNECT_RETRY_S`, or :data:`RESTART_RETRY_S` when it needs a
+person, so periodic status checks (such as Compute polling every 30 s) never
+hammer SSH or lock an account.
 """
 
 from __future__ import annotations
@@ -22,15 +25,28 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from clio_relay.adapters.worker import shared
-from clio_relay.jobs.refusals import Refusal
+from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 if TYPE_CHECKING:
     from clio_relay.adapters.worker.adapter import WorkerAdapter
+    from clio_relay.adapters.worker.config import WorkerLink
     from clio_relay.adapters.worker.link import WorkerConnection
 
 RESTART_RETRY_S = 300.0
+RECONNECT_RETRY_S = 30.0
 SILENT_CONNECT_TIMEOUT_S = 180.0
 SSH_CONNECT_TIMEOUT_S = 15
+
+# What OpenSSH and relay say when only a person can let the non-prompting ssh in.
+_NEEDS_PERSON = (
+    "permission denied",
+    "host key verification failed",
+    "identification has changed",
+    "too many authentication failures",
+    "no more authentication methods",
+    "authentication failed",
+    "passphrase",
+)
 
 _ASKPASS_ENV_KEYS = frozenset({"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"})
 _ASKPASS_ENV_PREFIX = "CLIO_RELAY_ASKPASS"
@@ -78,24 +94,80 @@ def _with_failure(refusal: Refusal, why: str) -> Refusal:
     )
 
 
-async def restart(adapter: WorkerAdapter, refusal: Refusal) -> WorkerConnection:
+def needs_person(why: str) -> bool:
+    """Say whether a failed silent restart can only be put right by a person signing in.
+
+    Only a credential the non-prompting ``ssh`` could not use, a host key it could not
+    check, or a missing ``ssh`` need one. A host that is down or rebooting, a proxy that
+    could not reach it, a timeout, or a placement that failed on the site all pass, and
+    relay tries again by itself.
+    """
+    text = why.lower()
+    return any(sign in text for sign in _NEEDS_PERSON)
+
+
+def reconnecting(adapter: WorkerAdapter, why: str, retry_in_s: float | None = None) -> Refusal:
+    """The refusal while relay is bringing the worker back by itself: no sign-in is needed."""
+    title = adapter.context.title
+    when = (
+        f"; it tries again by itself in about {max(1, round(retry_in_s))} s"
+        if retry_in_s is not None
+        else ""
+    )
+    return Refusal(
+        RefusalReason.UNREACHABLE,
+        f"relay is reconnecting to the worker on {title}, with no sign-in needed: {why}{when}",
+        why="relay is reconnecting to the worker there by itself",
+        reconnecting=True,
+        restart_failed=why,
+        **({} if retry_in_s is None else {"retry_in_s": round(retry_in_s)}),
+    )
+
+
+def under_way(adapter: WorkerAdapter) -> bool:
+    """Say whether this process is placing the site's worker again now."""
+    key = site_key(adapter)
+    with shared.lock:
+        return any(
+            not task.done()
+            for tasks in shared.restarting.values()
+            if (task := tasks.get(key)) is not None
+        )
+
+
+def _failed(adapter: WorkerAdapter, refusal: Refusal, why: str, person: bool) -> Refusal:
+    if person:
+        return _with_failure(refusal, why)
+    return reconnecting(adapter, f"its last try did not reach it ({why})", RECONNECT_RETRY_S)
+
+
+async def restart(
+    adapter: WorkerAdapter, refusal: Refusal, link: WorkerLink | None = None
+) -> WorkerConnection:
     """Silently re-place an offline worker via non-interactive SSH, or raise ``refusal``.
 
     Shares one in-flight restart per site on each event loop and respects a
-    cooldown after failure so periodic polling never spams SSH.
+    cooldown after failure so periodic polling never spams SSH. A failure only a
+    person can put right raises ``refusal``, the sign-in; any other raises
+    :func:`reconnecting`.
     """
     key = site_key(adapter)
     with shared.lock:
         failed = shared.restart_failed.get(key)
-    if failed is not None and time.monotonic() - failed[0] < RESTART_RETRY_S:
-        raise _with_failure(refusal, failed[1])
+    if failed is not None:
+        at, why, person = failed
+        wait = (RESTART_RETRY_S if person else RECONNECT_RETRY_S) - (time.monotonic() - at)
+        if wait > 0:
+            if person:
+                raise _with_failure(refusal, why)
+            raise reconnecting(adapter, f"its last try did not reach it ({why})", wait)
 
     loop = asyncio.get_running_loop()
     with shared.lock:
         under_way = shared.restarting.setdefault(loop, {})
         task = under_way.get(key)
         if task is None or task.done():
-            task = loop.create_task(_run(adapter, refusal, key))
+            task = loop.create_task(_run(adapter, refusal, key, link))
             under_way[key] = task
 
             def _done(done: asyncio.Task[WorkerConnection]) -> None:
@@ -110,32 +182,39 @@ async def restart(adapter: WorkerAdapter, refusal: Refusal) -> WorkerConnection:
     return await asyncio.shield(task)
 
 
-async def _run(adapter: WorkerAdapter, refusal: Refusal, key: str) -> WorkerConnection:
+async def _run(
+    adapter: WorkerAdapter, refusal: Refusal, key: str, gone: WorkerLink | None
+) -> WorkerConnection:
     try:
-        link = await adapter.connect(batch=True)
+        # Another relay sharing this state may have placed one already; that one is kept.
+        link = await adapter.connect(batch=True, instead_of=gone)
         connection = await adapter._connection(  # pyright: ignore[reportPrivateUsage]
             link=link, attempts=1, strict=True, restart=False
         )
     except Refusal as exc:
         why = exc.message
+        person = needs_person(why) or exc.data.get("command") == "ssh"
         with shared.lock:
-            shared.restart_failed[key] = (time.monotonic(), why)
+            shared.restart_failed[key] = (time.monotonic(), why, person)
         log.info(
-            "could not silently restart offline worker on %s; sign-in needed: %s",
+            "could not silently restart offline worker on %s; %s: %s",
             adapter.context.title,
+            "sign-in needed" if person else "trying again by itself",
             why,
         )
-        raise _with_failure(refusal, why) from exc
-    except Exception as exc:  # noqa: BLE001 - fall back to the sign-in refusal
+        raise _failed(adapter, refusal, why, person) from exc
+    except Exception as exc:  # noqa: BLE001 - becomes the sign-in or reconnecting refusal
         why = str(exc) or type(exc).__name__
+        person = needs_person(why)
         with shared.lock:
-            shared.restart_failed[key] = (time.monotonic(), why)
+            shared.restart_failed[key] = (time.monotonic(), why, person)
         log.info(
-            "could not silently restart offline worker on %s; sign-in needed: %s",
+            "could not silently restart offline worker on %s; %s: %s",
             adapter.context.title,
+            "sign-in needed" if person else "trying again by itself",
             why,
         )
-        raise _with_failure(refusal, why) from exc
+        raise _failed(adapter, refusal, why, person) from exc
 
     clear_failure(key)
     log.info(
