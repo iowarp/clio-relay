@@ -61,30 +61,33 @@ def _settings_line(settings: Sequence[tuple[str, str]], *, site: str) -> str:
 
 
 def _plan_job_phrase(
-    plan: Mapping[str, Any] | None, walltime: str | None, *, kind: str = "an install job"
+    plan: Mapping[str, Any] | None, walltime: str | None, *, kind: str = "a build job"
 ) -> str:
-    """Describe the planned install or check job's shape (partition, nodes, cores, walltime)."""
+    """Describe JARVIS's planned install or check job directly from ``install_job``."""
     if not plan:
         return f"{kind} of up to {walltime}" if walltime else kind
     bits: list[str] = []
-    nodes = plan.get("nodes")
-    if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 0:
-        bits.append(f"{nodes} node" if nodes == 1 else f"{nodes} nodes")
-    raw_sized = plan.get("slurm_cpus")
-    sized: Mapping[str, Any] = (
-        cast(Mapping[str, Any], raw_sized) if isinstance(raw_sized, Mapping) else {}
-    )
     raw_install_job = plan.get("install_job")
     install_job: Mapping[str, Any] = (
         cast(Mapping[str, Any], raw_install_job) if isinstance(raw_install_job, Mapping) else {}
     )
-    cores = sized.get("cores_per_rank") or install_job.get("cpus_per_task")
-    if isinstance(cores, int) and not isinstance(cores, bool) and cores > 0:
-        bits.append(f"{cores} core" if cores == 1 else f"{cores} cores")
-    partition = plan.get("partition")
+    nodes = install_job.get("nodes") or plan.get("nodes")
+    exclusive = install_job.get("exclusive") is True
+    if exclusive:
+        n = nodes if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 0 else 1
+        bits.append("1 whole node" if n == 1 else f"{n} whole nodes")
+    else:
+        cores = install_job.get("cpus_per_task") or install_job.get("ntasks")
+        if isinstance(cores, int) and not isinstance(cores, bool) and cores > 0:
+            bits.append(f"{cores} core" if cores == 1 else f"{cores} cores")
+        if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 1:
+            bits.append(f"{nodes} nodes")
+        elif not bits and isinstance(nodes, int) and not isinstance(nodes, bool) and nodes == 1:
+            bits.append("1 node")
+    partition = install_job.get("partition") or plan.get("partition")
     if isinstance(partition, str) and partition:
         bits.append(f"on {partition}")
-    time_text = plan.get("time") if isinstance(plan.get("time"), str) else walltime
+    time_text = install_job.get("time") or plan.get("time") or walltime
     if isinstance(time_text, str) and time_text:
         bits.append(f"up to {time_text}")
     return f"{kind} ({', '.join(bits)})" if bits else kind
@@ -98,23 +101,27 @@ def check_message(
     run: bool = True,
     plan: Mapping[str, Any] | None = None,
 ) -> str:
-    """Return the approval question for submitting a JARVIS software check job."""
-    job = _plan_job_phrase(plan, walltime, kind="a check job")
+    """Return the approval question for submitting a JARVIS dependency check job."""
+    job = _plan_job_phrase(plan, walltime, kind="a dependency check job")
     after = f"before {package} runs" if run else f"for {package} (nothing runs after it)"
     return (
         f"JARVIS has no recorded software check for {package} on {site} yet. "
-        f"It checks what is installed in {job} {after}. "
-        f"Submit the check job on {site}?"
+        f"It runs {job} {after} that builds nothing; if software is missing, the build "
+        f"follows as its own job on one whole node with its own approval ask. "
+        f"Submit the dependency check job on {site}?"
     )
 
 
 def check_meanings(*, site: str, package: str, run: bool = True) -> tuple[str, str, str]:
-    """Return the check-job approval's title and what Approve and Decline each do."""
+    """Return the dependency-check approval's title and what Approve and Decline each do."""
     then = f", then continues with {package}." if run else "; nothing runs after it."
     stops = f" and {package} does not run." if run else "."
     return (
-        f"Software check for {package} on {site}",
-        f"JARVIS submits a check job on {site}{then}",
+        f"Dependency check for {package} on {site}",
+        (
+            f"JARVIS submits a dependency check job on {site} (builds nothing; "
+            f"any build follows as its own job with its own ask){then}"
+        ),
         f"No job is submitted on {site}{stops}",
     )
 
