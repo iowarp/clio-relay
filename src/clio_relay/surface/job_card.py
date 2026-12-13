@@ -63,6 +63,7 @@ from clio_relay.packages import person_name, step_software
 from clio_relay.surface import last_known
 from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
+from clio_relay.surface.guarding import cost_text
 from clio_relay.surface.view_frames import card_views
 
 if TYPE_CHECKING:
@@ -179,11 +180,94 @@ def _job(record: OperationRecord) -> JobSpec | None:
 
 
 def _charge(record: OperationRecord) -> Charge | None:
-    found = (record.result or {}).get("charge")
+    result = record.result or {}
+    found = result.get("charge")
+    if not isinstance(found, dict):
+        install = result.get("install")
+        if isinstance(install, dict):
+            found = cast(dict[str, Any], install).get("charge")
     try:
         return Charge.model_validate(found) if isinstance(found, dict) else None
     except ValueError:
         return None
+
+
+def _pos_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _shape(
+    plan: dict[str, Any],
+    job: JobSpec | None,
+    charge: Charge | None,
+    components: list[dict[str, Any]],
+) -> tuple[int | None, int | None, bool | None]:
+    """Return ``(nodes, cores, exclusive)`` for the card header from one shared source."""
+    install_job = (
+        cast(dict[str, Any], plan.get("install_job"))
+        if isinstance(plan.get("install_job"), dict)
+        else {}
+    )
+    is_install = plan.get("action") in ("install", "install_check") or bool(install_job)
+    if is_install:
+        exclusive: bool | None = install_job.get("exclusive") is True
+    elif charge is not None:
+        exclusive = charge.exclusive
+    elif isinstance(plan.get("exclusive"), bool):
+        exclusive = bool(plan.get("exclusive"))
+    elif job is not None:
+        exclusive = bool(job.resources.exclusive_node_use)
+    else:
+        exclusive = None
+
+    nodes: int | None = None
+    if charge is not None and charge.nodes > 0:
+        nodes = charge.nodes
+    else:
+        nodes = _pos_int(install_job.get("nodes")) or _pos_int(plan.get("nodes"))
+        if nodes is None:
+            comp_nodes = sum(n for item in components if (n := _pos_int(item.get("nodes"))))
+            if comp_nodes > 0:
+                nodes = comp_nodes
+            elif job is not None:
+                nodes = job.resources.nodes()
+
+    if exclusive is True:
+        cores: int | None = None
+    elif charge is not None and charge.cores_claimed is not None:
+        cores = charge.cores_claimed
+    elif is_install:
+        ntasks = _pos_int(install_job.get("ntasks")) or 1
+        cpus = _pos_int(install_job.get("cpus_per_task"))
+        cores = ntasks * cpus if cpus is not None else ntasks
+    else:
+        comp_cores = sum(c for item in components if (c := _pos_int(item.get("cores"))))
+        if comp_cores > 0:
+            cores = comp_cores
+        elif job is not None:
+            cores = job.resources.claimed_cores()
+        else:
+            cores = None
+    return nodes, cores, exclusive
+
+
+def _charge_card(charge: Charge | None) -> dict[str, Any] | None:
+    """Return the structured spend summary for ``JobSnapshot``, or None when unpriced."""
+    if charge is None:
+        return None
+    return {
+        "nodes": charge.nodes,
+        "exclusive": charge.exclusive,
+        "cores_claimed": charge.cores_claimed,
+        "cores_per_node": charge.cores_per_node,
+        "walltime_s": charge.walltime_s,
+        "amount": charge.amount,
+        "unit": charge.unit,
+        "node_hours": charge.node_hours,
+        "billing": charge.billing,
+        "billing_source": charge.billing_source,
+        "summary": cost_text(charge),
+    }
 
 
 def _step_nodes(charge: Charge | None, steps: list[PackageRef], index: int) -> int | None:
@@ -761,6 +845,8 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
             else (str(queue["native_id"]) if queue.get("native_id") else None)
         )
     )
+    ordered = _in_flow_order(components, couplings)
+    nodes, cores, exclusive = _shape(plan, job, charge, ordered)
     return {
         "version": VERSION,
         "operation_id": record.operation_id,
@@ -782,6 +868,10 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         or queue.get("partition"),
         "account": plan.get("account") or (charge.account if charge else None),
         "qos": plan.get("qos"),
+        "nodes": nodes,
+        "cores": cores,
+        "exclusive": exclusive,
+        "charge": _charge_card(charge),
         "time_limit_s": None if walltime is None else int(walltime),
         "started_at": began.isoformat() if began else None,
         "ended_at": ended.isoformat() if ended else None,
@@ -804,7 +894,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
             if phase == "queued" and queue
             else None
         ),
-        "components": _in_flow_order(components, couplings),
+        "components": ordered,
         "couplings": couplings,
         "checkpoint": _checkpoint(record),
         "views": card_views(record),

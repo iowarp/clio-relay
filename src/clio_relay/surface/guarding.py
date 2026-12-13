@@ -56,34 +56,52 @@ def node_hours_text(value: float) -> str:
     return _hours_text(value, "node-hour")
 
 
+def _shared_where(charge: Charge) -> str:
+    """Describe the cores a shared job holds (e.g. ``1 of 20 cores`` or ``1 core``)."""
+    claimed = charge.cores_claimed
+    if claimed is None:
+        return _plural(charge.nodes, "node")
+    if charge.cores_per_node is not None:
+        total = charge.nodes * charge.cores_per_node
+        where = f"{claimed} of {total} cores"
+        if charge.nodes > 1:
+            where += f" across {_plural(charge.nodes, 'node')}"
+        return where
+    where = _plural(claimed, "core")
+    if charge.nodes > 1:
+        where += f" on {_plural(charge.nodes, 'node')}"
+    return where
+
+
 def cost_text(charge: Charge) -> str | None:
-    """Say a job's most use in words: ``up to 10 min on 1 node (about 0.17 node-hours)``."""
-    if charge.walltime_s is None or charge.node_hours is None:
+    """Say a job's most use in words, phrased in what the job actually holds."""
+    if charge.walltime_s is None:
         return None
     duration = _duration(charge.walltime_s)
     if (
         charge.unit == "core-hours"
         and charge.amount is not None
         and charge.cores_claimed is not None
-        and not charge.upper_bound
     ):
-        if charge.cores_per_node is not None:
-            total = charge.nodes * charge.cores_per_node
-            where = f"{charge.cores_claimed} of {total} cores"
-            if charge.nodes > 1:
-                where += f" across {_plural(charge.nodes, 'node')}"
-        else:
-            where = _plural(charge.cores_claimed, "core")
+        where = _shared_where(charge)
+        core_part = _hours_text(charge.amount, "core-hour")
+        if charge.node_hours is not None:
+            nh_part = node_hours_text(charge.node_hours)
+            return f"up to {duration} on {where} ({core_part}, {nh_part})"
+        return f"up to {duration} on {where} ({core_part})"
+    if charge.node_hours is None:
+        return None
+    if charge.exclusive:
+        nodes = "1 whole node" if charge.nodes == 1 else f"{charge.nodes} whole nodes"
+        return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
+    if charge.billing == "per_node" and charge.cores_claimed is not None:
+        where = _shared_where(charge)
+        source = charge.billing_source or "site resource graph"
         return (
             f"up to {duration} on {where} "
-            f"({_hours_text(charge.amount, 'core-hour')}, {node_hours_text(charge.node_hours)})"
+            f"({node_hours_text(charge.node_hours)}; site charges per node, per {source})"
         )
     nodes = _plural(charge.nodes, "node")
-    if charge.upper_bound:
-        return (
-            f"up to {duration} on {nodes} "
-            f"({node_hours_text(charge.node_hours)}, whole-node upper bound)"
-        )
     return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
 
 
@@ -182,7 +200,8 @@ def approval_message(
         nodes += f", {_plural(charge.threads_per_rank, 'core')} per rank"
     if charge.memory_mb is not None:
         nodes += f", {charge.memory_mb:g} MB per node"
-    if exclusive:
+    is_exclusive = exclusive or charge.exclusive
+    if is_exclusive:
         nodes += ", whole nodes (exclusive)"
     if charge.walltime_s is None:
         walltime = "- Walltime: none set, so the scheduler's default limit applies"
@@ -191,19 +210,18 @@ def approval_message(
         if charge.unit == "core-hours" and charge.amount is not None:
             walltime += f", up to {_hours_text(charge.amount, 'core-hour')}"
             if charge.node_hours is not None:
-                if charge.upper_bound:
-                    walltime += (
-                        f" (at most {node_hours_text(charge.node_hours)}, whole-node upper bound; "
-                        "the resource graph does not say how many cores per node)"
-                    )
-                else:
-                    walltime += f" ({node_hours_text(charge.node_hours)}) in all"
+                walltime += f" ({node_hours_text(charge.node_hours)}) in all"
+            else:
+                walltime += " in all"
         elif charge.node_hours is not None:
             walltime += f", up to {node_hours_text(charge.node_hours)} in all"
-            if charge.upper_bound:
-                walltime += (
-                    " (whole-node upper bound; the resource graph does not say how this site bills)"
-                )
+            if (
+                not is_exclusive
+                and charge.billing == "per_node"
+                and charge.cores_claimed is not None
+            ):
+                source = charge.billing_source or "site resource graph"
+                walltime += f" (site charges shared jobs per node, per {source})"
     if charge.amount is not None and charge.unit not in ("node-hours", "core-hours"):
         walltime += f"; up to {charge.amount:g} {charge.unit}"
     queue = f"- Queue: {charge.queue or 'the scheduler default'}"

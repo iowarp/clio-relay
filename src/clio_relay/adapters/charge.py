@@ -98,13 +98,21 @@ class Charge(BaseModel):
     node_hours: float | None = Field(default=None, description="None when unknown")
     amount: float | None = None
     unit: str = "node-hours"
+    exclusive: bool = Field(
+        default=False,
+        description="True when the job holds whole nodes exclusively",
+    )
     billing: Literal["per_node", "per_core"] | None = Field(
         default=None,
         description="How the site bills this job, from its resource graph; None when unknown",
     )
+    billing_source: str | None = Field(
+        default=None,
+        description="Provenance of the site charging fact from the resource graph, when present",
+    )
     upper_bound: bool = Field(
         default=False,
-        description="True when node_hours is a whole-node upper bound (site billing unknown)",
+        description="True when node_hours is an upper bound rather than an exact figure",
     )
     cores_claimed: int | None = Field(
         default=None,

@@ -83,34 +83,82 @@ def test_exclusive_job_and_per_node_site_charge_whole_nodes() -> None:
     per_core_info = _site_info(billing="per_core", physical_cores=20)
     excl_spec = _shared_viewer_spec(exclusive=True)
     excl = pricing.charge("cluster", excl_spec, info=per_core_info)
+    assert excl.exclusive is True
     assert excl.node_hours == 1.5
     assert excl.unit == "node-hours"
     assert excl.upper_bound is False
-    assert cost_text(excl) == "up to 1 h 30 min on 1 node (1.5 node-hours)"
+    assert cost_text(excl) == "up to 1 h 30 min on 1 whole node (1.5 node-hours)"
 
     per_node_info = _site_info(billing={"unit": "per_node"}, physical_cores=20)
     shared = pricing.charge("cluster", _shared_viewer_spec(exclusive=False), info=per_node_info)
+    assert shared.exclusive is False
+    assert shared.billing == "per_node"
+    assert shared.billing_source == "site resource graph (/etc/jarvis/resource_graph.yaml)"
+    assert shared.cores_claimed == 1
     assert shared.node_hours == 1.5
     assert shared.unit == "node-hours"
     assert shared.upper_bound is False
+    assert cost_text(shared) == (
+        "up to 1 h 30 min on 1 of 20 cores "
+        "(1.5 node-hours; site charges per node, "
+        "per site resource graph (/etc/jarvis/resource_graph.yaml))"
+    )
     assert _site_entry(ask=0.5).spend.needs_approval(shared.node_hours) is True
 
 
-def test_unknown_billing_shows_whole_node_upper_bound() -> None:
+def test_unknown_billing_prices_shared_job_by_claimed_cores() -> None:
     info = _site_info(billing=None, physical_cores=20)
     spec = _shared_viewer_spec(exclusive=False)
     charge = pricing.charge("cluster", spec, info=info).with_layout(spec)
     assert charge.billing is None
-    assert charge.upper_bound is True
-    assert charge.node_hours == 1.5
+    assert charge.billing_source is None
+    assert charge.upper_bound is False
+    assert charge.unit == "core-hours"
+    assert charge.amount == 1.5
+    assert charge.node_hours == 0.075
     assert cost_text(charge) == (
-        "up to 1 h 30 min on 1 node (1.5 node-hours, whole-node upper bound)"
+        "up to 1 h 30 min on 1 of 20 cores (1.5 core-hours, 0.075 node-hours)"
     )
 
     card = approval_message("Start paraview", _site_entry(ask=0.5), charge)
-    assert "whole-node upper bound" in card
-    assert "the resource graph does not say how this site bills" in card
-    assert _site_entry(ask=0.5).spend.needs_approval(charge.node_hours) is True
+    assert "1.5 core-hours" in card
+    assert "0.075 node-hours" in card
+    assert _site_entry(ask=0.5).spend.needs_approval(charge.node_hours) is False
+
+
+def test_charge_plan_prices_check_and_build_through_shared_path() -> None:
+    info = _site_info(billing=None, physical_cores=20)
+    check_plan: dict[str, Any] = {
+        "action": "install_check",
+        "nodes": 1,
+        "partition": "compute",
+        "time_limit_s": 1800,
+        "install_job": {"nodes": 1, "ntasks": 1, "exclusive": False, "partition": "compute"},
+    }
+    check = pricing.charge_plan("cluster", check_plan, info=info)
+    assert check.exclusive is False
+    assert check.cores_claimed == 1
+    assert check.unit == "core-hours"
+    assert check.amount == 0.5
+    assert check.node_hours == 0.025
+    assert cost_text(check) == ("up to 30 min on 1 of 20 cores (0.5 core-hours, 0.025 node-hours)")
+    assert _site_entry(ask=0.1).spend.needs_approval(check.node_hours) is False
+
+    build_plan: dict[str, Any] = {
+        "action": "install",
+        "nodes": 1,
+        "partition": "compute",
+        "time_limit_s": 1800,
+        "install_job": {"nodes": 1, "ntasks": 1, "exclusive": True, "partition": "compute"},
+    }
+    build = pricing.charge_plan("cluster", build_plan, info=info)
+    assert build.exclusive is True
+    assert build.cores_claimed is None
+    assert build.unit == "node-hours"
+    assert build.amount == 0.5
+    assert build.node_hours == 0.5
+    assert cost_text(build) == "up to 30 min on 1 whole node (0.5 node-hours)"
+    assert _site_entry(ask=0.1).spend.needs_approval(build.node_hours) is True
 
 
 def test_partition_specific_billing_override_and_describing_section() -> None:
