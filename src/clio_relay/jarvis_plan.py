@@ -81,6 +81,7 @@ _KEPT = (
     "sources",
     "components",
     "couplings",
+    "install_job",
     "execution_id",
     "component_states",
     "warnings",

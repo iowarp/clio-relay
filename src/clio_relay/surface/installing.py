@@ -79,6 +79,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from clio_relay import (
     install_failures,
     install_wording,
+    jarvis_plan,
     jarvis_report,
     jarvis_submit,
 )
@@ -93,7 +94,7 @@ from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import install_logs, last_known, queue_switch
+from clio_relay.surface import install_logs, job_card, last_known, queue_switch
 from clio_relay.surface.install_share import CHOICE_FIELD as CHOICE_FIELD
 from clio_relay.surface.install_share import JARVIS_KIND as JARVIS_KIND
 from clio_relay.surface.install_share import (
@@ -257,6 +258,16 @@ async def ask_install(
         else:
             package = _what(job_of(record))
             runs = record.kind != "install"
+            plan = await _plan_install(service, site, record, state, report)
+            if plan is not None:
+                state["plan"] = plan
+                record = record.model_copy(
+                    update={
+                        "state": OperationState.AWAITING_INPUT,
+                        "result": {**(record.result or {}), jarvis_plan.KEY: plan},
+                    }
+                )
+            card = job_card.snapshot(service, record) if plan is not None else None
             title, yes, no = install_wording.install_meanings(
                 report, site=site.title, package=package, names=names, run=runs
             )
@@ -271,6 +282,7 @@ async def ask_install(
                     walltime=cast(str | None, refusal.data.get("install_walltime")),
                     run=runs,
                     settings=_settings_said(service, site, job_of(record)),
+                    plan=plan,
                 ),
                 binding={
                     **binding,
@@ -282,6 +294,8 @@ async def ask_install(
                 no=no,
                 plain=False,
             )
+            if card is not None:
+                approval.meta = {**(approval.meta or {}), job_card.JOB_META: card}
             service.asks.put(approval.ask_id, approval)
             asks.append(approval)
         with service.asks.locked(site_lock_id(site.id)):
@@ -390,11 +404,43 @@ def _hold(
         record = service.operation(operation_id)
         if record.state.final:
             return record
-        record.result = {**(record.result or {}), INSTALL_KEY: state, "message": message}
+        extra: dict[str, Any] = {INSTALL_KEY: state, "message": message}
+        if isinstance(state.get("plan"), dict):
+            extra[jarvis_plan.KEY] = state["plan"]
+        record.result = {**(record.result or {}), **extra}
         record.asks = [*record.asks, *(ask.ask_id for ask in asks if ask.ask_id not in record.asks)]
         record.move(OperationState.AWAITING_INPUT, message)
         service.operations.put(operation_id, record)
     return record
+
+
+async def _plan_install(
+    service: RelayService,
+    site: SiteEntry,
+    record: OperationRecord,
+    state: dict[str, Any],
+    report: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Plan the install job before asking approval, so the card shows its real shape."""
+    placement = report.get("placement")
+    build = cast(dict[str, Any], placement).get("build") if isinstance(placement, dict) else None
+    if isinstance(build, dict) and cast(dict[str, Any], build).get("choice") == "login_limited":
+        return None
+    try:
+        adapter = service.adapter_named(site, record.adapter)
+        job = await service.guard.prepare(
+            site, job_of(record), adapter=adapter, service=record.kind == "serve"
+        )
+        answers: dict[str, Any] = {
+            **install_failures.setting_answers(job_of(record)),
+            **choice_answers(service, record, _offers(state)),
+        }
+        if record.kind == "install":
+            answers[jarvis_submit.KEEP_TIME] = True
+        return await adapter.plan_install(job, operation_id=record.operation_id, answers=answers)
+    except Refusal:
+        logger.debug("planning the install of %s refused", record.operation_id, exc_info=True)
+        return None
 
 
 def _update(service: RelayService, operation_id: str, **changes: Any) -> OperationRecord:
@@ -429,12 +475,21 @@ async def start_install(
         job = await service.guard.prepare(
             site, job_of(record), adapter=adapter, service=record.kind == "serve"
         )
-        answers = {
+        answers: dict[str, Any] = {
             **install_failures.setting_answers(job_of(record)),
             **choice_answers(service, record, _offers(state)),
         }
+        if record.kind == "install":
+            answers[jarvis_submit.KEEP_TIME] = True
         if state.get("recheck"):
             answers[jarvis_submit.RECHECK] = True
+        approved_plan = state.get("plan")
+        if (
+            isinstance(approved_plan, dict)
+            and not state.get("recheck")
+            and not any(key not in jarvis_submit.RELAY_ANSWERS for key in answers)
+        ):
+            job = jarvis_plan.bound(job, cast(dict[str, Any], approved_plan))
         handle = await adapter.install(job, operation_id=operation_id, answers=answers)
         if ran_here(handle):
             # The site runs JARVIS's check on the submitting host (install_placement).

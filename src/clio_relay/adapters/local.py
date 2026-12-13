@@ -438,6 +438,44 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             r.exit_code, r.stdout, r.stderr, spec=spec, site=site, install_walltime_s=w
         )
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        job_dir = self._job_dir(operation_id)
+
+        def _ready() -> None:
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / jarvis_submit.SCRIPT_FILE).write_text(jarvis_submit.SITE_SCRIPT, "utf-8")
+
+        await asyncio.to_thread(_ready)
+        document = self._jarvis_document(spec, job_dir, operation_id)
+        argv = shlex.split(
+            jarvis_submit.install_command(
+                site_outputs.with_outputs(spec, self.config.outputs_dir),
+                operation_id=operation_id,
+                jarvis=self.config.jarvis,
+                answers=answers,
+                pipeline=jarvis_submit.install_pipeline(
+                    document, self.config.install_walltime_s, answers
+                ),
+                home=self._home(),
+                graph=self.config.jarvis_graph,
+                plan=True,
+            )
+        )
+        result = await run_bounded(
+            argv, timeout_s=self.config.submit_timeout_s, max_output_bytes=1 << 20, cwd=job_dir
+        )
+        return jarvis_exits.planned(
+            result.exit_code,
+            result.stdout,
+            result.stderr,
+            spec=spec,
+            site=self.context.title,
+            install_walltime_s=self.config.install_walltime_s,
+        )
+
     async def install(
         self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
     ) -> JobHandle:

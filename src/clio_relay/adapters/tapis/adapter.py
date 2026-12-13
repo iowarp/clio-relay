@@ -512,6 +512,35 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             data=data,
         )
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        spec = site_outputs.with_outputs(spec, self.config.outputs_dir)
+        _, document, data = await self._jarvis_job(spec, operation_id)
+        files = await self._files()
+        await files.write(
+            f"{data['job_dir']}/{jarvis_submit.SCRIPT_FILE}",
+            jarvis_submit.SITE_SCRIPT.encode(),
+            overwrite=True,
+        )
+        command = jarvis_submit.install_command(
+            spec,
+            operation_id=operation_id,
+            jarvis="",
+            answers=answers,
+            pipeline=jarvis_submit.install_pipeline(document, None, answers),
+            home=data["root"],
+            graph="",
+            plan=True,
+        )
+        text = await self._sh(
+            jarvis_remote.install_script(data["job_dir"], command), "planning the install"
+        )
+        return jarvis_remote.install_planned(
+            text, spec=spec, site=self.context.title, install_walltime_s=None
+        )
+
     async def install(
         self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
     ) -> JobHandle:

@@ -1258,6 +1258,19 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
         return cast(dict[str, Any] | None, await self._submit("/plan", spec, operation_id))
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        try:
+            found = await self._submit(
+                "/plan-install", spec, operation_id, stage=False, answers=answers
+            )
+        except Refusal as exc:
+            if exc.data.get("status") == 404:
+                return None
+            raise
+        return cast(dict[str, Any] | None, found)
+
     async def _submit(
         self, route: str, spec: JobSpec, operation_id: str, *, stage: bool = True, **extra: Any
     ) -> Any:

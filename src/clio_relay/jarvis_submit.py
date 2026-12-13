@@ -200,7 +200,10 @@ EXIT_REFUSED = 5
 RECHECK = "clio_relay_recheck"
 """The key in :func:`install_command`'s answers that makes it a ``recheck``: a job in
 which JARVIS checks the software with the person's answers, and builds nothing."""
-RELAY_ANSWERS = (RECHECK,)
+KEEP_TIME = "clio_relay_keep_time"
+"""The key in :func:`install_pipeline`'s answers that keeps the spec's ``attributes.duration``
+as the install job's walltime (used for ``relay_install``, not a ``run``'s install)."""
+RELAY_ANSWERS = (RECHECK, KEEP_TIME)
 """Relay's own keys in the answers; JARVIS's answers file gets none of them."""
 
 REFUSAL_SCHEMA = "jarvis.refusal.v1"
@@ -767,7 +770,7 @@ def render_pipeline(document: Mapping[str, object]) -> str:
 
 # The site script (clio_relay.jarvis_site_script)
 
-SiteMode = Literal["submit", "plan", "install", "check", "recheck"]
+SiteMode = Literal["submit", "plan", "install", "install_plan", "check", "recheck"]
 
 
 def steps_argument(spec: JobSpec) -> str:
@@ -786,12 +789,12 @@ def site_arguments(
 ) -> list[str]:
     """Return the site script's arguments after ``$0``.
 
-    ``answers`` is for ``install`` and ``recheck`` only. ``pipeline`` is the YAML
-    text, for an adapter that cannot place ``relay.pipeline.yaml`` in the job
+    ``answers`` is for ``install``, ``install_plan`` and ``recheck`` only. ``pipeline`` is
+    the YAML text, for an adapter that cannot place ``relay.pipeline.yaml`` in the job
     directory itself.
     """
     arguments = [mode, jarvis, execution, steps_argument(spec)]
-    if mode in ("install", "recheck"):
+    if mode in ("install", "install_plan", "recheck"):
         arguments.append(json.dumps(dict(answers or {}), sort_keys=True, separators=(",", ":")))
     return arguments if pipeline is None else [*arguments, pipeline]
 
@@ -859,24 +862,31 @@ def install_pipeline(
     JARVIS sizes its own build job (``ppl install +submit``: one node, one task,
     the whole node, and its walltime from its estimate of the build). Relay
     drops its own ``pre_cmds`` (the install job serves nothing, so a package
-    service's connector does not start in it) and the run's ``time``, which is
-    the run's and not the build's. It gives a walltime as
-    ``scheduler.install.time`` only when the site sets one (``walltime_s``) and
-    the pipeline sets none; a check job (``answers`` make it a ``recheck``)
-    builds nothing, so then it gets the shorter of ``walltime_s`` and
+    service's connector does not start in it), the run's ``output``/``error``
+    (so JARVIS keeps the install job's stdout/stderr in the install execution
+    directory), and the run's ``time``. When ``answers`` carries :data:`KEEP_TIME`
+    (a direct ``install`` call whose ``attributes.duration`` is the install job's),
+    that walltime becomes ``scheduler.install.time``. Otherwise it sets
+    ``scheduler.install.time`` only when the site sets ``walltime_s`` and the
+    pipeline sets none; a check job (``answers`` make it a ``recheck``) builds
+    nothing, so then it gets the shorter of ``walltime_s`` and
     :data:`INSTALL_CHECK_WALLTIME_S`.
     """
     found = document.get("scheduler")
     if not isinstance(found, Mapping):
         return render_pipeline(document)
+    found_map = cast(Mapping[str, object], found)
     scheduler = {
         key: value
-        for key, value in cast(Mapping[str, object], found).items()
-        if key not in ("pre_cmds", "time")
+        for key, value in found_map.items()
+        if key not in ("pre_cmds", "time", "output", "error")
     }
     install = scheduler.get("install")
     own = dict(cast(Mapping[str, object], install)) if isinstance(install, Mapping) else {}
-    if walltime_s:
+    asked_time = found_map.get("time")
+    if answers.get(KEEP_TIME) and isinstance(asked_time, str) and asked_time:
+        own.setdefault("time", asked_time)
+    elif walltime_s:
         seconds = min(walltime_s, INSTALL_CHECK_WALLTIME_S) if is_recheck(answers) else walltime_s
         own.setdefault("time", slurm_time(timedelta(seconds=seconds)))
     if own:
@@ -896,8 +906,9 @@ def install_command(
     script: str = SCRIPT_FILE,
     home: str | None = None,
     graph: str = "",
+    plan: bool = False,
 ) -> str:
-    """Return the shell command that submits the install job for ``spec``'s software.
+    """Return the shell command that plans or submits the install job for ``spec``'s software.
 
     It runs in the job directory after a submit exited 3, with the person's ``answers``
     (:func:`answers_document`). The install job is ``install_execution_id(operation_id)``
@@ -905,14 +916,15 @@ def install_command(
     ``pipeline`` is the YAML of :func:`install_pipeline`, which the site script keeps as
     :data:`INSTALL_PIPELINE_FILE`; without it the install builds with the run's.
 
-    Answers with :data:`RECHECK` set make it a ``recheck`` instead: a job in which
-    JARVIS checks the software with the answers (``+check +submit``) and builds
-    nothing.
+    With ``plan=True`` it runs ``install_plan`` (``ppl install +submit +plan``) and
+    submits nothing. Otherwise, answers with :data:`RECHECK` set make it a ``recheck``
+    instead: a job in which JARVIS checks the software with the answers
+    (``+check +submit``) and builds nothing.
     """
-    recheck = is_recheck(answers)
+    mode: SiteMode = "install_plan" if plan else ("recheck" if is_recheck(answers) else "install")
     arguments = site_arguments(
         spec,
-        mode="recheck" if recheck else "install",
+        mode=mode,
         jarvis=jarvis,
         execution=install_execution_id(operation_id),
         answers={key: value for key, value in answers.items() if key not in RELAY_ANSWERS},

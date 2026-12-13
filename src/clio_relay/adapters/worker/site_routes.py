@@ -289,6 +289,24 @@ def register_adapter_routes(
 
         return await _answer(action)
 
+    @app.post(f"{prefix}/plan-install", dependencies=[auth_dependency])
+    async def adapter_plan_install(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            try:
+                spec = JobSpec.model_validate(body.get("spec"))
+            except ValidationError as exc:
+                raise Refusal(RefusalReason.INVALID_SPEC, str(exc)) from exc
+            answers = body.get("answers")
+            if not isinstance(answers, dict):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "answers must be an object")
+            return await _site_adapter(ctx, body).plan_install(
+                spec,
+                operation_id=_text(body, "operation_id"),
+                answers=cast(dict[str, Any], answers),
+            )
+
+        return await _answer(action)
+
     @app.post(f"{prefix}/install", dependencies=[auth_dependency])
     async def adapter_install(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:

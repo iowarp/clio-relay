@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import mcp_types
 from fastmcp.tools import FunctionTool, ToolResult
@@ -187,7 +187,12 @@ def _summary(view: dict[str, Any], *, submitted: bool = True) -> str:
             f"{view['operation_id']!r}) or its job ends; describe(job=...) follows it."
         )
         line += _computing(view)
-    line += logs_text(result.get("logs") or {}, view["site"])
+    raw_logs = result.get("logs")
+    logs: dict[str, Any] = cast(dict[str, Any], raw_logs) if isinstance(raw_logs, dict) else {}
+    line += logs_text(logs, view["site"])
+    install_log = result.get("install_log")
+    if isinstance(install_log, str) and install_log and "install log" not in logs:
+        line += f"\n\nInstall log: {install_log}."
     unreachable: dict[str, Any] = result.get("service_error") or {}
     if unreachable:
         line += (
