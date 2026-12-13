@@ -311,7 +311,7 @@ def test_recheck_asks_spend_approval_when_site_always_asks(
         assert site.calls == ["check"]
         (approval,) = service.outstanding(record)
         text = ask_text(approval)
-        assert "1 core, on compute, up to 00:30:00" in text
+        assert "check job on compute for up to 30 min on 1 core (0.5 core-hours)" in text
         assert "builds nothing" in text
         assert "build follows as its own job" in text
         raw_card = (approval.meta or {}).get("job")

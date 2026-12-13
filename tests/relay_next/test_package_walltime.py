@@ -87,9 +87,13 @@ async def test_the_spend_ask_prices_the_package_walltime(
     assert record.state == OperationState.AWAITING_INPUT
     charge = (record.result or {})["charge"]
     assert (charge["nodes"], charge["walltime_s"]) == (2, 1800)
-    assert charge["node_hours"] == pytest.approx(1.0)
+    # 8 shared ranks of 1 core for 30 min; with no cores per node known there is no
+    # node-hour figure (7ea5e3d5), so the gate treats it as unknown and asks.
+    assert (charge["cores_claimed"], charge["unit"]) == (8, "core-hours")
+    assert charge["amount"] == pytest.approx(4.0)
+    assert charge["node_hours"] is None
     (ask,) = service.outstanding(record)
-    assert "Walltime: 30 min, up to 1 node-hour in all" in ask_text(ask)
+    assert "Walltime: 30 min, up to 4 core-hours in all" in ask_text(ask)
     assert "sets no walltime" not in ask_text(ask)
     stored = JobSpec.model_validate(service.operation(record.operation_id).spec)
     assert stored.attributes.duration == timedelta(seconds=1800)

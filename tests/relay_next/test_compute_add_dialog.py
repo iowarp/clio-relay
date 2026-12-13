@@ -809,7 +809,8 @@ def test_every_plugin_field_and_catalog_note_is_localized(lang: str) -> None:
                 _walk(item.children)
 
     for name in registry.names():
-        _walk(form(name, registry.load(name).Config.model_json_schema()).fields)
+        if registry.load(name).listed:
+            _walk(form(name, registry.load(name).Config.model_json_schema()).fields)
 
     for site in catalog.grouped():
         if site.summary:

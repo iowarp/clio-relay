@@ -25,7 +25,7 @@ from clio_relay.jobs.handles import VIEW_METADATA, JobHandle, JobState, JobStatu
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, PackageRef
-from clio_relay.surface.describing import site_report
+from clio_relay.surface.describing import invalidate_site, site_report
 from clio_relay.surface.last_known import when
 from clio_relay.surface.package_progress import with_package_progress
 from clio_relay.surface.progress import pace_note, progress_message
@@ -87,6 +87,8 @@ async def test_describe_lists_packages_and_run_pins_one_named_alone(
         return Unset(want=site_pin(), at=old)
 
     setattr(service.packages, "refresh", unset)  # noqa: B010
+    # Describe keeps a listing for a minute; a change on the site drops it.
+    invalidate_site(service, "fx")
     report = await site_report(service, service.site("fx"))
     assert report["packages"] == [] and report["jarvis"]["set_up"] is False
     assert report["jarvis"]["at"] == {"jarvis_cd": "a" * 40, "clio_jarvis": "f38ecb74abcd"}
@@ -221,10 +223,18 @@ async def test_a_package_jobs_records_give_its_step_and_outputs(
     fast = {"data": {"unit": "timestep", "pace": {"seconds_per_step": 0.0213}}}
     assert "measured 0.021 s per timestep" in str(pace_note(fast))
     [snapshot] = seen.progress.outputs
+    # The published artifact's record, with the frames measured at its path (none here).
     assert (snapshot.name, snapshot.path, snapshot.metadata) == (
         "snapshots",
         VIEW["path"],
-        {VIEW_METADATA: VIEW},
+        {
+            "state": "complete",
+            "format": "adios2-bp5",
+            VIEW_METADATA: VIEW,
+            "follow_signal": "reader-time-steps",
+            "frame_count": 0,
+            "timesteps": 0,
+        },
     )
     assert [item.name for item in seen.outputs] == ["stdout", "snapshots"]
     assert seen.outputs[1].size == 20
@@ -374,10 +384,10 @@ async def test_each_look_says_when_and_what_and_a_failed_look_says_so(
         "The job could not be observed: RuntimeError: ssh: connection reset"
     )
     assert (failed.result or {})["observation_failed_at"]
-    status = str((await tasks.task_result(failed)).status_message)
-    assert status.startswith(f"last known: running, as last seen at {when(looked)}")
-    assert "it can't be reached now" in status
-    assert "RuntimeError: ssh: connection reset" in status
+    said = str((await tasks.task_result(failed)).status_message)
+    assert said.startswith(f"last known: running, as last seen at {when(looked)}")
+    assert "it can't be reached now" in said
+    assert "RuntimeError: ssh: connection reset" in said
     unseen = service.view(failed)["last_known"]
     assert unseen["current"] is False
     assert unseen["seen_at"] == looked

@@ -82,14 +82,23 @@ def _strings(value: Any) -> list[str]:
 
 def request_locale(ctx: Context | None) -> str | None:
     """Return the language the host sent with this request, if any (see :mod:`.i18n`)."""
-    from clio_relay.surface.a2ui.i18n import LOCALE_META
-
     if ctx is None:
         return None
     try:
         meta: Any = ctx.request_context.meta if ctx.request_context else None
     except (AttributeError, RuntimeError, LookupError):
         return None
+    return meta_locale(meta)
+
+
+def meta_locale(meta: Any) -> str | None:
+    """Return the language a request's ``_meta`` carries, if any.
+
+    The low-level task handlers (``tasks/get``) hold the request's ``_meta``
+    directly rather than through a :class:`fastmcp.Context`.
+    """
+    from clio_relay.surface.a2ui.i18n import LOCALE_META
+
     if meta is None:
         return None
     if isinstance(meta, dict):

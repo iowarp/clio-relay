@@ -168,13 +168,15 @@ class StopTracker:
 
     Each forward phase transition resets the phase timer so relay never cuts
     short a stop sequence that is still advancing within its declared budget.
-    Stale reads that report an earlier phase never regress the tracker.
+    Stale reads that report an earlier phase never regress the tracker, nor
+    the record its phase budget is read from.
     """
 
     def __init__(self, budget: StopBudget, *, started_at: float | None = None) -> None:
         self.budget = budget
         self.phase: StopPhase = "unseen"
         self.phase_since: float = time.monotonic() if started_at is None else started_at
+        self.control: dict[str, Any] = {}
 
     def observe(self, status: JobStatus, now: float | None = None) -> StopPhase:
         """Advance to any newer recorded phase and return the tracked phase."""
@@ -183,6 +185,8 @@ class StopTracker:
         if _PHASE_RANK[seen] > _PHASE_RANK[self.phase]:
             self.phase = seen
             self.phase_since = clock
+        if _PHASE_RANK[seen] >= _PHASE_RANK[self.phase]:
+            self.control = _dict(status.control)
         return self.phase
 
     def effective_budget(self, control: Mapping[str, Any] | None) -> StopBudget:
@@ -234,7 +238,7 @@ class StopTracker:
         if _dict(control.get("stop_request")).get("status") == "failed":
             return True
         self.observe(status, clock)
-        return (clock - self.phase_since) >= self.phase_budget_s(status.control)
+        return (clock - self.phase_since) >= self.phase_budget_s(self.control)
 
 
 def _nonneg(value: object, default: float) -> float:

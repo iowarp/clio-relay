@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any, cast
 
 import mcp_types
@@ -162,11 +163,24 @@ class Host:
         found: dict[str, str] = {}
         for cid in sorted(self.visible(sid)):
             for check in components[cid].get("checks", []):
-                condition = check["condition"]
-                assert set(condition) == {"path"}, "a literal condition reads as valid"
-                if not get(self.surfaces[sid]["data"], condition["path"]):
+                if not self._holds(sid, check["condition"]):
                     found[cid] = check["message"]
         return found
+
+    def _holds(self, sid: str, condition: Any) -> bool:
+        """Judge a check's condition: a bound path, or an ``or``/``not``/``regex`` call."""
+        assert isinstance(condition, dict), "a literal condition reads as valid"
+        bound = cast(dict[str, Any], condition)
+        if set(bound) == {"path"}:
+            return bool(get(self.surfaces[sid]["data"], str(bound["path"])))
+        args = cast(dict[str, Any], bound["args"])
+        if bound["call"] == "or":
+            return any(self._holds(sid, value) for value in args["values"])
+        if bound["call"] == "not":
+            return not self._holds(sid, args["value"])
+        assert bound["call"] == "regex", f"unknown check call {bound['call']}"
+        value = get(self.surfaces[sid]["data"], str(args["value"]["path"]))
+        return re.search(args["pattern"], "" if value is None else str(value)) is not None
 
     def set(self, sid: str, path: str, value: Any) -> None:
         put(self.surfaces[sid]["data"], path, value)

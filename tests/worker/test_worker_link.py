@@ -300,9 +300,23 @@ def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
 ) -> None:
     # An xtcp worker that exited idle: the punch and its stcp fallback both get frps's
     # "doesn't exist". That is a gone worker to place again, not a punch to retry.
+    # Placing it again unattended fails here, so relay asks the person to sign in.
+    from clio_relay.adapters.worker import shared
     from clio_relay.links import Fallback, LinkFailed, LinkPath
 
-    adapter = _adapter(tmp_path)
+    token = tmp_path / "frps.token"
+    token.write_text("secret-token", encoding="utf-8")
+    context = AdapterContext(
+        site_id="site", state_dir=tmp_path / "adapter", content=ContentStore(tmp_path / "content")
+    )
+    adapter = WorkerAdapter(
+        WorkerConfig(
+            ssh_profile="site-login",
+            link_mode=requested,
+            rendezvous=Rendezvous(address="frps.example.test", port=7000, token_file=str(token)),
+        ),
+        context,
+    )
     adapter._store_link(  # pyright: ignore[reportPrivateUsage]
         WorkerLink(
             cluster="worker-site",
@@ -314,6 +328,7 @@ def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
             port=8765,
             remote_dir="~/.clio-relay",
             session_owner_token="owner-token",
+            link_mode=requested,
             placed_by=relay_code(),
         )
     )
@@ -332,18 +347,32 @@ def test_a_worker_the_rendezvous_host_does_not_know_needs_sign_in_on_every_link(
     def unanswered(link: WorkerLink, *_: Any) -> Unanswered:
         return Unanswered()
 
+    restarts: list[bool] = []
+
+    async def needs_a_person(env: Any = None, *, batch: bool = False) -> WorkerLink:
+        del env
+        restarts.append(batch)
+        raise Refusal(RefusalReason.UNREACHABLE, "Permission denied (publickey).")
+
     monkeypatch.setattr(adapter, "_new_connection", unanswered)
+    monkeypatch.setattr(adapter, "connect", needs_a_person)
 
-    with pytest.raises(Refusal) as refusal:
-        asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
+    try:
+        with pytest.raises(Refusal) as refusal:
+            asyncio.run(adapter._connection())  # pyright: ignore[reportPrivateUsage]
 
-    assert refusal.value.reason is reason
-    assert refusal.value.data["link"] == path.model_dump(mode="json")
-    if gone:
-        assert "not running" in refusal.value.message
-        assert "punch" not in refusal.value.message
-        need = asyncio.run(adapter.sign_in_needed())
-        assert need is not None and "not running any more" in need.text
+        assert refusal.value.reason is reason
+        assert refusal.value.data["link"] == path.model_dump(mode="json")
+        if gone:
+            assert "not running" in refusal.value.message
+            assert "punch" not in refusal.value.message
+            need = asyncio.run(adapter.sign_in_needed())
+            assert need is not None and "not running any more" in need.text
+        # Only a gone worker is placed again, once, unattended; a failed punch is not.
+        assert restarts == ([True] if gone else [])
+    finally:
+        with shared.lock:
+            shared.restart_failed.clear()
 
 
 def test_the_site_works_in_relay_s_directory_on_the_account(tmp_path: Path) -> None:

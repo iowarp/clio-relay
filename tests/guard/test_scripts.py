@@ -535,7 +535,7 @@ def test_the_site_script_checks_its_arguments_and_the_layout(tmp_path: Path) -> 
         assert "are not <repo>.<package>" in done.stderr
     mode = _site(job, env, digest, "demo.hello", "jarvis", "", PIPELINE, mode="up")
     assert mode.returncode == EXIT_USAGE
-    assert "mode up is not submit, plan, install, check or recheck" in mode.stderr
+    assert "clio-relay jarvis: unknown mode up" in mode.stderr
     unnamed = _site(job, env, digest, "demo.hello", "jarvis", "", PIPELINE, mode="submit")
     assert unnamed.returncode == EXIT_USAGE
     assert "needs an execution id" in unnamed.stderr

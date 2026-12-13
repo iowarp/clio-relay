@@ -212,7 +212,7 @@ def test_call_recovers_from_stale_held_link_after_idle_exit(
         connected = True
 
         def request_json(self, **_: Any) -> dict[str, Any]:
-            return {"ok": True, "result": {"recovered": True}}
+            return {"ok": {"recovered": True}}
 
         def close(self) -> None:
             pass
