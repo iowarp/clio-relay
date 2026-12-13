@@ -14,6 +14,7 @@ the ``docker`` CLI for the fixture containers, and Linux's ``/proc``.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import uuid
@@ -53,6 +54,19 @@ def _link_of_site(view: dict[str, Any]) -> dict[str, Any]:
     link = h.find_link(facts.get("link") or view)
     assert link is not None, f"describe(site) shows no link: {view}"
     return link
+
+
+def _forward_logs(home: RelayHome, worker: dict[str, str]) -> str:
+    """Return the end of each forward's log on both sides, to say why a link never came up."""
+    desktop = [
+        f"--- {path}\n{path.read_text(encoding='utf-8', errors='replace')[-4000:]}"
+        for path in sorted(home.state_dir.rglob("forward.log"))
+    ]
+    script = (
+        f"find ~/'{worker['REMOTE_DIR']}' -path '*serve*' -name '*.log' | "
+        'while read -r f; do echo "--- $f"; tail -c 3000 "$f"; done'
+    )
+    return "\n".join([*desktop, h.site_shell(worker, HOST, script, check=False)])
 
 
 @pytest.mark.asyncio
@@ -191,84 +205,103 @@ async def test_link_drop_is_last_known_then_recovers(
     is not up; with it back, both are current again."""
     async with h.crashable_session(relay_home) as session:
         client = session.client
-        await h.sign_in(client, SITE)
-        long = {"executable": "/bin/sh", "arguments": ["-c", "sleep 1800"]}
-        started = await h.settle(client, await call(client, "run", {"site": SITE, "spec": long}))
-        run = h.operation_of(h.accepted(started, "the long run"))
-        assert run is not None, started
-        await h.wait_state(client, run, ("running",))
-        token = h.new_token("j3")
-        service, port = await h.serve_ready(client, SITE, h.service_spec(token))
-        assert h.fetch(port) == token
-        served = await h.card(client, service)
-        assert served["link"]["state"] == "up", served["link"]
-
-        with h.rendezvous_down() as bring_back:
-            # The card the host follows says the link is not up, without being asked.
-            async def link_lost() -> dict[str, Any] | None:
-                link = cast(dict[str, Any] | None, (await h.card(client, service)).get("link"))
-                return link if link and link.get("state") in ("reconnecting", "down") else None
-
-            lost = await h.until(
-                link_lost, what="the service card to show the link lost", timeout_s=300
+        # A failed run must not leave its job holding the shared Slurm node.
+        left: list[tuple[str, str, str]] = []
+        try:
+            await h.sign_in(client, SITE)
+            long = {"executable": "/bin/sh", "arguments": ["-c", "sleep 1800"]}
+            started = await h.settle(
+                client, await call(client, "run", {"site": SITE, "spec": long})
             )
-            assert lost["note"], lost
-            assert h.fetch(port) is None, "the desktop port still answers with the link down"
+            run = h.operation_of(h.accepted(started, "the long run"))
+            assert run is not None, started
+            left.append(("run", "cancel", run))
+            await h.wait_state(client, run, ("running",))
+            token = h.new_token("j3")
+            service, port = await h.serve_ready(client, SITE, h.service_spec(token))
+            left.append(("serve", "stop", service))
+            assert h.fetch(port) == token
+            served = await h.card(client, service)
+            assert served["link"]["state"] == "up", served["link"]
 
-            # describe says the run's state is last known: when relay saw it, and why not now.
-            async def unseen() -> dict[str, Any] | None:
+            with h.rendezvous_down() as bring_back:
+                # The card the host follows says the link is not up, without being asked.
+                async def link_lost() -> dict[str, Any] | None:
+                    link = cast(dict[str, Any] | None, (await h.card(client, service)).get("link"))
+                    return link if link and link.get("state") in ("reconnecting", "down") else None
+
+                lost = await h.until(
+                    link_lost, what="the service card to show the link lost", timeout_s=300
+                )
+                assert lost["note"], lost
+                assert h.fetch(port) is None, "the desktop port still answers with the link down"
+
+                # describe says the run's state is last known: when relay saw it, and why not now.
+                async def unseen() -> dict[str, Any] | None:
+                    view = await call(client, "describe", {"job": run})
+                    return view if view.get("last_known") else None
+
+                view = await h.until(
+                    unseen, what="describe to say the run is last known", timeout_s=900
+                )
+                known = cast(dict[str, Any], view["last_known"])
+                assert known["current"] is False, known
+                assert known["seen_at"] and known["why"], known
+                assert view["state"] == "running", view
+                text = await h.call_text(client, "describe", {"job": run})
+                assert "last seen at" in text and "not current" in text, text
+                ran = cast(dict[str, Any], (await h.card(client, run))["health"])
+                assert ran["state"] == "unobserved" and ran["seen_at"], ran
+
+                bring_back()
+
+                # Back: relay reaches the worker again (signing in if the person must).
+                async def reached() -> bool | None:
+                    probe = await call(client, "files", {"site": SITE, "op": "list", "path": "."})
+                    if h.reason(probe) == "needs_sign_in":
+                        await h.sign_in(client, SITE)
+                        return None
+                    return True if h.refusal(probe) is None else None
+
+                await h.until(
+                    reached, what="relay to reach the worker again", timeout_s=900, every_s=10
+                )
+
+            async def current() -> dict[str, Any] | None:
                 view = await call(client, "describe", {"job": run})
-                return view if view.get("last_known") else None
+                return view if view.get("last_known") is None and h.refusal(view) is None else None
 
-            view = await h.until(
-                unseen, what="describe to say the run is last known", timeout_s=900
-            )
-            known = cast(dict[str, Any], view["last_known"])
-            assert known["current"] is False, known
-            assert known["seen_at"] and known["why"], known
+            view = await h.until(current, what="describe to be current again", timeout_s=600)
             assert view["state"] == "running", view
-            text = await h.call_text(client, "describe", {"job": run})
-            assert "last seen at" in text and "not current" in text, text
             ran = cast(dict[str, Any], (await h.card(client, run))["health"])
-            assert ran["state"] == "unobserved" and ran["seen_at"], ran
+            assert ran["state"] == "ok", ran
 
-            bring_back()
+            async def link_up() -> dict[str, Any] | None:
+                link = cast(dict[str, Any] | None, (await h.card(client, service)).get("link"))
+                return link if link and link.get("state") == "up" else None
 
-            # Back: relay reaches the worker again (signing in if the person must).
-            async def reached() -> bool | None:
-                probe = await call(client, "files", {"site": SITE, "op": "list", "path": "."})
-                if h.reason(probe) == "needs_sign_in":
-                    await h.sign_in(client, SITE)
-                    return None
-                return True if h.refusal(probe) is None else None
-
-            await h.until(
-                reached, what="relay to reach the worker again", timeout_s=900, every_s=10
+            try:
+                await h.until(link_up, what="the service card to show the link up", timeout_s=600)
+            except pytest.fail.Exception:
+                card = await h.card(client, service)
+                pytest.fail(
+                    f"the service card never showed the link up: {card.get('link')}\n"
+                    + _forward_logs(relay_home, worker)
+                )
+            assert (
+                await h.until(
+                    lambda: _fetched(port), what="the page through the restored link", timeout_s=300
+                )
+                == token
             )
 
-        async def current() -> dict[str, Any] | None:
-            view = await call(client, "describe", {"job": run})
-            return view if view.get("last_known") is None and h.refusal(view) is None else None
-
-        view = await h.until(current, what="describe to be current again", timeout_s=600)
-        assert view["state"] == "running", view
-        ran = cast(dict[str, Any], (await h.card(client, run))["health"])
-        assert ran["state"] == "ok", ran
-
-        async def link_up() -> dict[str, Any] | None:
-            link = cast(dict[str, Any] | None, (await h.card(client, service)).get("link"))
-            return link if link and link.get("state") == "up" else None
-
-        await h.until(link_up, what="the service card to show the link up", timeout_s=600)
-        assert (
-            await h.until(
-                lambda: _fetched(port), what="the page through the restored link", timeout_s=300
-            )
-            == token
-        )
-
-        h.accepted(await call(client, "run", {"cancel": run}), "cancel")
-        h.accepted(await call(client, "serve", {"stop": service}), "stop")
+            h.accepted(await call(client, "run", {"cancel": run}), "cancel")
+            h.accepted(await call(client, "serve", {"stop": service}), "stop")
+            left.clear()
+        finally:
+            for verb, key, operation in left:
+                with contextlib.suppress(Exception):
+                    await call(client, verb, {key: operation})
 
 
 async def _fetched(port: int) -> str | None:
