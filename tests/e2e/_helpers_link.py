@@ -239,7 +239,7 @@ async def settle(client: Client[Any], started: dict[str, Any]) -> dict[str, Any]
 async def sign_in(client: Client[Any], site: str) -> None:
     """Sign in to ``site`` through a small run's ask pages, unless relay already reaches it."""
     # exec_read needs no directory on the site, which a fresh run directory lacks.
-    probe = await call(client, "exec_read", {"site": site, "command": ["true"]})
+    probe = await call(client, "exec_read", {"site": site, "command": ["hostname"]})
     if reason(probe) != "needs_sign_in":
         accepted(probe, "the first look at the site")
         return
@@ -250,7 +250,7 @@ async def sign_in(client: Client[Any], site: str) -> None:
     assert operation is not None, started
     await wait_state(client, operation, FINAL_STATES)
     accepted(
-        await call(client, "exec_read", {"site": site, "command": ["true"]}),
+        await call(client, "exec_read", {"site": site, "command": ["hostname"]}),
         "a look after the sign-in",
     )
 
