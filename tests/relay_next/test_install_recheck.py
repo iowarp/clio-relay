@@ -26,7 +26,7 @@ from clio_relay.adapters.hooks import CHOICE_META, ask_text
 from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef
-from clio_relay.surface import install_op
+from clio_relay.surface import install_op, job_card
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.testing.fixture_adapter import FixtureAdapter
@@ -314,7 +314,7 @@ def test_recheck_asks_spend_approval_when_site_always_asks(
         assert "check job on compute for up to 30 min on 1 core (0.5 core-hours)" in text
         assert "builds nothing" in text
         assert "build follows as its own job" in text
-        raw_card = (approval.meta or {}).get("job")
+        raw_card = (approval.meta or {}).get(job_card.JOB_META)
         assert isinstance(raw_card, dict)
         card = cast(dict[str, Any], raw_card)
         assert isinstance(card["label"], str) and card["label"].startswith("Check ")
