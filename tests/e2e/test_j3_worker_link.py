@@ -36,17 +36,31 @@ def worker(relay_home: RelayHome) -> Iterator[dict[str, str]]:
     """A worker site on fx-slurm, linked over stcp; everything it left is gone afterwards."""
     fx = fixtures_env()
     remote_dir = f".clio-relay-e2e-{uuid.uuid4().hex[:10]}"
-    relay_home.add_site(SITE, "worker", h.worker_config(fx, remote_dir))
+    work_dir = f"{remote_dir}-work"
+    config = {**h.worker_config(fx, remote_dir), "work_dir": work_dir}
+    relay_home.add_site(SITE, "worker", config)
     try:
-        yield {**fx, "REMOTE_DIR": remote_dir}
+        yield {**fx, "REMOTE_DIR": remote_dir, "WORK_DIR": work_dir}
     finally:
         relay_home.cli("shutdown", "--site", SITE, check=False, timeout=300)
+        # Every job a test started was cancelled or ended: one still in the queue leaked.
+        left = h.site_shell(
+            fx,
+            HOST,
+            "squeue -h -o '%i %j %Z' | while read -r i n d; do "
+            f'case "$d" in "$HOME/{work_dir}"/*) '
+            'echo "--- job $i $n"; cat "$d/states" 2>/dev/null; tail -n 20 "$d/submit.sh"; '
+            'scancel "$i";; esac; done',
+            check=False,
+        )
         h.site_shell(
             fx,
             HOST,
-            f"pkill -f '{remote_dir}/' ; rm -rf ~/'{remote_dir}' ~/'{remote_dir}-files'",
+            f"pkill -f '{remote_dir}/' ; "
+            f"rm -rf ~/'{remote_dir}' ~/'{remote_dir}-files' ~/'{work_dir}'",
             check=False,
         )
+        assert not left.strip(), f"the worker site left jobs in the queue:\n{left}"
 
 
 def _link_of_site(view: dict[str, Any]) -> dict[str, Any]:
@@ -63,7 +77,7 @@ def _forward_logs(home: RelayHome, worker: dict[str, str]) -> str:
         for path in sorted(home.state_dir.rglob("forward.log"))
     ]
     script = (
-        f"find ~/'{worker['REMOTE_DIR']}' -path '*serve*' -name '*.log' | "
+        f"find ~/'{worker['REMOTE_DIR']}' ~/'{worker['WORK_DIR']}' -path '*serve*' -name '*.log' | "
         'while read -r f; do echo "--- $f"; tail -c 3000 "$f"; done'
     )
     return "\n".join([*desktop, h.site_shell(worker, HOST, script, check=False)])
