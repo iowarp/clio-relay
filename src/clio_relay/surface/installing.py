@@ -25,7 +25,8 @@ Either refusal turns the operation back into asks instead of a failure:
   with the answers in a job (``recheck``, ``ppl install +check +submit``), and
   the run goes ahead when that job finds the software all there, or relay asks
   to install what it finds missing. When JARVIS has no record to answer from
-  (``install_unchecked``), relay asks nothing and runs that check job at once;
+  (``install_unchecked``), relay plans that check job and asks for spend
+  approval when the site's spend policy requires it, then submits the check job;
   if the light check still finds no record after a job ended, the operation
   fails with JARVIS's reason rather than loop. Where checks and builds run is
   the site's answer to JARVIS's ``install_placement`` question, relayed like the
@@ -245,7 +246,7 @@ async def ask_install(
             plan = await _plan_install(service, site, record, state, report, recheck=True)
             if plan is not None:
                 state["plan"] = plan
-            if not _check_on_login(report) and site.spend.needs_approval(_planned_node_hours(plan)):
+            if site.spend.needs_approval(_planned_node_hours(plan)):
                 package = _what(job_of(record))
                 runs = record.kind != "install"
                 if plan is not None:
@@ -451,11 +452,18 @@ def _hold(
     return record
 
 
-def _check_on_login(report: dict[str, Any]) -> bool:
-    """Return whether JARVIS placed the software check on the login host."""
+def _build_on_login(report: dict[str, Any]) -> bool:
+    """Return whether JARVIS routes a build to the login host (same rule as ``route()``)."""
     placement = report.get("placement")
-    check = cast(dict[str, Any], placement).get("check") if isinstance(placement, dict) else None
-    return isinstance(check, dict) and cast(dict[str, Any], check).get("choice") == "login_limited"
+    if not isinstance(placement, dict):
+        return False
+    placement_map = cast(dict[str, Any], placement)
+    build = placement_map.get("build")
+    if not isinstance(build, dict) or cast(dict[str, Any], build).get("choice") != "login_limited":
+        return False
+    evidence = placement_map.get("evidence")
+    limits = cast(dict[str, Any], evidence).get("limits") if isinstance(evidence, dict) else None
+    return not (isinstance(limits, dict) and cast(dict[str, Any], limits).get("defer"))
 
 
 def _planned_node_hours(plan: dict[str, Any] | None) -> float | None:
@@ -498,16 +506,8 @@ async def _plan_install(
     recheck: bool = False,
 ) -> dict[str, Any] | None:
     """Plan the install or check job before asking approval, so the card shows its real shape."""
-    if recheck:
-        if _check_on_login(report):
-            return None
-    else:
-        placement = report.get("placement")
-        build = (
-            cast(dict[str, Any], placement).get("build") if isinstance(placement, dict) else None
-        )
-        if isinstance(build, dict) and cast(dict[str, Any], build).get("choice") == "login_limited":
-            return None
+    if not recheck and _build_on_login(report):
+        return None
     try:
         adapter = service.adapter_named(site, record.adapter)
         job = await service.guard.prepare(
@@ -588,7 +588,9 @@ async def start_install(
             OperationState.FAILED,
             Refusal(RefusalReason.INSTALL_FAILED, f"starting the install failed: {exc}"),
         )
-    submitted_plan = _handle_plan(handle)
+    submitted_plan = _handle_plan(handle) or (
+        cast(dict[str, Any], approved_plan) if isinstance(approved_plan, dict) else None
+    )
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
         state = {

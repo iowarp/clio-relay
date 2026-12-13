@@ -6,14 +6,12 @@ Relay copies it to the site and runs it with :func:`clio_relay.jarvis_submit.sit
 from __future__ import annotations
 
 from clio_relay.jarvis_site import DIGEST_FUNCTIONS, INSTALL_FUNCTIONS, REQUIREMENTS_FUNCTIONS
-from clio_relay.site.graph import CORES_PY, CORES_STEP, INSTALL_CORES_PY, INSTALL_CORES_STEP
+from clio_relay.site.graph import CORES_PY, CORES_STEP
 from clio_relay.site.graph import GRAPH_LOOKUP as GRAPH_LOOKUP
 
 SITE_SCRIPT = (
     "set -eu\nCORES_PY='"
     + CORES_PY
-    + "'\nINSTALL_CORES_PY='"
-    + INSTALL_CORES_PY
     + "'\n"
     + r"""mode=$1 jarvis=$2 execution=$3 steps=$4
 shift 4
@@ -194,7 +192,6 @@ case ${py##*/} in python*) [ -x "$py" ] || py= ;; *) py= ;; esac
 export JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1
 """
     + CORES_STEP
-    + INSTALL_CORES_STEP
     + r"""# Each step runs only as reviewed: its digest in the root now is the one the person saw.
 for step in $(printf '%s' "$steps" | tr , ' '); do
   name=${step%@*} digest=${step##*@}

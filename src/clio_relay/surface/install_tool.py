@@ -63,12 +63,13 @@ def install_tool(relay: RelayServer) -> Tool:
         ] = 20,
     ) -> ToolResult | InputRequiredToolResult:
         """Install a package's software (or a pipeline's) on a site ahead of a
-        run, and run nothing. JARVIS checks what the site has; when something is
-        missing, relay asks the person to approve the install and any choice JARVIS
-        needs, then JARVIS builds it as a job on the site's compute nodes and checks
-        again. A site not set up gets its JARVIS root first (jarvis-cd and the site's
-        packages), after a yes. The
-        operation completes with what is installed; describe(job=...) observes it."""
+        run, and run nothing. Installing may submit two separate compute jobs:
+        first a light dependency check (one core, builds nothing) when the login
+        node cannot check what is installed, then the build itself (one whole
+        node) if software is missing. Each submission is planned, shown, and
+        approved separately. A site not set up gets its JARVIS root first
+        (jarvis-cd and the site's packages), after a yes. The operation completes
+        with what is installed; describe(job=...) observes it."""
         spec = None
         if package is not None or packages:
             try:

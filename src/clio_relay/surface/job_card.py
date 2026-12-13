@@ -355,6 +355,23 @@ def _planned(
     held = state in ("running", "starting")
     lines = _lines(record, state)
     found: list[dict[str, Any]] = []
+    install_job = (
+        cast(dict[str, Any], plan.get("install_job"))
+        if isinstance(plan.get("install_job"), dict)
+        else {}
+    )
+    is_install_action = plan.get("action") in ("install", "install_check")
+    install_exclusive = install_job.get("exclusive") is True
+    install_cores = (
+        None
+        if install_exclusive
+        else (install_job.get("cpus_per_task") or install_job.get("ntasks"))
+    )
+    install_label = (
+        "Dependency check"
+        if plan.get("action") == "install_check"
+        else ("Build" if install_exclusive else "Install")
+    )
     for item in cast(list[dict[str, Any]], plan.get("components") or []):
         nodes = item.get("nodes")
         line = lines.get(str(item.get("id"))) if state != "planned" else None
@@ -367,56 +384,52 @@ def _planned(
             current = state
         hosts = cast(list[str], (line or {}).get("hosts") or [])
         allocated = len(hosts) if hosts else (nodes or 0) if held else 0
-        label = _component_label(item, titles)
-        found.append(
-            {
-                "id": item.get("id"),
-                "label": label,
-                "package": item.get("package"),
-                "role": jarvis_plan.role(plan, item),
-                "nodes": nodes,
-                "ranks": item.get("ranks"),
-                "host_slice": item.get("host_slice"),
-                "node_range": item.get("node_range"),
-                "state": current,
-                "nodes_allocated": allocated,
-                "nodes_running": allocated if current == "running" else 0,
-                "hosts": hosts,
-                "reason": (line or {}).get("reason"),
-            }
-        )
-    if plan.get("action") == "install" and not any(item.get("nodes") for item in found):
-        nodes = plan.get("nodes") or 1
-        install_job = (
-            cast(dict[str, Any], plan.get("install_job"))
-            if isinstance(plan.get("install_job"), dict)
-            else {}
-        )
-        sized = (
-            cast(dict[str, Any], plan.get("slurm_cpus"))
-            if isinstance(plan.get("slurm_cpus"), dict)
-            else {}
-        )
-        cores = sized.get("cores_per_rank") or install_job.get("cpus_per_task")
+        is_jarvis_install = is_install_action and item.get("package") == "jarvis.install"
+        label = install_label if is_jarvis_install else _component_label(item, titles)
+        entry: dict[str, Any] = {
+            "id": item.get("id"),
+            "label": label,
+            "package": item.get("package"),
+            "role": jarvis_plan.role(plan, item),
+            "nodes": nodes,
+            "ranks": item.get("ranks"),
+            "host_slice": item.get("host_slice"),
+            "node_range": item.get("node_range"),
+            "state": current,
+            "nodes_allocated": allocated,
+            "nodes_running": allocated if current == "running" else 0,
+            "hosts": hosts,
+            "reason": (line or {}).get("reason"),
+        }
+        if is_jarvis_install:
+            if install_cores is not None:
+                entry["cores"] = install_cores
+            if install_exclusive:
+                entry["exclusive"] = True
+        found.append(entry)
+    if is_install_action and not any(item.get("nodes") for item in found):
+        nodes = install_job.get("nodes") or plan.get("nodes") or 1
         allocated = nodes if held else 0
-        found = [
-            {
-                "id": "install",
-                "label": "Install",
-                "package": None,
-                "role": "compute",
-                "nodes": nodes,
-                "ranks": 1,
-                "cores": cores,
-                "host_slice": None,
-                "node_range": None,
-                "state": state,
-                "nodes_allocated": allocated,
-                "nodes_running": allocated if state == "running" else 0,
-                "hosts": [],
-                "reason": None,
-            }
-        ]
+        fallback: dict[str, Any] = {
+            "id": "install",
+            "label": install_label,
+            "package": None,
+            "role": "install",
+            "nodes": nodes,
+            "ranks": install_job.get("ntasks") or 1,
+            "host_slice": None,
+            "node_range": None,
+            "state": state,
+            "nodes_allocated": allocated,
+            "nodes_running": allocated if state == "running" else 0,
+            "hosts": [],
+            "reason": None,
+        }
+        if install_cores is not None:
+            fallback["cores"] = install_cores
+        if install_exclusive:
+            fallback["exclusive"] = True
+        found = [fallback]
     return found
 
 
@@ -600,7 +613,11 @@ def _label(service: RelayService, record: OperationRecord) -> str | None:
     else:
         names = [person_name(step.name, titles) for step in job.steps()] if job else []
     names = list(dict.fromkeys(name for name in names if name))
-    return f"Install {', '.join(names)}" if names else None
+    if not names:
+        return None
+    plan = _plan(record) or {}
+    verb = "Check" if plan.get("action") == "install_check" else "Install"
+    return f"{verb} {', '.join(names)}"
 
 
 def _checkpoint(record: OperationRecord) -> dict[str, Any] | None:

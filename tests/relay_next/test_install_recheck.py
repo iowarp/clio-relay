@@ -17,7 +17,7 @@ import asyncio
 import shlex
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -284,14 +284,13 @@ def test_recheck_asks_spend_approval_when_site_always_asks(
     relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     planned = {
-        "action": "install",
+        "action": "install_check",
         "scheduler": "slurm",
         "partition": "compute",
         "nodes": 1,
         "time": "00:30:00",
         "time_limit_s": 1800,
-        "install_job": {"nodes": 1, "ntasks": 1, "cpus_per_task": 40, "exclusive": True},
-        "slurm_cpus": {"cores_per_rank": 20, "cpus_per_task": 40},
+        "install_job": {"nodes": 1, "ntasks": 1, "partition": "compute", "time": "00:30:00"},
     }
 
     async def plan_install(
@@ -311,13 +310,61 @@ def test_recheck_asks_spend_approval_when_site_always_asks(
         assert _kinds(service, operation_id) == ["approve"]
         assert site.calls == ["check"]
         (approval,) = service.outstanding(record)
-        assert "1 node, 20 cores, on compute, up to 00:30:00" in ask_text(approval)
-        card = (approval.meta or {}).get("job")
-        assert isinstance(card, dict)
+        text = ask_text(approval)
+        assert "1 core, on compute, up to 00:30:00" in text
+        assert "builds nothing" in text
+        assert "build follows as its own job" in text
+        raw_card = (approval.meta or {}).get("job")
+        assert isinstance(raw_card, dict)
+        card = cast(dict[str, Any], raw_card)
+        assert isinstance(card["label"], str) and card["label"].startswith("Check ")
         assert card["partition"] == "compute"
         assert card["time_limit_s"] == 1800
-        assert card["components"][0]["nodes"] == 1
-        assert card["components"][0]["cores"] == 20
+        comp = cast(dict[str, Any], card["components"][0])
+        assert comp["label"] == "Dependency check"
+        assert comp["nodes"] == 1
+        assert comp["cores"] == 1
+        assert "exclusive" not in comp
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_recheck_still_asks_spend_when_report_says_check_login_limited(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planned = {
+        "action": "install_check",
+        "scheduler": "slurm",
+        "partition": "compute",
+        "nodes": 1,
+        "time": "00:30:00",
+        "time_limit_s": 1800,
+        "install_job": {"nodes": 1, "ntasks": 1, "partition": "compute", "time": "00:30:00"},
+    }
+
+    async def plan_install(
+        self: FixtureAdapter, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any]:
+        return planned
+
+    async def install_check(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
+        site.calls.append("check")
+        report = _report("unchecked", [UNCHECKED])
+        report["placement"] = {"check": {"choice": "login_limited"}}
+        raise jarvis_report.install_needed(report, site="fx")
+
+    monkeypatch.setattr(FixtureAdapter, "plan_install", plan_install)
+    monkeypatch.setattr(FixtureAdapter, "install_check", install_check)
+
+    async def scenario() -> None:
+        add_site(relay_paths, spend="always")
+        service = RelayService(relay_paths)
+        operation_id = (await install_op.start(service, "fx", XCOMPACT)).operation_id
+        record = service.operation(operation_id)
+        assert record.state == OperationState.AWAITING_INPUT
+        assert _kinds(service, operation_id) == ["approve"]
+        assert site.calls == ["check"]
         await service.close()
 
     asyncio.run(scenario())
