@@ -97,7 +97,7 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec, canonical_digest
 from clio_relay.site import pricing
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface import install_logs, job_card, last_known, queue_switch
+from clio_relay.surface import install_logs, job_card, last_known, queue_switch, submitted_jobs
 from clio_relay.surface.install_share import CHOICE_FIELD as CHOICE_FIELD
 from clio_relay.surface.install_share import JARVIS_KIND as JARVIS_KIND
 from clio_relay.surface.install_share import (
@@ -655,6 +655,9 @@ async def start_install(
         if isinstance(state.get("charge"), dict):
             extra["charge"] = state["charge"]
         record.result = {**(record.result or {}), **extra}
+        checking = bool(state.get("recheck"))
+        submitted_jobs.submitted(record, handle, "check" if checking else "install")
+        submitted_jobs.label(record, handle, job_card.job_label(service, record, check=checking))
         cancelled = record.state.final
         record.move(OperationState.QUEUED, message)
         service.operations.put(operation_id, record)
@@ -776,6 +779,7 @@ async def refresh_install(
             result.pop(key, None)
         last_known.keep_site_link(result, adapter)
         record.result = result
+        submitted_jobs.seen(record, handle, status)
         if status.state == JobState.RUNNING:
             running = "the install job is running"
             if built_here(handle) is not None:
@@ -826,6 +830,7 @@ async def _job_done(
 ) -> OperationRecord:
     """Move an ended install job on. The caller holds the submit lease."""
     tail, offset, state = seen
+    submitted_jobs.keep_end(service, operation_id, job[1], status)
     _keep_logs(service, operation_id, await install_windows(*job, status))
     if status.state != JobState.COMPLETED:
         return await _ended(service, operation_id, status, job, tail or state.get("log_tail"))

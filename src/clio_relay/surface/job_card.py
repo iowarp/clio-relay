@@ -60,7 +60,7 @@ from clio_relay.jobs import declines, endings
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name, step_software
-from clio_relay.surface import last_known
+from clio_relay.surface import last_known, submitted_jobs
 from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
 from clio_relay.surface.guarding import cost_text
@@ -675,12 +675,13 @@ def _installed_what(item: dict[str, Any], titles: dict[str, str]) -> str:
     return spec or person_name(str(item.get("package") or ""), titles)
 
 
-def _label(service: RelayService, record: OperationRecord) -> str | None:
+def job_label(service: RelayService, record: OperationRecord, *, check: bool = False) -> str | None:
     """What an install job is called: "Install" and what it installs.
 
     Once JARVIS's check has reported, that is the spec of each package it builds
     (a Spack spec's root, such as ``lammps@20240829.1``); before, or when the site
-    already has every one, the packages the install names.
+    already has every one, the packages the install names. A check job
+    (``check``, or a plan whose action is the check) reads "Check" instead.
     """
     if record.kind != "install":
         return None
@@ -701,7 +702,7 @@ def _label(service: RelayService, record: OperationRecord) -> str | None:
     if not names:
         return None
     plan = _plan(record) or {}
-    verb = "Check" if plan.get("action") == "install_check" else "Install"
+    verb = "Check" if check or plan.get("action") == "install_check" else "Install"
     return f"{verb} {', '.join(names)}"
 
 
@@ -872,12 +873,12 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     )
     ordered = _in_flow_order(components, couplings)
     nodes, cores, exclusive = _shape(plan, job, charge, ordered)
-    return {
+    card: dict[str, Any] = {
         "version": VERSION,
         "operation_id": record.operation_id,
         "resource": job_uri(record.operation_id),
         "kind": record.kind,
-        "label": _label(service, record),
+        "label": job_label(service, record),
         "software": software,
         "job_id": job_id,
         "revision": int(record.last_change.timestamp() * 1000),
@@ -928,6 +929,8 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "settled_at_launch": jarvis_plan.advisories(plan, facts, settled=True),
         "script": plan.get("script"),
     }
+    card["jobs"] = submitted_jobs.cards(record, str(site.get("label") or record.site), card)
+    return card
 
 
 def _seconds(value: object) -> int | None:
@@ -1021,6 +1024,7 @@ def command_snapshot(
         "advisories": [],
         "settled_at_launch": [],
         "script": None,
+        "jobs": [],
     }
 
 

@@ -290,6 +290,18 @@ says it in words, and `host` names a compute node. `health.clock` does the same
 for the health's `since`, and relay's own request times in a sentence read "on
 this computer's clock".
 
+An operation can submit several scheduler jobs: JARVIS's check job, then a
+build job, then its own run or service. The card's `job_id` names the one it
+follows now, and `jobs` lists every one it submitted, oldest first, so a check
+that ended stays on the card after the operation moves on to its next phase.
+Each entry has `job_id`, `kind` (`check`, `install`, `run` or `service`),
+`label`, `phase`, `outcome` (`succeeded`, `needs_decision`, `failed` or
+`cancelled` once it ended), `exit_code`, `native_state`, `submitted_at`,
+`started_at`, `ended_at` with their `clocks`, the install `log`, and `current`
+for the one `job_id` names. The operation record keeps the check and install
+jobs in its `jobs` list; relay appends each one when it submits it and changes
+it only with what it sees of that job.
+
 What relay did with the caller's other running services when a job was
 submitted (ended or kept them, as the person chose) is said once, in the
 submit's reply; a later describe, wait or cancel of that job does not repeat
