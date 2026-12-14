@@ -70,15 +70,16 @@ class SubmittedJob(BaseModel):
     The operation follows one job at a time and moves on to the next, so each job
     keeps its record here: appended when relay submits it, changed only by what
     relay sees of that same job, never by the operation's next phase.
-    ``submitted_at`` is this computer's clock; ``started_at`` and ``ended_at`` are
-    the scheduler's, except an ``ended_at`` with ``ended_clock`` ``here``, when the
-    site gave no end time and relay saw the end then.
+    ``submitted_at`` is this computer's clock. ``started_at`` and ``ended_at`` are
+    always on one clock, ``clock``, so their difference is the job's duration.
     """
 
     job_id: str | None
     kind: SubmittedKind
     label: str | None = None
     state: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
+    """``completed`` for a job that ran to its end, including a JARVIS check that ended
+    needing a decision (exit 3): ``outcome`` says how, ``native_state`` what the site says."""
     outcome: str | None = None
     """For an ended job: ``succeeded``, ``needs_decision``, ``failed`` or ``cancelled``."""
     exit_code: int | None = None
@@ -86,7 +87,11 @@ class SubmittedJob(BaseModel):
     submitted_at: datetime = Field(default_factory=utc_now)
     started_at: datetime | None = None
     ended_at: datetime | None = None
-    ended_clock: Literal["scheduler", "here"] | None = None
+    clock: Literal["scheduler", "here"] | None = None
+    """Whose clock ``started_at`` and ``ended_at`` are both on: the scheduler's, as the
+    site recorded both times, else this computer's, as relay saw the job start and end."""
+    running_seen_at: datetime | None = None
+    """When relay first saw the job running, on this computer's clock."""
     log: str | None = None
 
 

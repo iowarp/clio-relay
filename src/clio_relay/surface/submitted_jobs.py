@@ -11,13 +11,13 @@ of them, and the operation's own job after them, as its ``jobs``.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from clio_relay import jarvis_submit
-from clio_relay.jobs.handles import JobHandle, JobState, JobStatus
+from clio_relay.jobs.handles import JobHandle, JobState, JobStatus, utc_now
 from clio_relay.jobs.records import OperationRecord, SubmittedJob, SubmittedKind
 from clio_relay.surface import install_logs
-from clio_relay.surface.card_clocks import clocks
+from clio_relay.surface.card_clocks import clocks, one_clock
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -46,29 +46,43 @@ def label(record: OperationRecord, handle: JobHandle, text: str | None) -> None:
 
 
 def seen(record: OperationRecord, handle: JobHandle, status: JobStatus) -> None:
-    """Record what a look at the open job found: queued or running, and when it started."""
+    """Record what a look at the open job found: queued or running, and when it started.
+
+    A running job starts at the scheduler's start when the site gives one, else when
+    relay first saw it running.
+    """
     entry = _entry(record, handle)
     if entry is None or status.state.final:
         return
     entry.state = "running" if status.state == JobState.RUNNING else "queued"
     entry.native_state = status.native_state or entry.native_state
-    entry.started_at = status.started_at or entry.started_at
+    if status.state == JobState.RUNNING and entry.running_seen_at is None:
+        entry.running_seen_at = utc_now()
+    if status.started_at is not None:
+        entry.started_at, entry.clock = status.started_at, "scheduler"
+    elif entry.clock != "scheduler" and entry.running_seen_at is not None:
+        entry.started_at, entry.clock = entry.running_seen_at, "here"
 
 
 def ended(record: OperationRecord, handle: JobHandle, status: JobStatus) -> None:
-    """Record the job's end: its state, exit code, outcome and when it ended."""
+    """Record the job's end: its state, exit code, outcome, and when it started and ended.
+
+    Both times come from one clock: the scheduler's when the site recorded both, else
+    this computer's, when relay first saw the job running and when it saw the end.
+    """
     entry = _entry(record, handle)
     if entry is None or not status.state.final:
         return
-    entry.state = _ENDED[status.state]
+    entry.outcome = _outcome(status)
+    # A check that ends needing a decision did its job, whatever the site calls it.
+    entry.state = "completed" if entry.outcome == "needs_decision" else _ENDED[status.state]
     entry.exit_code = status.exit_code
     entry.native_state = status.native_state or entry.native_state
-    entry.started_at = status.started_at or entry.started_at
-    entry.outcome = _outcome(status)
-    if status.ended_at is not None:
-        entry.ended_at, entry.ended_clock = status.ended_at, "scheduler"
+    began = status.started_at or (entry.started_at if entry.clock == "scheduler" else None)
+    if began is not None and status.ended_at is not None:
+        entry.started_at, entry.ended_at, entry.clock = began, status.ended_at, "scheduler"
     else:
-        entry.ended_at, entry.ended_clock = status.observed_at, "here"
+        entry.started_at, entry.ended_at, entry.clock = entry.running_seen_at, utc_now(), "here"
 
 
 def keep_end(
@@ -91,8 +105,7 @@ def cards(record: OperationRecord, site_label: str, own: dict[str, Any]) -> list
     found = [_card(entry, site_label, ended=record.state.final) for entry in record.jobs]
     known = {entry.job_id for entry in record.jobs if entry.job_id}
     if record.handle is not None and record.handle.native_id not in known:
-        raw = own.get("clocks")
-        times = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        began, finished, clock = one_clock(record)
         found.append(
             {
                 "job_id": record.handle.native_id,
@@ -103,9 +116,11 @@ def cards(record: OperationRecord, site_label: str, own: dict[str, Any]) -> list
                 "exit_code": record.exit_code,
                 "native_state": (record.result or {}).get("native_state"),
                 "submitted_at": _submitted_at(record),
-                "started_at": own.get("started_at"),
-                "ended_at": own.get("ended_at"),
-                "clocks": {k: v for k, v in times.items() if k in ("started_at", "ended_at")},
+                "started_at": began.isoformat() if began else None,
+                "ended_at": finished.isoformat() if finished else None,
+                "clocks": clocks(
+                    site_label, {"started_at": (began, clock), "ended_at": (finished, clock)}
+                ),
                 "log": None,
             }
         )
@@ -131,8 +146,8 @@ def _card(entry: SubmittedJob, site_label: str, *, ended: bool) -> dict[str, Any
             site_label,
             {
                 "submitted_at": (entry.submitted_at, ("here", None)),
-                "started_at": (entry.started_at, ("scheduler", None)),
-                "ended_at": (entry.ended_at, (entry.ended_clock, None)),
+                "started_at": (entry.started_at, (entry.clock, None)),
+                "ended_at": (entry.ended_at, (entry.clock, None)),
             },
         ),
         "log": entry.log,

@@ -54,8 +54,14 @@ def started_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
     if inside:
         at, host = min(inside, key=lambda item: item[0])
         return at, ("compute_node", host if isinstance(host, str) and host else None)
+    running = _running_here(record)
+    return running, ("here" if running else None, None)
+
+
+def _running_here(record: OperationRecord) -> datetime | None:
+    """The start of relay's latest running stretch, after any install job or requeue."""
     if record.handle is None:
-        return None, (None, None)
+        return None
     running: datetime | None = None
     for change in record.history:
         if change.state == OperationState.RUNNING:
@@ -63,7 +69,7 @@ def started_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
         elif not change.state.final:
             # Waiting again (an install job before it, a requeue): a later stretch counts.
             running = None
-    return running, ("here" if running else None, None)
+    return running
 
 
 def ended_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
@@ -90,8 +96,27 @@ def ended_on(record: OperationRecord) -> tuple[datetime | None, Clock]:
     if terminal:
         at, host = max(terminal, key=lambda item: item[0])
         return at, ("compute_node", host if isinstance(host, str) and host else None)
-    fallback = record.history[-1].at if record.history else None
+    fallback = _ended_here(record)
     return fallback, ("here" if fallback else None, None)
+
+
+def _ended_here(record: OperationRecord) -> datetime | None:
+    """When relay recorded the final state."""
+    return record.history[-1].at if record.history and record.state.final else None
+
+
+def one_clock(record: OperationRecord) -> tuple[datetime | None, datetime | None, Clock]:
+    """When the job started and ended, both read on one clock, and that clock.
+
+    The site's two times when one clock wrote both (:func:`started_on`,
+    :func:`ended_on`), else relay's own for both (``here``), so their difference is
+    the job's duration.
+    """
+    began, began_on = started_on(record)
+    ended, ended_clock = ended_on(record)
+    if began is None or ended is None or began_on == ended_clock:
+        return began, ended, began_on if ended is None else ended_clock
+    return _running_here(record), _ended_here(record), ("here", None)
 
 
 def clock_of(site_label: str, clock: Clock) -> dict[str, str] | None:
