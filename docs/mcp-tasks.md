@@ -200,7 +200,17 @@ port), `down` (a connection cannot reach the site's end; `event` says since when
 and in the link's own words) or `starting`, and `since` is when that state
 began. Relay writes it the moment the forward sees the change and announces
 `relay://jobs/{operation_id}`, so the person and the agent see a drop at once,
-not at the next look. Any other job's `link` is null.
+not at the next look. A service's `link` also carries `endpoint_note`, its
+endpoint's own line, and `rebinds`, how many times relay bound its desktop port
+again.
+
+Every other live job's card carries the link that carries relay's calls to its
+site, as of relay's last look at the job (every 30 s while it runs): the same
+keys, with `endpoint_note` and `rebinds` null. A failed look records the link as
+it stands then; when relay has let the link go, the last one shows `down` from
+that look, so the card never keeps an `up` an earlier look saw. A site
+with no held link (ssh opens a connection per call) and an ended job have a
+null `link`.
 
 A viewer follows that resource and keeps its tab:
 

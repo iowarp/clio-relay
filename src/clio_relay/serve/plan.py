@@ -202,6 +202,7 @@ class ServePlan(BaseModel):
             connect_command=connect_command,
             note=note,
             link=link,
+            rebinds=self.rebinds,
         )
 
     def service_env(self) -> dict[str, str]:

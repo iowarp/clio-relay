@@ -93,6 +93,8 @@ async def test_serve_forward_comes_back_and_stop_ends_it(
         assert h.endpoint_port(view) == port, view
         text = await h.call_text(client, "describe", {"job": service})
         assert "bound again" in text, text
+        link = (await h.card(client, service))["link"]
+        assert link["rebinds"] >= 1 and "bound again" in link["endpoint_note"], link
 
         h.accepted(await call(client, "serve", {"stop": service, "wait_s": 60}), "stop")
         ended = await h.wait_state(client, service, h.FINAL_STATES, timeout_s=300)

@@ -880,7 +880,7 @@ class RelayService:
         except Exception as exc:
             # One failed look is not the job's end; it stays open and says why.
             logger.warning("observing %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, exc, "job")
+            return self.observation_failed(operation_id, exc, "job", adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status)
         return await queue_switch.consider(self, operation_id, adapter, handle, "job")
@@ -919,19 +919,28 @@ class RelayService:
             ):
                 return self.finish(operation_id, OperationState.FAILED, refusal)
             logger.warning("observing service %s: %s", operation_id, refusal.message)
-            return self.observation_failed(operation_id, refusal)
+            return self.observation_failed(operation_id, refusal, adapter=adapter)
         except Exception as exc:
             # One failed look is not the service's end; it stays open and says why.
             logger.warning("observing service %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, exc)
+            return self.observation_failed(operation_id, exc, adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status, endpoint)
         return await queue_switch.consider(self, operation_id, adapter, record.handle, "job")
 
     def observation_failed(
-        self, operation_id: str, error: Exception | str, what: str = "service"
+        self,
+        operation_id: str,
+        error: Exception | str,
+        what: str = "service",
+        *,
+        adapter: object = None,
     ) -> OperationRecord:
-        """Record a failed look: the job stays as relay last saw it, marked last known."""
+        """Record a failed look: the job stays as relay last saw it, marked last known.
+
+        The site's link is recorded as it stands now, so the card never shows a link
+        an earlier look saw up.
+        """
         reason, why = last_known.failure(error)
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
@@ -942,6 +951,7 @@ class RelayService:
                 result.setdefault(OBSERVATION_FAILING_SINCE, result[last_known.FAILED_AT])
                 result[last_known.REASON] = reason
                 result[last_known.WHY] = why
+                last_known.keep_site_link(result, adapter, error)
                 record.result = result
                 self.operations.put(operation_id, record)
             return record
@@ -1017,6 +1027,7 @@ class RelayService:
             result["native_state"] = status.native_state
             for key in last_known.KEYS:
                 result.pop(key, None)
+            last_known.keep_site_link(result, adapter)
             if status.progress is not None:
                 result["progress"] = status.progress.model_dump(mode="json")
             if status.control is not None:

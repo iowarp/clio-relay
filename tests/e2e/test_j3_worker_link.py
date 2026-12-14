@@ -231,12 +231,23 @@ async def test_link_drop_is_last_known_then_recovers(
             assert run is not None, started
             left.append(("run", "cancel", run))
             await h.wait_state(client, run, ("running",))
+
+            # A run's card carries the link its site's calls go through, not only a serve's.
+            async def run_link() -> dict[str, Any] | None:
+                link = cast(dict[str, Any] | None, (await h.card(client, run)).get("link"))
+                return link if link and link.get("state") == "up" else None
+
+            linked = await h.until(run_link, what="the run card to carry its link", timeout_s=120)
+            assert linked["requested"] == "stcp", linked
+            assert linked["endpoint_note"] is None and linked["rebinds"] is None, linked
             token = h.new_token("j3")
             service, port = await h.serve_ready(client, SITE, h.service_spec(token))
             left.append(("serve", "stop", service))
             assert h.fetch(port) == token
             served = await h.card(client, service)
             assert served["link"]["state"] == "up", served["link"]
+            assert served["link"]["rebinds"] == 0, served["link"]
+            assert "endpoint_note" in served["link"], served["link"]
 
             with h.rendezvous_down() as bring_back:
                 # The card the host follows says the link is not up, without being asked.

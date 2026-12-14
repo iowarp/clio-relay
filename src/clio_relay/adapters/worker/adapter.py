@@ -104,6 +104,7 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
 
     from clio_relay.adapters.worker.link import WorkerConnection
+    from clio_relay.links import LinkPath
 
 WORKER_LINK_FILE = "worker-link.json"
 WORKER_KEY_FILE = "worker-key"
@@ -356,6 +357,18 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if self.config.ssh_config_file:
             argv += ["-F", str(Path(self.config.ssh_config_file).expanduser())]
         return [*argv, self.config.ssh_profile]
+
+    def held_link_path(self) -> LinkPath | None:
+        """Return the held link's path as it stands now, asking the site nothing.
+
+        None before the first sign-in, or while this relay holds no link to the worker.
+        """
+        link = self.load_link()
+        if link is None:
+            return None
+        with shared.lock:
+            held = shared.connections.get(self._connection_key(link))
+        return held.path() if held is not None else None
 
     def serve_link(self) -> ServeLink | None:
         """Return the worker link's rendezvous and site frpc, for a service here.
