@@ -225,6 +225,12 @@ async def test_local_site_journey(tmp_path: Path) -> None:
         assert ran.get("exit_code") == 0 and ran.get("timed_out") is False, ran
         assert Path(ran["stdout"].strip()).resolve() == work.resolve(), ran
         assert "[exit 0]" in text, text
+        # echo is a cmd builtin on Windows, no program: it runs there as on POSIX.
+        said, _ = await _tool(
+            client, "exec", {"site": "here", "command": ["echo", "a & b", "50%", "(x)"]}
+        )
+        assert said.get("exit_code") == 0, said
+        assert said["stdout"].strip() == "a & b 50% (x)", said
 
         # A long job is cancelled, and its process is really gone.
         marker = tmp_path / "mine" / "long.pid"
