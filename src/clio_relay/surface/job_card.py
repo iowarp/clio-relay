@@ -260,6 +260,7 @@ def _charge_card(charge: Charge | None) -> dict[str, Any] | None:
         "exclusive": charge.exclusive,
         "cores_claimed": charge.cores_claimed,
         "cores_per_node": charge.cores_per_node,
+        "threads_per_node": charge.threads_per_node,
         "walltime_s": charge.walltime_s,
         "amount": charge.amount,
         "unit": charge.unit,

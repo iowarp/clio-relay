@@ -73,6 +73,21 @@ def _shared_where(charge: Charge) -> str:
     return where
 
 
+def node_cores_text(charge: Charge) -> str | None:
+    """Say what one node holds in the person's terms: ``20 cores`` or ``20 cores (40 threads)``.
+
+    None when the resource graph does not say the node's physical cores.
+    """
+    cores = charge.cores_per_node
+    if cores is None:
+        return None
+    threads = charge.threads_per_node
+    text = _plural(cores, "core")
+    if threads is not None and threads > cores:
+        text += f" ({threads} threads)"
+    return text
+
+
 def cost_text(charge: Charge) -> str | None:
     """Say a job's most use in words, phrased in what the job actually holds."""
     if charge.walltime_s is None:
@@ -93,7 +108,11 @@ def cost_text(charge: Charge) -> str | None:
         return None
     if charge.exclusive:
         nodes = "1 whole node" if charge.nodes == 1 else f"{charge.nodes} whole nodes"
-        return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
+        held = node_cores_text(charge)
+        if held is None:
+            return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
+        nodes += f" of {held}" if charge.nodes == 1 else f" of {held} each"
+        return f"up to {duration} on {nodes}, {node_hours_text(charge.node_hours)}"
     if charge.billing == "per_node" and charge.cores_claimed is not None:
         where = _shared_where(charge)
         source = charge.billing_source or "site resource graph"
@@ -203,6 +222,9 @@ def approval_message(
     is_exclusive = exclusive or charge.exclusive
     if is_exclusive:
         nodes += ", whole nodes (exclusive)"
+        held = node_cores_text(charge)
+        if held is not None:
+            nodes += f" of {held} each"
     if charge.walltime_s is None:
         walltime = "- Walltime: none set, so the scheduler's default limit applies"
     else:
