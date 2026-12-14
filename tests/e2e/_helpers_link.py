@@ -291,14 +291,15 @@ def fetch(port: int) -> str | None:
 
 
 def port_free(port: int) -> bool:
-    import socket
+    """Return whether nothing listens on loopback ``port``, read as relay reads it.
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
+    A plain bind is no such check on Linux: it is refused for about a minute while
+    a connection the forward closed first (it passes the page's close on) sits in
+    TIME_WAIT on the port, though nothing listens there and relay binds it again at once.
+    """
+    from clio_relay.serve.forward_exit import port_bound
+
+    return not port_bound(port)
 
 
 # --- processes on this computer ------------------------------------------------------
