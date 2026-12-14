@@ -78,6 +78,7 @@ from clio_relay.surface import (
     queue_switch,
     same_run,
     steps_view,
+    submitted_jobs,
 )
 from clio_relay.surface import confirm as confirm_card
 from clio_relay.surface import plan_card as job_plan
@@ -1098,6 +1099,7 @@ class RelayService:
             adapter = self.adapter_named(self.site(record.site), record.adapter)
             status = await adapter.cancel(install)
             if status.state.final:
+                submitted_jobs.keep_end(self, operation_id, install, status)
                 return self.finish(operation_id, OperationState.CANCELLED, None)
             return await installing.refresh_install(self, operation_id, adapter, install)
         if not started:

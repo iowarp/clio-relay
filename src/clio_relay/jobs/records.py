@@ -61,6 +61,35 @@ class StateChange(BaseModel):
     note: str | None = None
 
 
+SubmittedKind = Literal["check", "install"]
+
+
+class SubmittedJob(BaseModel):
+    """One scheduler job an operation submitted before its own: JARVIS's check or build.
+
+    The operation follows one job at a time and moves on to the next, so each job
+    keeps its record here: appended when relay submits it, changed only by what
+    relay sees of that same job, never by the operation's next phase.
+    ``submitted_at`` is this computer's clock; ``started_at`` and ``ended_at`` are
+    the scheduler's, except an ``ended_at`` with ``ended_clock`` ``here``, when the
+    site gave no end time and relay saw the end then.
+    """
+
+    job_id: str | None
+    kind: SubmittedKind
+    label: str | None = None
+    state: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
+    outcome: str | None = None
+    """For an ended job: ``succeeded``, ``needs_decision``, ``failed`` or ``cancelled``."""
+    exit_code: int | None = None
+    native_state: str | None = None
+    submitted_at: datetime = Field(default_factory=utc_now)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    ended_clock: Literal["scheduler", "here"] | None = None
+    log: str | None = None
+
+
 class OperationRecord(BaseModel):
     """The durable record of one ``run``, ``serve`` or ``files`` call."""
 
@@ -72,6 +101,8 @@ class OperationRecord(BaseModel):
     spec_digest: str
     input_digests: list[str] = Field(default_factory=list[str])
     handle: JobHandle | None = None
+    jobs: list[SubmittedJob] = Field(default_factory=list[SubmittedJob])
+    """The check and install jobs it submitted, oldest first; ``handle`` is the run's own."""
     state: OperationState
     history: list[StateChange] = Field(default_factory=list[StateChange])
     asks: list[str] = Field(default_factory=list[str])
