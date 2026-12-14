@@ -1025,7 +1025,7 @@ class RelayService:
             status = marked_status(record, status)
             record.outputs = status.outputs
             result["observed_at"] = status.observed_at.isoformat()
-            result["native_state"] = status.native_state
+            status.put_states(result)
             for key in last_known.KEYS:
                 result.pop(key, None)
             last_known.keep_site_link(result, adapter)

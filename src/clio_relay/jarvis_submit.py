@@ -1120,6 +1120,9 @@ def record_status(
     ``scheduler_end`` is JARVIS's ``metadata.scheduler_end``
     (``jarvis.scheduler.end.v1``): how the scheduler itself says a final job ended.
     Relay reads the scheduler only through JARVIS.
+
+    ``native_state`` is the scheduler's own word (:func:`scheduler_word`), None when
+    it said nothing; ``jarvis_state`` is JARVIS's execution state.
     """
     native = str(record.get("state") or "unknown")
     code = record.get("return_code")
@@ -1132,7 +1135,8 @@ def record_status(
     if native == "unknown" or native not in _STATES:
         return JobStatus(
             state=last if last is not None and not last.final else JobState.RUNNING,
-            native_state=native,
+            native_state=scheduler_word(metadata, final=False),
+            jarvis_state=native,
             message="jarvis can't see the scheduler's job right now",
             control=control,
             progress=progress,
@@ -1166,7 +1170,8 @@ def record_status(
     return JobStatus(
         state=state,
         exit_code=exit_code if state.final else None,
-        native_state=native,
+        native_state=scheduler_word(metadata, final=state.final),
+        jarvis_state=native,
         message=message,
         control=control,
         progress=progress,
@@ -1178,6 +1183,22 @@ def record_status(
         ended_at=scheduler_end_time(record) if state.final else None,
         scheduler_end=(_dict(metadata.get("scheduler_end")) or None) if state.final else None,
     )
+
+
+def scheduler_word(metadata: Mapping[str, Any], *, final: bool) -> str | None:
+    """What the scheduler itself calls the job, as JARVIS recorded it, or None.
+
+    An ended job reads ``metadata.scheduler_end.native_state`` (Slurm's ``CD``);
+    a live one reads what the queue last said (``metadata.scheduler_observation``
+    ``provider_state`` with ``basis: queue``, PSI/J's ``QUEUED`` or ``ACTIVE``).
+    Words JARVIS made itself (an exit code file's ``EXITED``) are not the scheduler's.
+    """
+    if final:
+        said = _dict(metadata.get("scheduler_end")).get("native_state")
+    else:
+        observed = _dict(metadata.get("scheduler_observation"))
+        said = observed.get("provider_state") if observed.get("basis") == "queue" else None
+    return str(said) if said else None
 
 
 def _stable_queue(queue: Mapping[str, Any]) -> dict[str, Any]:
