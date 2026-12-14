@@ -773,7 +773,7 @@ async def refresh_install(
         result["message"] = f"installing: {message}" if message else "installing"
         if status.progress is not None:
             result["progress"] = status.progress.model_dump(mode="json")
-        result["native_state"] = status.native_state
+        status.put_states(result)
         result["observed_at"] = status.observed_at.isoformat()
         for key in last_known.KEYS:
             result.pop(key, None)
@@ -904,7 +904,7 @@ async def _ended(
         or status.message
         or (
             f"the install job {words}"
-            if (words := state_words(status.native_state))
+            if (words := state_words(status.jarvis_state or status.native_state))
             else f"the install job ended {status.native_state or status.state.value}"
         )
     )

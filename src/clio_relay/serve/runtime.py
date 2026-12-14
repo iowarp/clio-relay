@@ -780,6 +780,8 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             result["observed_at"] = status.observed_at.isoformat()
             if status.native_state is not None:
                 result["native_state"] = status.native_state
+            if status.jarvis_state is not None:
+                result["jarvis_state"] = status.jarvis_state
             if status.message is not None:
                 result["message"] = status.message
             result["endpoint"] = public_endpoint(endpoint)

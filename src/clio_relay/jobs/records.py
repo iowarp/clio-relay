@@ -79,11 +79,15 @@ class SubmittedJob(BaseModel):
     label: str | None = None
     state: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
     """``completed`` for a job that ran to its end, including a JARVIS check that ended
-    needing a decision (exit 3): ``outcome`` says how, ``native_state`` what the site says."""
+    needing a decision (exit 3): ``outcome`` says how, ``native_state`` what the scheduler
+    says (Slurm's ``CD``) and ``jarvis_state`` what JARVIS says (``failed``)."""
     outcome: str | None = None
     """For an ended job: ``succeeded``, ``needs_decision``, ``failed`` or ``cancelled``."""
     exit_code: int | None = None
+    jarvis_state: str | None = None
+    """JARVIS's own execution state for the job, beside its ``exit_code``."""
     native_state: str | None = None
+    """The scheduler's own word for the job; None when it said nothing."""
     submitted_at: datetime = Field(default_factory=utc_now)
     started_at: datetime | None = None
     ended_at: datetime | None = None

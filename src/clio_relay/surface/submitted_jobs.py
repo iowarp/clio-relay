@@ -56,6 +56,7 @@ def seen(record: OperationRecord, handle: JobHandle, status: JobStatus) -> None:
         return
     entry.state = "running" if status.state == JobState.RUNNING else "queued"
     entry.native_state = status.native_state or entry.native_state
+    entry.jarvis_state = status.jarvis_state or entry.jarvis_state
     if status.state == JobState.RUNNING and entry.running_seen_at is None:
         entry.running_seen_at = utc_now()
     if status.started_at is not None:
@@ -77,7 +78,9 @@ def ended(record: OperationRecord, handle: JobHandle, status: JobStatus) -> None
     # A check that ends needing a decision did its job, whatever the site calls it.
     entry.state = "completed" if entry.outcome == "needs_decision" else _ENDED[status.state]
     entry.exit_code = status.exit_code
-    entry.native_state = status.native_state or entry.native_state
+    # The scheduler's own end word, or None: never a live word or JARVIS's state.
+    entry.native_state = status.native_state
+    entry.jarvis_state = status.jarvis_state
     began = status.started_at or (entry.started_at if entry.clock == "scheduler" else None)
     if began is not None and status.ended_at is not None:
         entry.started_at, entry.ended_at, entry.clock = began, status.ended_at, "scheduler"
@@ -114,6 +117,7 @@ def cards(record: OperationRecord, site_label: str, own: dict[str, Any]) -> list
                 "phase": own.get("phase"),
                 "outcome": own.get("outcome"),
                 "exit_code": record.exit_code,
+                "jarvis_state": (record.result or {}).get("jarvis_state"),
                 "native_state": (record.result or {}).get("native_state"),
                 "submitted_at": _submitted_at(record),
                 "started_at": began.isoformat() if began else None,
@@ -138,6 +142,7 @@ def _card(entry: SubmittedJob, site_label: str, *, ended: bool) -> dict[str, Any
         "phase": "ended" if final or ended else entry.state,
         "outcome": entry.outcome,
         "exit_code": entry.exit_code,
+        "jarvis_state": entry.jarvis_state,
         "native_state": entry.native_state,
         "submitted_at": entry.submitted_at.isoformat(),
         "started_at": entry.started_at.isoformat() if entry.started_at else None,

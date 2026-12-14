@@ -4,6 +4,12 @@
 
 ### Changed
 
+- A JARVIS job's `native_state` is now the scheduler's own word (Slurm's `CD`
+  once it ended, the queue's last word while it runs, null when the scheduler
+  said nothing), never JARVIS's. JARVIS's execution state has its own field,
+  `jarvis_state`, beside `exit_code`, on each `jobs` entry and on the
+  operation's result. A check that ends needing a decision reads `native_state`
+  `CD`, `jarvis_state` `failed` and `exit_code` 3.
 - Relay installs jarvis-cd `9f03f04c`. Every ended scheduler job's
   `metadata.scheduler_end` now carries the scheduler's own `ended_at` (Slurm's
   `EndTime` from `scontrol`), so a job entry reads both its start and end on the

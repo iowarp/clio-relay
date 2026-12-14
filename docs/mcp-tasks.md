@@ -296,11 +296,17 @@ follows now, and `jobs` lists every one it submitted, oldest first, so a check
 that ended stays on the card after the operation moves on to its next phase.
 Each entry has `job_id`, `kind` (`check`, `install`, `run` or `service`),
 `label`, `phase`, `outcome` (`succeeded`, `needs_decision`, `failed` or
-`cancelled` once it ended), `exit_code`, `native_state`, `submitted_at`,
-`started_at`, `ended_at` with their `clocks`, the install `log`, and `current`
-for the one `job_id` names. A check that ended needing a decision (JARVIS's
-exit 3) did its job: its outcome is `needs_decision`, its record's `state` is
-`completed`, and `native_state` keeps what the site said (`failed`). An entry's
+`cancelled` once it ended), `exit_code`, `jarvis_state`, `native_state`,
+`submitted_at`, `started_at`, `ended_at` with their `clocks`, the install `log`,
+and `current` for the one `job_id` names. `native_state` is the scheduler's own
+word for the job: once it ended, what the scheduler said at its end (Slurm's
+`CD`); while it runs, what the queue last said (PSI/J's `QUEUED` or `ACTIVE`);
+null when the scheduler said nothing. It is never JARVIS's word. `jarvis_state`
+is JARVIS's own execution state, beside `exit_code`. A check that ended needing
+a decision (JARVIS's exit 3) did its job: its outcome is `needs_decision`, its
+record's `state` is `completed`, `jarvis_state` is `failed` with `exit_code` 3,
+and `native_state` is what Slurm said (`CD`). An operation's result carries the
+same two fields for its own job. An entry's
 `started_at` and `ended_at` are always on one clock, so their difference is the
 job's duration: the scheduler's when the site recorded both, else this
 computer's for both (when relay first saw the job running, and when it saw it
