@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Relay installs jarvis-cd `9f03f04c`. Every ended scheduler job's
+  `metadata.scheduler_end` now carries the scheduler's own `ended_at` (Slurm's
+  `EndTime` from `scontrol`), so a job entry reads both its start and end on the
+  scheduler's clock.
 - Install approval now shows the exact job that will run. Relay plans the
   install job through the adapter's new `plan_install` before raising the ask,
   so the card carries the planned `JobSnapshot` (partition, nodes, cores, time
