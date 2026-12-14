@@ -237,3 +237,34 @@ async def test_a_refused_credential_takes_the_key_back_out(
     assert refused.value.reason == RefusalReason.SUBMIT_FAILED
     assert "no login" in refused.value.message
     assert not ssh.has_key(comment)
+
+
+async def test_slurm_partitions_become_logical_queues(
+    stub: TapisStub,
+    fx: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The system relay writes to Tapis for a Slurm host carries its partitions and limits."""
+    use_memory_keyring(monkeypatch)
+    await sign_in(stub)
+    site = "lq40-slurm"
+    adapter = _adapter(stub, site, tmp_path)
+    ssh = _ssh(fx, "fx-slurm")
+    limits = ssh.partition_limits()
+    partitions = list(limits)
+    assert partitions, "the Slurm fixture has partitions"
+    try:
+        registered = await register_host(adapter, ssh)
+        system = stub.state.systems[system_id(site)]
+        assert system["batchScheduler"] == "SLURM"
+        assert system["enableCmdPrefix"] is True
+        assert [item["name"] for item in system["batchLogicalQueues"]] == partitions
+        assert {
+            item["name"]: item.get("maxMinutes") for item in system["batchLogicalQueues"]
+        } == limits
+        assert registered.queues == partitions
+        assert (await adapter.describe()).facts["job_type"] == "BATCH"
+    finally:
+        removed = await unregister_host(adapter, ssh)
+    assert removed["key_line"] is True
