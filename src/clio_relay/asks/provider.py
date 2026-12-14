@@ -119,12 +119,17 @@ class RelayAskProvider:
         """Return relay's store: the keyring, or the private file in the config directory."""
         config_dir = self.paths().config_dir
         with self._lock:
+            made = self._store is None
             if self._store is None:
                 backend = self.context.settings.get("keyring")
                 self._store = TokenStore(
                     backend if isinstance(backend, str) else None, config_dir=config_dir
                 )
-            return self._store
+            store = self._store
+        if made:
+            # Adapters read typed secrets through identity.shared(): make it this store's.
+            self.identities()
+        return store
 
     def grants(self) -> GrantFiles:
         """Return the grant files the host keeps current."""

@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from clio_relay.adapters.base import SignInNeed
+from clio_relay.adapters.base import AdapterContext, SignInNeed
 from clio_relay.adapters.hooks import (
     Ask,
 )
 from clio_relay.asks.core import origin_ok
 from clio_relay.asks.pages import SECURITY_HEADERS
 from clio_relay.asks.provider import base_file, read_base
+from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface.service import RelayService
@@ -300,7 +302,10 @@ async def test_relays_own_page_is_stored_as_its_listen_address(relay_paths: Rela
 
 
 async def test_a_typed_secret_goes_to_the_keyring_only(
-    relay_paths: RelayPaths, caplog: pytest.LogCaptureFixture
+    relay_paths: RelayPaths,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     site = add_site(relay_paths)
@@ -316,6 +321,13 @@ async def test_a_typed_secret_goes_to_the_keyring_only(
     posted = submit(ask.listen_url, "secret", secret)
     assert posted.status_code == 200
     assert provider.token_store().secret("cloud-key") == secret
+    # The adapter reads it from the store the page wrote, not one its environment names.
+    monkeypatch.setenv("CLIO_RELAY_KEYRING", "file")
+    monkeypatch.setenv("CLIO_RELAY_CONFIG_DIR", str(tmp_path / "elsewhere"))
+    context = AdapterContext(
+        site_id=site.id, state_dir=tmp_path / "adapter", content=ContentStore(tmp_path)
+    )
+    assert context.secret("cloud-key") == secret
     assert _state(service, ask.ask_id).completed_at is not None
     assert secret not in caplog.text
     for path in relay_paths.state_dir.rglob("*"):
