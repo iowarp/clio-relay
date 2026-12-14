@@ -127,6 +127,40 @@ def physical_cores_per_node(info: SiteInfo | None, queue: str | None = None) -> 
     return None
 
 
+def threads_per_node(info: SiteInfo | None, queue: str | None = None) -> int | None:
+    """Return hardware threads per node: what Slurm counts as CPUs, or None when unknown.
+
+    The scheduler's CPUs per node for the partition first, else the resource
+    graph's ``cpus`` or physical cores times threads per core.
+    """
+    if info is None:
+        return None
+    partition = limits.partition_for(info, queue)
+    if partition is not None:
+        found = _pos_int(partition.cpus_per_node)
+        if found is not None:
+            return found
+    entries: list[object] = []
+    cores = info.facts.get("compute_cores")
+    if partition is not None and isinstance(cores, dict):
+        entries.append(cast(dict[str, Any], cores).get(partition.name))
+    cpu = info.facts.get("cpu")
+    if isinstance(cpu, dict):
+        entries.append(cast(dict[str, Any], cpu).get("smallest"))
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        fields = cast(dict[str, Any], entry)
+        cpus = _pos_int(fields.get("cpus"))
+        if cpus is not None:
+            return cpus
+        physical = _pos_int(fields.get("physical_cores"))
+        per_core = _pos_int(fields.get("threads_per_core"))
+        if physical is not None and per_core is not None:
+            return physical * per_core
+    return None
+
+
 def _pos_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
@@ -241,6 +275,7 @@ def charge(site_id: str, spec: JobSpec, *, info: SiteInfo | None = None) -> Char
         billing_source=mode_source,
         cores_claimed=None if exclusive else claimed,
         cores_per_node=cores_per_node,
+        threads_per_node=threads_per_node(info, queue),
     )
     duration = spec.attributes.duration
     whole_node_hours = spec.node_hours()

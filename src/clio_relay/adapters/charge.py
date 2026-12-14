@@ -122,6 +122,13 @@ class Charge(BaseModel):
         default=None,
         description="Physical cores per node from the resource graph, None when unknown",
     )
+    threads_per_node: int | None = Field(
+        default=None,
+        description=(
+            "Hardware threads per node (what Slurm counts as CPUs), from the scheduler "
+            "or the resource graph; None when unknown"
+        ),
+    )
     steps: list[ChargeStep] = Field(default_factory=list[ChargeStep])
     rationale: str | None = None
     alternatives: list[Layout] = Field(default_factory=list[Layout])
