@@ -297,6 +297,7 @@ class AdapterContext:
     content: ContentStore
     title: str = ""
     outputs_dir: str = ""
+    identity_profile: str | None = None
 
     def __post_init__(self) -> None:
         if not self.title:
@@ -311,7 +312,11 @@ class AdapterContext:
         """
         from clio_relay import identity
 
-        return identity.shared().context.store.secret(name)
+        store = identity.shared().context.store
+        try:
+            return store.secret(name, site_id=self.site_id, profile=self.identity_profile)
+        except TypeError:
+            return store.secret(name)
 
 
 @runtime_checkable

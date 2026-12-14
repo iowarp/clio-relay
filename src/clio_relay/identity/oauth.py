@@ -22,6 +22,11 @@ from clio_relay.identity.base import (
 )
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.secrets import (
+    RevocationOutcome,
+    identity_keys,
+    identity_write_key,
+)
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -70,13 +75,41 @@ class OAuthIdentity:
     name: str = ""
     title: str = ""
 
-    def __init__(self, context: IdentityContext) -> None:
+    def __init__(
+        self,
+        context: IdentityContext,
+        *,
+        site_id: str | None = None,
+        identity_profile: str | None = None,
+    ) -> None:
         self.context = context
+        self.site_id = site_id
+        self.identity_profile = identity_profile
+        self.last_revocation: RevocationOutcome | None = None
+
+    def for_site(
+        self,
+        *,
+        site_id: str | None = None,
+        profile: str | None = None,
+    ) -> OAuthIdentity:
+        """Return a view of this provider scoped to ``site_id`` / ``profile``."""
+        return type(self)(self.context, site_id=site_id, identity_profile=profile)
 
     @property
     def entry_name(self) -> str:
-        """Return the keyring entry's name."""
+        """Return the canonical write key for this identity's current scope."""
+        return identity_write_key(self.name, site_id=self.site_id, profile=self.identity_profile)
+
+    @property
+    def legacy_entry_name(self) -> str:
+        """Return the legacy unscoped keyring entry name."""
         return f"identity:{self.name}"
+
+    @property
+    def lookup_keys(self) -> list[str]:
+        """Return deterministic lookup keys (site -> profile -> shared)."""
+        return identity_keys(self.name, site_id=self.site_id, profile=self.identity_profile)
 
     def setting(self, key: str, default: str | None = None) -> str | None:
         """Return ``settings[<name>][key]``, then ``CLIO_RELAY_<NAME>_<KEY>``."""
@@ -88,9 +121,16 @@ class OAuthIdentity:
         env = os.environ.get(f"CLIO_RELAY_{self.name.upper()}_{key.upper()}")
         return env or default
 
+    def stored_with_scope(self) -> tuple[str | None, dict[str, Any] | None]:
+        """Return ``(matched_key, entry)`` across site -> profile -> shared -> legacy."""
+        return self.context.store.get_scoped(
+            self.lookup_keys,
+            legacy_names=(self.legacy_entry_name,),
+        )
+
     def stored(self) -> dict[str, Any] | None:
         """Return relay's own sign-in, from the keyring or relay's private file."""
-        return self.context.store.get(self.entry_name)
+        return self.stored_with_scope()[1]
 
     def _stored_tokens(self) -> list[Token]:
         entry = self.stored() or {}
@@ -124,13 +164,19 @@ class OAuthIdentity:
                     scopes=sorted({scope for token in live for scope in token.scopes}),
                     detail="from the host's grant file",
                 )
+        matched_scope, entry_obj = self.stored_with_scope()
+        entry = entry_obj or {}
         tokens = self._stored_tokens()
-        entry = self.stored() or {}
         account = entry.get("account") if isinstance(entry.get("account"), str) else None
+        location = self.context.store.credential_location(scope=matched_scope or self.entry_name)
         if not tokens:
             problem = self.context.grants.problem(self.name)
             return IdentityStatus(
-                provider=self.name, title=self.title, state="signed_out", detail=problem
+                provider=self.name,
+                title=self.title,
+                state="signed_out",
+                detail=problem,
+                credential_location=location,
             )
         live = [token for token in tokens if token.live()]
         if not live and entry.get("refresh_token") and await self.refresh():
@@ -144,6 +190,7 @@ class OAuthIdentity:
             account=account,
             expires_at=min(expiry) if expiry else None,
             scopes=sorted({scope for token in (live or tokens) for scope in token.scopes}),
+            credential_location=location,
         )
 
     async def token(self, resource_server: str | None = None) -> Token | None:
@@ -168,6 +215,8 @@ class OAuthIdentity:
 
     async def sign_out(self) -> None:
         self.context.store.delete(self.entry_name)
+        if not self.site_id and not self.identity_profile:
+            self.context.store.delete(self.legacy_entry_name)
 
 
 async def post_form(

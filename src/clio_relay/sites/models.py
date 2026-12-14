@@ -60,6 +60,13 @@ class SiteEntry(BaseModel):
     address: str | None = None
     adapter: str = Field(min_length=1, description="The adapter in use")
     identity: str | None = None
+    identity_profile: str | None = Field(
+        default=None,
+        description=(
+            "Optional credential profile name resolved after site-specific "
+            "and before shared sign-ins"
+        ),
+    )
     config: dict[str, Any] = Field(default_factory=dict[str, Any])
     alternatives: dict[str, dict[str, Any]] = Field(
         default_factory=dict[str, dict[str, Any]],

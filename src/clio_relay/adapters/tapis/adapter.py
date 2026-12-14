@@ -119,7 +119,9 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
                 base_url=config.base_url,
                 tenant_id=config.tenant_id,
                 client_id=config.client_id,
-            )
+            ),
+            site_id=context.site_id,
+            identity_profile=context.identity_profile,
         )
         self._client_cache: tuple[str, Any] | None = None
         self._system: dict[str, Any] | None = None

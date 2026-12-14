@@ -73,7 +73,6 @@ from clio_relay.adapters.worker.config import (
     WorkerLink,
     WorkerReplacement,
     read_rendezvous_token,
-    rendezvous_token_path,
 )
 from clio_relay.adapters.worker.files import WorkerFileAccess
 from clio_relay.adapters.worker.own_wheel import RelayInstall, relay_install
@@ -273,7 +272,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if rendezvous.token:
             token = rendezvous.token.strip()
         if not token:
-            token = read_rendezvous_token(self.context.state_dir)
+            token = read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id)
         if not token and rendezvous.token_file:
             token = Path(rendezvous.token_file).expanduser().read_text(encoding="utf-8").strip()
         if not token and rendezvous.token_env:
@@ -388,10 +387,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             return None
         token_file = rendezvous.token_file
         token_env = rendezvous.token_env
+        token_store_key: str | None = None
         if token_file is None and token_env is None:
-            stored = rendezvous_token_path(self.context.state_dir)
-            if stored.exists():
-                token_file = str(stored)
+            if read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id):
+                from clio_relay.secrets import worker_rendezvous_key
+
+                token_store_key = worker_rendezvous_key(self.context.site_id)
             else:
                 token_env = "CLIO_RELAY_FRP_TOKEN"
         return ServeLink(
@@ -401,6 +402,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 protocol=rendezvous.protocol,
                 token_file=token_file,
                 token_env=token_env,
+                token_store_key=token_store_key,
                 direct=link.link_mode == "xtcp",
                 stun_server=rendezvous.stun_server,
             ),

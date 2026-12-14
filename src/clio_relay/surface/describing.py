@@ -133,6 +133,24 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     return {"state": "ready"}
 
 
+def _credential_location(service: RelayService, *, site: SiteEntry | None = None) -> dict[str, Any]:
+    """Return the ``CredentialLocationInfo`` JSON payload for ``describe``."""
+    from clio_relay.identity.store import TokenStore
+
+    provider_store = getattr(service.ask_provider, "token_store", None)
+    if callable(provider_store):
+        store = cast(TokenStore, provider_store())
+    else:
+        store = TokenStore(config_dir=service.paths.config_dir)
+    scope = ""
+    if site is not None:
+        if site.identity_profile:
+            scope = f"site/{site.id} (profile:{site.identity_profile})"
+        else:
+            scope = f"site/{site.id}"
+    return store.credential_location(scope=scope).model_dump(mode="json")
+
+
 async def relay_report(service: RelayService) -> dict[str, Any]:
     """List every site with its status, the installed adapters and the verbs."""
     entries = service.sites.list()
@@ -154,6 +172,7 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
         ],
         "adapters": registry.names(),
         "verbs": list(VERBS),
+        "credential_location": _credential_location(service),
     }
 
 
@@ -274,6 +293,7 @@ async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
         "skill": skill,
         **packages,
         "jobs": site_jobs(service, site.id),
+        "credential_location": _credential_location(service, site=site),
         **info_part,
     }
 

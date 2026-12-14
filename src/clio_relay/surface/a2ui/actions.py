@@ -218,7 +218,11 @@ class TabActions(DialogActions):
                 return self._fail(ADD_SURFACE, {"site.id": message})
             return self._fail(ADD_SURFACE, {FORM_ERROR: refusal.message})
         if pasted_token:
-            save_rendezvous_token(self.service.paths.adapter_dir(added.id, "worker"), pasted_token)
+            save_rendezvous_token(
+                self.service.paths.adapter_dir(added.id, "worker"),
+                pasted_token,
+                site_id=added.id,
+            )
         self._close_add()
         await self._saved(added, f"Added {added.title}.")
         return Outcome(ok=True, resend={ADD_SURFACE: ("/drafts/add",), SITES_SURFACE: ("/switch",)})
@@ -309,7 +313,11 @@ class TabActions(DialogActions):
             errors = located(refusal.data.get("errors"), "site.", known)
             return self._fail(site_id, errors or {FORM_ERROR: refusal.message})
         if pasted_token:
-            save_rendezvous_token(self.service.paths.adapter_dir(saved.id, "worker"), pasted_token)
+            save_rendezvous_token(
+                self.service.paths.adapter_dir(saved.id, "worker"),
+                pasted_token,
+                site_id=saved.id,
+            )
         await self._clear_probe(site_id)
         self.state.editing.discard(site_id)
         self.state.errors.pop(site_id, None)

@@ -169,7 +169,7 @@ class RelayService:
         self.ask_provider = cast(AskProvider, hook_factory("asks", StubAskProvider)(context))
         self.guard = cast(GuardHook, hook_factory("guard", DefaultGuard)(context))
         self.serve_hook = cast(ServeHook, hook_factory("serve", StubServe)(context))
-        self._adapters: dict[tuple[str, str, str, str], BaseAdapter[Any]] = {}
+        self._adapters: dict[tuple[str, str, str, str, str], BaseAdapter[Any]] = {}
         self.offered_plans: dict[tuple[str, str], dict[str, Any]] = {}
         """Commands relay offered in ``describe``, by site and argv digest (:mod:`exec_plan`)."""
 
@@ -191,7 +191,7 @@ class RelayService:
         return site_outputs.instance_outputs_dir(self.paths.state_dir)
 
     def _build(self, site: SiteEntry, name: str, config: dict[str, Any]) -> BaseAdapter[Any]:
-        key = (site.id, site.title, name, canonical_digest(config))
+        key = (site.id, site.title, site.identity_profile or "", name, canonical_digest(config))
         adapter = self._adapters.get(key)
         if adapter is None:
             context = AdapterContext(
@@ -200,6 +200,7 @@ class RelayService:
                 self.content,
                 site.title,
                 outputs_dir=self.outputs_dir,
+                identity_profile=site.identity_profile,
             )
             adapter = registry.build(name, config, context)
             self._adapters[key] = adapter
