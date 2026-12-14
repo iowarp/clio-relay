@@ -259,14 +259,46 @@ def _identities() -> Identities:
 
 
 @app.command("identities")
-def asks_identities() -> None:
+def asks_identities(
+    site: Annotated[
+        str | None, typer.Option(help="Inspect credentials resolved for one site id")
+    ] = None,
+    profile: Annotated[
+        str | None, typer.Option(help="Inspect credentials resolved for one identity profile")
+    ] = None,
+) -> None:
     """Show each sign-in relay knows, and where its token comes from."""
     from clio_relay.identity.probe import load
 
-    statuses = asyncio.run(_identities().statuses())
+    identities = _identities()
+    if site is not None or profile is not None:
+
+        async def _scoped_statuses() -> list[Any]:
+            found: list[Any] = []
+            for name in identities.names():
+                provider = identities.for_site(name, site_id=site, profile=profile)
+                if provider is None:
+                    continue
+                try:
+                    st = await provider.status()
+                except Refusal as refusal:
+                    from clio_relay.identity.base import IdentityStatus
+
+                    st = IdentityStatus(
+                        provider=name,
+                        title=getattr(provider, "title", name),
+                        state="signed_out",
+                        detail=refusal.message,
+                    )
+                found.append(st.with_store(identities.context.store))
+            return found
+
+        statuses = asyncio.run(_scoped_statuses())
+    else:
+        statuses = asyncio.run(identities.statuses())
     probes: dict[str, dict[str, Any]] = {
-        site: cast(dict[str, Any], item)
-        for site, item in load(_paths()).items()
+        site_name: cast(dict[str, Any], item)
+        for site_name, item in load(_paths()).items()
         if isinstance(item, dict)
     }
     _print(
@@ -274,8 +306,8 @@ def asks_identities() -> None:
             {
                 **status.model_dump(mode="json", exclude_none=True),
                 "sites": {
-                    site: item.get("state")
-                    for site, item in probes.items()
+                    site_name: item.get("state")
+                    for site_name, item in probes.items()
                     if item.get("identity") == status.provider
                 },
             }
@@ -284,13 +316,13 @@ def asks_identities() -> None:
     )
 
 
-async def _sign_in(name: str) -> str:
+async def _sign_in(name: str, *, site: str | None = None, profile: str | None = None) -> str:
     import httpx
 
     from clio_relay.identity import SignInContext, SignInStep, device
 
     identities = _identities()
-    identity = identities.get(name)
+    identity = identities.for_site(name, site_id=site, profile=profile)
     if identity is None:
         _fail(f"relay has no {name} sign-in")
     async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as http:
@@ -325,12 +357,20 @@ async def _sign_in(name: str) -> str:
 
 
 @app.command("sign-in")
-def asks_sign_in(provider: str) -> None:
+def asks_sign_in(
+    provider: str,
+    site: Annotated[
+        str | None, typer.Option(help="Store this sign-in scoped to a single site id")
+    ] = None,
+    profile: Annotated[
+        str | None, typer.Option(help="Store this sign-in under a named identity profile")
+    ] = None,
+) -> None:
     """Sign in to an identity from this terminal (Globus, GitHub, TACC)."""
     from clio_relay.identity.probe import probe_identity
 
     try:
-        typer.echo(asyncio.run(_sign_in(provider)))
+        typer.echo(asyncio.run(_sign_in(provider, site=site, profile=profile)))
         results = asyncio.run(probe_identity(provider, _paths()))
     except Refusal as refusal:
         _fail(f"{refusal.reason.value}: {refusal.message}")
@@ -340,13 +380,32 @@ def asks_sign_in(provider: str) -> None:
 
 
 @app.command("sign-out")
-def asks_sign_out(provider: str) -> None:
-    """Forget relay's own sign-in. A host's grant file stays the host's."""
-    identity = _identities().get(provider)
+def asks_sign_out(
+    provider: str,
+    site: Annotated[
+        str | None, typer.Option(help="Forget only the sign-in scoped to this site id")
+    ] = None,
+    profile: Annotated[
+        str | None, typer.Option(help="Forget only the sign-in scoped to this identity profile")
+    ] = None,
+) -> None:
+    """Forget relay's own sign-in (and revoke upstream tokens when supported)."""
+    identity = _identities().for_site(provider, site_id=site, profile=profile)
     if identity is None:
         _fail(f"relay has no {provider} sign-in")
-    asyncio.run(identity.sign_out())
-    _print({"provider": provider, "signed_out": True})
+    try:
+        asyncio.run(identity.sign_out())
+    except Refusal as refusal:
+        _fail(f"{refusal.reason.value}: {refusal.message}")
+    payload: dict[str, Any] = {"provider": provider, "signed_out": True}
+    if site:
+        payload["site"] = site
+    if profile:
+        payload["profile"] = profile
+    revocation = getattr(identity, "last_revocation", None)
+    if revocation is not None and hasattr(revocation, "model_dump"):
+        payload["revocation"] = revocation.model_dump(mode="json")
+    _print(payload)
 
 
 @app.command("probe")

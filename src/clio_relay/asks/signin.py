@@ -202,8 +202,23 @@ class SignIns:
             step=item.step,
         )
 
+    def _site_profile(self, site_id: str) -> str | None:
+        sites = getattr(self.owner.context, "sites", None)
+        if sites is None:
+            return None
+        getter = getattr(sites, "get", None)
+        if not callable(getter):
+            return None
+        entry: Any = getter(site_id)
+        profile = getattr(entry, "identity_profile", None)
+        return profile if isinstance(profile, str) and profile else None
+
+    def _identity_for(self, item: SignIn) -> Any:
+        profile = self._site_profile(item.site)
+        return self.owner.identities().for_site(item.provider, profile=profile)
+
     async def _start_identity(self, item: SignIn) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         if identity is None:
             self._fail(item, f"There is no {item.provider} sign-in set up")
             return
@@ -221,7 +236,7 @@ class SignIns:
             item.tasks.append(self.owner.runner.spawn(self._watch(item, work)))
 
     async def _poll(self, item: SignIn, ctx: SignInContext) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         step = item.step
         if identity is None or step is None:
             return
@@ -347,7 +362,7 @@ class SignIns:
         await self._finish_identity(item, {"code": code})
 
     async def _finish_identity(self, item: SignIn, params: dict[str, str]) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         if identity is None:
             self._fail(item, f"There is no {item.provider} sign-in set up")
             return
@@ -365,8 +380,9 @@ class SignIns:
         """Keep a password the person typed, for a keyring ask."""
         item = self.get(ask)
         name = item.provider.removeprefix("keyring:")
+        profile = self._site_profile(item.site)
         try:
-            self.owner.token_store().set_secret(name, value)
+            self.owner.token_store().set_secret(name, value, profile=profile)
         except Refusal as refusal:
             self._fail(item, refusal.message)
             return

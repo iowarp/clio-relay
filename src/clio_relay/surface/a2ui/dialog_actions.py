@@ -403,7 +403,11 @@ class DialogActions:
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: message}
             return _outcome(False)
         if pasted_token:
-            save_rendezvous_token(self.service.paths.adapter_dir(added.id, "worker"), pasted_token)
+            save_rendezvous_token(
+                self.service.paths.adapter_dir(added.id, "worker"),
+                pasted_token,
+                site_id=added.id,
+            )
         picked = str(draft.get("saved") or "")
         if draft.get("tab") == SAVED_TAB and picked.startswith(REMOVED):
             self._unremember(added.id)
@@ -436,7 +440,9 @@ class DialogActions:
             return _outcome(False)
         if pasted_token:
             save_rendezvous_token(
-                self.service.paths.adapter_dir(updated.id, "worker"), pasted_token
+                self.service.paths.adapter_dir(updated.id, "worker"),
+                pasted_token,
+                site_id=updated.id,
             )
         self.state.add = {}
         self.state.errors.pop(ADD_DIALOG, None)

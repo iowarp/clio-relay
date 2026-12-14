@@ -40,8 +40,10 @@ from clio_relay.identity.oauth import (
     token_entry,
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.secrets import RevocationOutcome, revoke_rfc7009
 
 DEFAULT_AUTH_URL = "https://auth.globus.org"
+GLOBUS_REVOKE_PATH = "/v2/oauth2/token/revoke"
 DEFAULT_SCOPES = (
     "openid profile email offline_access urn:globus:auth:scope:transfer.api.globus.org:all"
 )
@@ -53,8 +55,14 @@ class GlobusIdentity(OAuthIdentity):
     name = "globus"
     title = "Globus"
 
-    def __init__(self, context: IdentityContext) -> None:
-        super().__init__(context)
+    def __init__(
+        self,
+        context: IdentityContext,
+        *,
+        site_id: str | None = None,
+        identity_profile: str | None = None,
+    ) -> None:
+        super().__init__(context, site_id=site_id, identity_profile=identity_profile)
 
     @property
     def auth_url(self) -> str:
@@ -207,6 +215,39 @@ class GlobusIdentity(OAuthIdentity):
             entry["tokens"] = tokens
             self.context.store.set(self.entry_name, entry)
         return changed
+
+    async def sign_out(self) -> None:
+        """Revoke Globus tokens via RFC 7009 (best effort, 5 s timeout) and purge locally."""
+        entry = self.stored() or {}
+        tokens_to_revoke: list[str] = []
+        for item in cast(list[Any], entry.get("tokens") or []):
+            if not isinstance(item, dict):
+                continue
+            item_dict = cast(dict[str, Any], item)
+            refresh = item_dict.get("refresh_token")
+            if isinstance(refresh, str) and refresh:
+                tokens_to_revoke.append(refresh)
+            access = item_dict.get("access_token")
+            if isinstance(access, str) and access:
+                tokens_to_revoke.append(access)
+        client_id = self.setting("client_id")
+        outcome: RevocationOutcome
+        if tokens_to_revoke and client_id:
+            outcome = await revoke_rfc7009(
+                provider=self.name,
+                revoke_url=f"{self.auth_url}{GLOBUS_REVOKE_PATH}",
+                tokens=tokens_to_revoke,
+                client_id=client_id,
+            )
+        else:
+            outcome = RevocationOutcome(
+                provider=self.name,
+                status="revoked",
+                local_purged=True,
+                tokens_revoked=0,
+            )
+        await super().sign_out()
+        self.last_revocation = outcome
 
 
 def create(context: IdentityContext) -> GlobusIdentity:

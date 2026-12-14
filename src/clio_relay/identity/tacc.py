@@ -42,6 +42,7 @@ from clio_relay.identity.base import (
 )
 from clio_relay.identity.store import TokenStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.secrets import tacc_keys, tacc_write_key
 
 PROVIDER = "tacc"
 TITLE = "TACC"
@@ -188,7 +189,10 @@ class TaccIdentity:
         settings: TaccSettings | None = None,
         store: TokenStore | None = None,
         clock: Callable[[], float] = time.time,
+        site_id: str | None = None,
+        identity_profile: str | None = None,
     ) -> None:
+        self._context = context
         context_store: Any = getattr(context, "store", None)
         self.settings = settings or TaccSettings.resolve(getattr(context, "settings", None))
         if store is not None:
@@ -198,18 +202,51 @@ class TaccIdentity:
         else:
             self.store = default_store()
         self.clock = clock
-        self.key = f"{PROVIDER}:{self.settings.base_url.rstrip('/')}"
+        self.site_id = site_id
+        self.identity_profile = identity_profile
+        self._legacy_key = f"{PROVIDER}:{self.settings.base_url.rstrip('/')}"
+        self.key = tacc_write_key(
+            self.settings.base_url,
+            site_id=self.site_id,
+            profile=self.identity_profile,
+        )
+
+    def for_site(
+        self,
+        *,
+        site_id: str | None = None,
+        profile: str | None = None,
+    ) -> TaccIdentity:
+        """Return a TACC identity scoped to ``site_id`` and/or ``profile``."""
+        return TaccIdentity(
+            self._context,
+            settings=self.settings,
+            store=self.store,
+            clock=self.clock,
+            site_id=site_id,
+            identity_profile=profile,
+        )
 
     # the stored record
 
-    def _load(self) -> TaccRecord:
-        raw = self.store.get(self.key)
+    def _load_with_scope(self) -> tuple[str | None, TaccRecord]:
+        matched_key, raw = self.store.get_scoped(
+            tacc_keys(
+                self.settings.base_url,
+                site_id=self.site_id,
+                profile=self.identity_profile,
+            ),
+            legacy_names=(self._legacy_key,),
+        )
         if not raw:
-            return TaccRecord()
+            return matched_key, TaccRecord()
         try:
-            return TaccRecord.model_validate(raw)
+            return matched_key, TaccRecord.model_validate(raw)
         except ValueError:
-            return TaccRecord()
+            return matched_key, TaccRecord()
+
+    def _load(self) -> TaccRecord:
+        return self._load_with_scope()[1]
 
     def _save(self, record: TaccRecord) -> None:
         if record == TaccRecord():
@@ -264,11 +301,12 @@ class TaccIdentity:
     # the provider interface
 
     async def status(self) -> IdentityStatus:
-        record = self._load()
+        matched_scope, record = self._load_with_scope()
+        scope = matched_scope or self.key
         now = self.clock()
         if record.access_token is None:
             return IdentityStatus(provider=PROVIDER, title=TITLE, state="signed_out").with_store(
-                self.store
+                self.store, scope=scope
             )
         expires = record.access_expires_at
         live = expires is not None and expires > now
@@ -280,7 +318,7 @@ class TaccIdentity:
             source=self.store.source,
             account=record.account,
             expires_at=None if expires is None else datetime.fromtimestamp(expires, UTC),
-        ).with_store(self.store)
+        ).with_store(self.store, scope=scope)
 
     def _can_refresh(self, record: TaccRecord) -> bool:
         if not record.refresh_token or self.settings.client_key is None:
@@ -517,6 +555,8 @@ class TaccIdentity:
             with contextlib.suppress(TapisCallError):
                 await acall(self._client(), "authenticator", "revoke_token", token=token)
         self.store.delete(self.key)
+        if not self.site_id and not self.identity_profile:
+            self.store.delete(self._legacy_key)
 
 
 def create(context: IdentityContext | None = None) -> TaccIdentity:

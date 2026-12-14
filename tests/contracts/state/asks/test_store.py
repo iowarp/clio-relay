@@ -97,7 +97,7 @@ def test_the_file_can_be_chosen_by_name(tmp_path: Path, monkeypatch: pytest.Monk
     assert store.kind == "file" and store.source == "file"
     store.set("entry", {"a": 1})
     assert json.loads((tmp_path / "config" / FILE_NAME).read_text(encoding="utf-8")) == {
-        "clio-relay": {"entry": '{"a": 1}'}
+        store.service: {"entry": '{"a": 1}'}
     }
     assert _mode(tmp_path / "config") == 0o700
 
