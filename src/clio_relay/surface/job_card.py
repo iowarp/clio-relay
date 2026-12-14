@@ -792,19 +792,43 @@ def _health(
     return {"state": "ok", "reason": None, "message": None, "since": None, "clock": None}
 
 
+_LINK_KEYS = ("requested", "carrying", "state", "since", "note", "event")
+
+
 def _link(record: OperationRecord) -> dict[str, Any] | None:
-    """A live service's link, as its forward last saw it: whether its desktop port
-    reaches the service now (``up``, ``reconnecting``, ``down``) and since when."""
-    if record.kind != "serve" or record.state.final:
+    """A live job's link: which protocol carries it, whether it is ``up``,
+    ``reconnecting`` or ``down``, and since when.
+
+    A service's is its forward's, as the forward last saw it, with the service's own
+    line (``endpoint_note``), how often its desktop port was bound again
+    (``rebinds``) and how often its program was started again in its job
+    (``relaunches``). Any other job's is the link that carries relay's calls to its site,
+    as of relay's last look at the job (``result.site_link``); it has no endpoint, so
+    those two are None. A site with no held link (ssh's connection per call) has none.
+    """
+    if record.state.final:
         return None
-    endpoint = (record.result or {}).get("endpoint")
-    if not isinstance(endpoint, dict):
-        return None
-    link = cast(dict[str, Any], endpoint).get("link")
+    result = record.result or {}
+    if record.kind == "serve":
+        endpoint = result.get("endpoint")
+        if not isinstance(endpoint, dict):
+            return None
+        held = cast(dict[str, Any], endpoint)
+        link = held.get("link")
+        if not isinstance(link, dict):
+            return None
+        shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
+        return {
+            **shown,
+            "endpoint_note": held.get("note"),
+            "rebinds": held.get("rebinds") or 0,
+            "relaunches": held.get("relaunches") or 0,
+        }
+    link = result.get(last_known.SITE_LINK)
     if not isinstance(link, dict):
         return None
-    keys = ("requested", "carrying", "state", "since", "note", "event")
-    return {key: cast(dict[str, Any], link).get(key) for key in keys}
+    shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
+    return {**shown, "endpoint_note": None, "rebinds": None, "relaunches": None}
 
 
 def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -92,7 +93,10 @@ def _package_lines(package: PackageRef, entry: PackageEntry) -> list[str]:
     else:
         lines.append("Python requirements: none declared beyond jarvis-cd")
     if package.parameters:
-        shown = ", ".join(f"{key}={value}" for key, value in sorted(package.parameters.items()))
+        shown = ", ".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value)}"
+            for key, value in sorted(package.parameters.items())
+        )
         lines.append(f"Parameters for this run: {shown}")
     return lines
 

@@ -45,7 +45,14 @@ ADD_COMMAND = (
     "path=<its path on the site>)"
 )
 """How an agent adds a package of its own, as a clause. Refusals that find none name it."""
-_MENU_TYPES = {"int": "integer", "float": "number", "str": "string", "bool": "boolean"}
+_MENU_TYPES = {
+    "int": "integer",
+    "float": "number",
+    "str": "string",
+    "bool": "boolean",
+    "list": "array",
+    "dict": "object",
+}
 _OUTPUT_KEYS = ("name", "path", "path_kind", "format", "reader")
 
 

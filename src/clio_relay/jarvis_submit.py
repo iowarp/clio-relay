@@ -76,7 +76,7 @@ from clio_relay.jarvis_site_script import GRAPH_LOOKUP as GRAPH_LOOKUP
 from clio_relay.jarvis_site_script import SITE_SCRIPT as SITE_SCRIPT
 from clio_relay.jobs.handles import VIEW_METADATA, JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import CustomValue, JobSpec, PackageRef, step_id, step_ids
+from clio_relay.jobs.spec import JobSpec, PackageRef, ParamValue, step_id, step_ids
 from clio_relay.jobs.stopping import DEFAULT_STOP_BUDGET, stop_phase_line
 from clio_relay.quoting import quoted
 
@@ -667,7 +667,7 @@ def connector_command(spec: JobSpec, *, job_dir: str) -> str:
     )
 
 
-def _parameter(key: str, value: CustomValue) -> CustomValue:
+def _parameter(key: str, value: ParamValue) -> ParamValue:
     if key in _RESERVED_PARAMETERS:
         raise Refusal(
             RefusalReason.INVALID_SPEC,
@@ -685,13 +685,18 @@ def input_paths(spec: JobSpec, job_dir: str) -> dict[str, str]:
 _PLACEHOLDER = re.compile(r"[$%]|\{[^}]*\}|<[^>]*>")
 
 
-def _resolved(key: str, value: CustomValue, paths: Mapping[str, str], package: str) -> CustomValue:
+def _resolved(key: str, value: ParamValue, paths: Mapping[str, str], package: str) -> ParamValue:
     """Return ``value`` with a run input's name turned into its absolute path.
 
-    ``./name`` resolves as ``name`` does. A value that wraps an input's name in
-    a placeholder such as ``{job_dir}/name`` or ``$JOB/name`` is refused: relay
-    puts the path in itself, and nothing on the site expands the placeholder.
+    ``./name`` resolves as ``name`` does, and so does each string in a list or
+    map. A value that wraps an input's name in a placeholder such as
+    ``{job_dir}/name`` or ``$JOB/name`` is refused: relay puts the path in
+    itself, and nothing on the site expands the placeholder.
     """
+    if isinstance(value, list):
+        return [_resolved(key, item, paths, package) for item in value]
+    if isinstance(value, dict):
+        return {name: _resolved(key, item, paths, package) for name, item in value.items()}
     if not isinstance(value, str) or not paths:
         return value
     if value in paths:

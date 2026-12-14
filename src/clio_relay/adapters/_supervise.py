@@ -7,15 +7,14 @@ file in the job directory marks a cancel that relay asked for: the supervisor
 watches for it and stops the child and every process the child started.
 
 On Windows a command named as a ``cmd`` builtin (``echo``, ``dir``) that is no
-program on PATH runs through ``cmd /d /s /c``, so a job that runs on POSIX
-runs there too.
+program on PATH runs through ``cmd /d /s /c`` (:func:`clio_relay.programs.cmd_builtin`,
+the rule ``exec`` follows too), so a job that runs on POSIX runs there too.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -26,19 +25,11 @@ from pathlib import Path
 from types import FrameType
 from typing import IO, Any, Final
 
-from clio_relay import processes
+from clio_relay import processes, programs
 
 POSIX = os.name == "posix"
 POLL_S: Final = 0.25
 CREATE_NEW_PROCESS_GROUP: Final = 0x00000200
-_BUILTIN_NAMES = (
-    "assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype"
-    " goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename rmdir set"
-    " setlocal shift start time title type ver verify vol"
-)
-CMD_BUILTINS: Final = frozenset(_BUILTIN_NAMES.split())
-"""Commands ``cmd.exe`` runs itself; no program by these names need exist on Windows."""
-_CMD_SPECIAL: Final = '^&|<>()%!"'
 
 
 def _now() -> str:
@@ -67,37 +58,11 @@ def write_state(job_dir: Path, **fields: Any) -> None:
     os.replace(tmp, path)
 
 
-def _caret(text: str) -> str:
-    return "".join(f"^{char}" if char in _CMD_SPECIAL else char for char in text)
-
-
 def command(executable: str, arguments: list[str], env: dict[str, str]) -> list[str] | str:
-    """Return what to start for ``executable``: its argv, or on Windows a ``cmd`` line.
-
-    A Windows ``cmd`` builtin that is no program on the job's PATH runs through
-    ``cmd /d /s /c``, its arguments escaped so ``cmd`` passes them through as given.
-    The line is a string because ``subprocess`` would quote a list for C programs,
-    not for ``cmd``.
-    """
+    """Return what to start for ``executable``: its argv, or on Windows a ``cmd`` line."""
     argv = [executable, *arguments]
-    name = executable.lower()
-    if POSIX or name not in CMD_BUILTINS or any(char in executable for char in "\\/:"):
-        return argv
-    if shutil.which(executable, path=env.get("PATH", os.environ.get("PATH"))):
-        return argv
-    if name == "echo":
-        # ``echo(`` prints its text as is, even none, "off" or "/?".
-        line = "echo(" + " ".join(_caret(argument) for argument in arguments)
-    else:
-        words = [
-            f'"{argument}"'
-            if (not argument or any(char.isspace() for char in argument)) and '"' not in argument
-            else _caret(argument)
-            for argument in arguments
-        ]
-        line = " ".join([executable, *words])
-    shell = os.environ.get("COMSPEC") or "cmd.exe"
-    return f'"{shell}" /d /s /c "{line}"'
+    line = programs.cmd_builtin(argv, env)
+    return argv if line is None else programs.cmd_command(line)
 
 
 def _wait(child: subprocess.Popen[bytes], cancel: Path, log: IO[bytes]) -> int:

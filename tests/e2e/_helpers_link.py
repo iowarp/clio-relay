@@ -515,7 +515,10 @@ def rendezvous_down() -> Generator[Callable[[], None]]:
 
 
 def worker_config(fx: Mapping[str, str], remote_dir: str) -> dict[str, Any]:
-    """The worker site's config: the CI job's, on its own remote dir, over stcp.
+    """The worker site's config: the CI job's, on its own remote dir.
+
+    It sets no ``link_mode``: the config names the fixtures' rendezvous host, so the
+    link is stcp by the site's own facts, and J3 checks the link it got.
 
     ``RELAY_TEST_WORKER_CONFIG`` is what ``scripts/ares/fixtures_worker_config.py``
     wrote for the wheel CI built; a journey without it fails, as one without the
@@ -529,4 +532,4 @@ def worker_config(fx: Mapping[str, str], remote_dir: str) -> dict[str, Any]:
         )
     config = cast(dict[str, Any], json.loads(Path(named).read_text(encoding="utf-8")))
     assert config.get("ssh_config_file") == fx["FX_SSH_CONFIG"], "worker config is for other sites"
-    return {**config, "remote_dir": remote_dir, "link_mode": "stcp", "idle_exit_s": 3600}
+    return {**config, "remote_dir": remote_dir, "idle_exit_s": 3600}

@@ -251,6 +251,14 @@ class Endpoint(BaseModel):
         default=None,
         description="Which protocol carries the desktop ports, and any fallback it is on",
     )
+    rebinds: int = Field(
+        default=0, ge=0, description="How many times relay bound the desktop ports again"
+    )
+    relaunches: int = Field(
+        default=0,
+        ge=0,
+        description="How many times the service's program was started again within its job",
+    )
 
 
 FileKind = Literal["file", "dir", "broken_link", "unreadable", "other"]

@@ -56,7 +56,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      FX_SITES: ssh
+      # Slurm for the partitions relay registers on Tapis.
+      FX_SITES: ssh slurm
     steps:
       - name: name the fixture paths
         run: |

@@ -737,7 +737,7 @@ async def refresh_install(
         status = await adapter.status(handle)
     except Exception as exc:
         logger.warning("observing the install of %s", operation_id, exc_info=True)
-        return service.observation_failed(operation_id, exc, "install")
+        return service.observation_failed(operation_id, exc, "install", adapter=adapter)
     state = state_of(service.operation(operation_id))
     tail, offset = await install_logs.log_tail(adapter, handle, int(state.get("log_offset") or 0))
     if status.state.final:
@@ -774,6 +774,7 @@ async def refresh_install(
         result["observed_at"] = status.observed_at.isoformat()
         for key in last_known.KEYS:
             result.pop(key, None)
+        last_known.keep_site_link(result, adapter)
         record.result = result
         if status.state == JobState.RUNNING:
             running = "the install job is running"

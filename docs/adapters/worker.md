@@ -72,8 +72,8 @@ the worker is gone, relay places it again by itself (see
 
 | `link_mode` | How calls travel |
 | --- | --- |
-| `ssh` (default when no rendezvous is set) | Over an ssh port forward to the login node. Needs no rendezvous host |
-| `stcp` (default when a rendezvous is set) | Through the rendezvous host. Works wherever both ends reach frps |
+| `ssh` (when unset and no rendezvous is known) | Over an ssh port forward to the login node. Needs no rendezvous host |
+| `stcp` (when unset and a rendezvous is known) | Through the rendezvous host. Works wherever both ends reach frps |
 | `xtcp` | Straight to the cluster through a UDP hole punched via the rendezvous host, and through the rendezvous host while there is none |
 
 For `stcp` and `xtcp`, set the rendezvous `address` and either paste the frps
@@ -170,7 +170,7 @@ serves over ssh. A rendezvous or a site `frpc` set as in
 | `submit_timeout_s` | 60 | How long one scheduler submit command may take |
 | `jarvis_graph` | empty | The cluster's published JARVIS resource graph, as in the [ssh adapter](ssh.md#settings) |
 | `install_walltime_s` | unset | The walltime of the job that builds a package's software, as in the [ssh adapter](ssh.md#settings) |
-| `link_mode` | `stcp` | `stcp`, `xtcp` or `ssh`; see [the link](#the-link) |
+| `link_mode` | unset | `stcp`, `xtcp` or `ssh`; see [the link](#the-link). Unset, it follows the site's facts: `stcp` when the site's `rendezvous` or relay's `CLIO_RELAY_FRPS_ADDR` names a rendezvous host, otherwise `ssh`. The derived mode is not written into the site's settings |
 
 With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the relay this computer runs. If that relay came from a wheel URL, as the plugin installs it, the same wheel goes to the cluster once its files match the installed ones. If it came from an index, the cluster installs `clio-relay==<this version>`. An editable checkout, a local directory or a git source has no wheel to send, so the sign-in stops and says to set `relay_wheel` or `relay_requirement`.
 

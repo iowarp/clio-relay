@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from clio_relay.jobs.records import OBSERVATION_FAILING_SINCE
 from clio_relay.jobs.refusals import Refusal
@@ -23,6 +23,8 @@ REASON = "observation_failed_reason"
 WHY = "observation_failed_why"
 """Result key: the plain reason relay can't see the job now."""
 KEYS = (FAILED_AT, OBSERVATION_FAILING_SINCE, REASON, WHY)
+SITE_LINK = "site_link"
+"""The link that carries relay's calls to a job's site, as of relay's last look at the job."""
 """The result keys a look that works clears."""
 
 _OLD_PREFIXES = ("relay could not observe the ", "CLIO could not observe the ")
@@ -107,3 +109,39 @@ def lead(state: str, block: Mapping[str, Any], recorded_at: object = None) -> st
 def status_line(state: str, block: Mapping[str, Any], recorded_at: object = None) -> str:
     """The short line a task's status says for a last known state."""
     return f"last known: {state}, as {as_of(block, recorded_at)}; {cannot_see(block)}"
+
+
+def site_link(adapter: object, error: Exception | str | None = None) -> dict[str, Any] | None:
+    """Return the link that carries relay's calls to the site, as relay holds it now.
+
+    A refusal that names the link (a worker link that did not come up) gives it;
+    otherwise the adapter's ``held_link_path()``, which asks the site nothing. None for an
+    adapter that holds no link, such as ssh's connection per call.
+    """
+    if isinstance(error, Refusal) and isinstance(error.data.get("link"), dict):
+        return cast(dict[str, Any], error.data["link"])
+    reader = getattr(adapter, "held_link_path", None)
+    path = reader() if callable(reader) else None
+    dump = getattr(path, "model_dump", None)
+    return cast(dict[str, Any], dump(mode="json")) if callable(dump) else None
+
+
+def keep_site_link(
+    result: dict[str, Any], adapter: object, error: Exception | str | None = None
+) -> None:
+    """Record :func:`site_link` in a job's result, or drop one an earlier look left.
+
+    A failed look that finds no held link (the link dropped and was let go) keeps the
+    last one ``down`` from then, so the card never keeps an ``up`` it cannot stand by.
+    """
+    found = site_link(adapter, error)
+    earlier = result.get(SITE_LINK)
+    if found is None and error is not None and isinstance(earlier, dict):
+        held = cast(dict[str, Any], earlier)
+        if held.get("state") != "down":
+            result[SITE_LINK] = {**held, "state": "down", "since": result.get(FAILED_AT)}
+        return
+    if found is None:
+        result.pop(SITE_LINK, None)
+    else:
+        result[SITE_LINK] = found

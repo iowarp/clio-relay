@@ -104,6 +104,7 @@ if TYPE_CHECKING:
     from filelock import BaseFileLock
 
     from clio_relay.adapters.worker.link import WorkerConnection
+    from clio_relay.links import LinkPath
 
 WORKER_LINK_FILE = "worker-link.json"
 WORKER_KEY_FILE = "worker-key"
@@ -192,7 +193,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         assert isinstance(config, WorkerConfig)
         host, user = ssh_hosts.destination(config.ssh_profile, config.ssh_config_file)
         # Each link protocol is its own placed worker, so it is its own endpoint.
-        return Reach(host, user, config.link_mode)
+        return Reach(host, user, config.mode())
 
     # --- link state -----------------------------------------------------
 
@@ -257,17 +258,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return self.config.remote_dir or f"~/.local/share/clio-relay/worker/{self._site_key()}"
 
     def _link_rendezvous(self) -> Rendezvous:
-        rendezvous = self.config.rendezvous
+        rendezvous = self.config.link_rendezvous()
         if rendezvous is None:
-            address = os.environ.get("CLIO_RELAY_FRPS_ADDR", "")
-            host, _, port = address.rpartition(":")
-            if not host or not port.isdigit():
-                raise Refusal(
-                    RefusalReason.INVALID_CONFIG,
-                    "this link mode needs a rendezvous server in the site's settings, or switch "
-                    "Link mode to ssh",
-                )
-            rendezvous = Rendezvous(address=host, port=int(port))
+            raise Refusal(
+                RefusalReason.INVALID_CONFIG,
+                "this link mode needs a rendezvous server in the site's settings, or switch "
+                "Link mode to ssh",
+            )
         return rendezvous
 
     def _rendezvous(self) -> tuple[Rendezvous, str]:
@@ -360,6 +357,18 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if self.config.ssh_config_file:
             argv += ["-F", str(Path(self.config.ssh_config_file).expanduser())]
         return [*argv, self.config.ssh_profile]
+
+    def held_link_path(self) -> LinkPath | None:
+        """Return the held link's path as it stands now, asking the site nothing.
+
+        None before the first sign-in, or while this relay holds no link to the worker.
+        """
+        link = self.load_link()
+        if link is None:
+            return None
+        with shared.lock:
+            held = shared.connections.get(self._connection_key(link))
+        return held.path() if held is not None else None
 
     def serve_link(self) -> ServeLink | None:
         """Return the worker link's rendezvous and site frpc, for a service here.
@@ -490,7 +499,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             port=0,
             remote_dir=remote_dir,
             session_owner_token=secrets.token_urlsafe(48),
-            link_mode=self.config.link_mode,
+            link_mode=self.config.mode(),
             placed_by=await asyncio.to_thread(relay_code),
             owner_home=ownership.canonical_home(self.context.state_dir),
         )
@@ -661,15 +670,15 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 provider="ssh",
                 why="the worker there runs different code than this relay, so it is replaced",
             )
-        if link.link_mode != self.config.link_mode:
+        if link.link_mode != self.config.mode():
             return Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} was placed for {link.link_mode}, and "
-                f"the site now asks for {self.config.link_mode}; sign in again to "
+                f"the site now asks for {self.config.mode()}; sign in again to "
                 "place it for the new link",
                 provider="ssh",
                 why=f"the worker there was placed for the {link.link_mode} link, and the site "
-                f"now uses {self.config.link_mode}",
+                f"now uses {self.config.mode()}",
             )
         return None
 
@@ -881,7 +890,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             port=0,
             remote_dir=target,
             session_owner_token=secrets.token_urlsafe(48),
-            link_mode=self.config.link_mode,
+            link_mode=self.config.mode(),
             placed_by=my_code,
             owner_home=ownership.canonical_home(self.context.state_dir),
             replaced_codes=ownership.next_replaced_codes(

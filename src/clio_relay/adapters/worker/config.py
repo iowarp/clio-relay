@@ -21,6 +21,7 @@ from clio_relay.site.settings import SchedulerChoice
 
 _REMOTE_DIR_PATTERN = re.compile(r"^(~/)?[A-Za-z0-9_./-]+$")
 RENDEZVOUS_TOKEN_FILE = "rendezvous.token"
+RELAY_FRPS_ADDR_ENV = "CLIO_RELAY_FRPS_ADDR"
 
 
 def rendezvous_token_path(adapter_state_dir: Path) -> Path:
@@ -141,12 +142,13 @@ class WorkerConfig(BaseModel):
         ),
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
-    link_mode: LinkProtocol = Field(
-        default="ssh",
+    link_mode: LinkProtocol | None = Field(
+        default=None,
         description=(
             "How this computer connects to the worker on the cluster. Pick SSH tunnel for "
             "normal access over your SSH login, or a relay mode if direct SSH connections "
-            "are blocked."
+            "are blocked. Left unset, the site's relay server decides: stcp through it when "
+            "the site or relay names one, otherwise SSH tunnel."
         ),
         json_schema_extra=ASK_WHEN_ADDED,
     )
@@ -222,10 +224,32 @@ class WorkerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _outputs_outside(self) -> WorkerConfig:
-        if self.rendezvous is not None and "link_mode" not in self.model_fields_set:
-            self.link_mode = "stcp"
         site_outputs.check_outputs_dir(self.outputs_dir, self.work_dir)
         return self
+
+    def link_rendezvous(self) -> Rendezvous | None:
+        """Return the relay server the link goes through: the site's, else relay's own.
+
+        Relay's own is ``CLIO_RELAY_FRPS_ADDR`` (``host:port``), the one the plugin's
+        launch names for every worker site that sets none.
+        """
+        if self.rendezvous is not None:
+            return self.rendezvous
+        host, _, port = os.environ.get(RELAY_FRPS_ADDR_ENV, "").rpartition(":")
+        if not host or not port.isdigit() or not 1 <= int(port) <= 65_535:
+            return None
+        return Rendezvous(address=host, port=int(port))
+
+    def mode(self) -> LinkProtocol:
+        """Return the link mode: the one set, else what the site's facts give.
+
+        A relay server for the link (:meth:`link_rendezvous`) means stcp through it;
+        with none there is no other way than ssh. The derived mode is never written
+        into the site's settings, so a relay server added later changes it.
+        """
+        if self.link_mode is not None:
+            return self.link_mode
+        return "stcp" if self.link_rendezvous() is not None else "ssh"
 
     def site_work_dir(self) -> str:
         """Return ``work_dir`` as the site's shell names it: absolute, or from ``~``."""

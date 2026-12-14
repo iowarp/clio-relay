@@ -10,7 +10,8 @@ asks which one to use; relay shows that question as a page, and the person picks
 pip there. Relay then shows the install plan and asks to run the install job;
 the person says yes, the job installs the wheel into a JARVIS venv on a compute
 node, and the operation records what is installed. A run of the package uses
-that venv and writes its output, which the person reads back.
+that venv and writes its output, which the person reads back; the run's list
+and map parameters (per-rank grids and a decomposition) reach the package whole.
 
 The package needs no compiler and downloads nothing: pip installs the local
 wheel with no index. The site needs github.com once, for relay's setup of
@@ -299,9 +300,16 @@ async def test_person_installs_and_runs_their_jarvis_package(tmp_path: Path) -> 
             assert result.get("installed"), result
             assert "is installed on" in str(result.get("message")), result
 
-            # A run of the package uses what the install put in place.
+            # A run of the package uses what the install put in place, with a list and a
+            # map parameter as JARVIS's menu types them.
+            grids = [[64, 64], [128, 32]]
+            decomposition = {"x": 2, "y": 1, "periodic": [True, False]}
+            run_package = {
+                **package,
+                "parameters": {"output": output, "grids": grids, "decomposition": decomposition},
+            }
             ran: list[Asked] = []
-            spec = {"package": package, "attributes": {"duration": 600}}
+            spec = {"package": run_package, "attributes": {"duration": 600}}
             settled = await settle(client, "run", {"site": SITE, "spec": spec}, seen, ran)
             view = await until_final(client, str(settled["operation_id"]), seen)
             assert view["state"] == "completed", view
@@ -311,6 +319,8 @@ async def test_person_installs_and_runs_their_jarvis_package(tmp_path: Path) -> 
             marker = cast(dict[str, Any], json.loads(str(read.data["text"])))
             assert marker["schema"] == SCHEMA, marker
             assert VENV_PART in str(marker["prefix"]), marker
+            assert marker["grids"] == grids, marker
+            assert marker["decomposition"] == decomposition, marker
         finally:
             # Best effort: a failed clean-up must not hide why the journey failed.
             for path in (where, outputs):

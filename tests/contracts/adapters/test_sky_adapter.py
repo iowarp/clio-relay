@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from clio_relay import identity
 from clio_relay.adapters.base import AdapterContext
 from clio_relay.adapters.sky import FAKE_SKY_PATH, SkyAdapter, SkyConfig
 from clio_relay.jobs.content import ContentStore
@@ -69,13 +70,13 @@ def test_secrets_come_from_relays_token_store(
             asked.append(name)
             return "from-store" if name == "aws-access-key-id" else None
 
-    fake = types.ModuleType("clio_relay.identity.store")
-    fake.__dict__["TokenStore"] = Store
-    monkeypatch.setitem(sys.modules, "clio_relay.identity.store", fake)
+    # The one store relay's sign-in page writes to (identity.shared()).
+    shared = types.SimpleNamespace(context=types.SimpleNamespace(store=Store()))
+    monkeypatch.setattr(identity, "shared", lambda: shared)
     credentials: dict[str, object] = {
         "provider": "aws",
         "env": {"AWS_ACCESS_KEY_ID": "aws-access-key-id"},
     }
     adapter = _build(tmp_path, credentials=credentials)
-    assert adapter._credential_env() == {"AWS_ACCESS_KEY_ID": "from-store"}  # pyright: ignore[reportPrivateUsage]  # pyright: ignore[reportPrivateUsage]
+    assert adapter._credential_env() == {"AWS_ACCESS_KEY_ID": "from-store"}  # pyright: ignore[reportPrivateUsage]
     assert asked == ["aws-access-key-id"]

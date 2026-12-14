@@ -16,7 +16,7 @@ from typing import Any
 
 from clio_relay.adapters.base import CleansSite
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import JobSpec
+from clio_relay.jobs.spec import JobSpec, param_strings
 
 
 def relay_dir(adapter: Any) -> str | None:
@@ -46,7 +46,8 @@ def job_paths(job: JobSpec) -> list[str]:
     """Return the site paths a job names: its packages' parameters, directory and streams."""
     named = [job.directory, job.stdin_path, job.stdout_path, job.stderr_path]
     for step in job.steps():
-        named += [value for value in step.parameters.values() if isinstance(value, str)]
+        for value in step.parameters.values():
+            named += param_strings(value)
     return [
         path.strip()
         for path in named

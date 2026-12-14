@@ -306,10 +306,12 @@ class AdapterContext:
         """Return a secret the person typed on relay's page, such as an API key.
 
         Ask for it by returning ``SignInNeed(provider=f"keyring:{name}", ...)``.
+        It is read from the one store relay's sign-in page writes it to: the
+        serving relay's (its ``keyring`` setting and configuration directory).
         """
-        from clio_relay.identity.store import TokenStore
+        from clio_relay import identity
 
-        return TokenStore().secret(name)
+        return identity.shared().context.store.secret(name)
 
 
 @runtime_checkable
