@@ -8,8 +8,11 @@
 # program, checks each port as a listening socket in /proc/net/tcp (never by
 # connecting), runs frpc beside the program when CLIO_RELAY_FRPC is set and
 # restarts it if it dies, and writes serve/ready.json once every port is up.
-# It stops on serve/stop, on a signal, on idle release, or when the program
-# exits. A stop gives the program SIGTERM and CLIO_RELAY_STOP_GRACE seconds,
+# A program that exits once it has been ready is started again in this same
+# allocation, counted in serve/relaunches; one that exits before it was ever
+# ready, or CLIO_RELAY_RELAUNCH_TRIES times in a row within a minute of its
+# start, ends the service. Otherwise it stops on serve/stop, on a signal or on
+# idle release. A stop gives the program SIGTERM and CLIO_RELAY_STOP_GRACE seconds,
 # then lists what the program wrote in serve/artifacts.txt and the end in
 # serve/stopped.json.
 
@@ -21,6 +24,7 @@ S=$JOB/serve
 export CLIO_RELAY_JOB_DIR="$JOB"
 GRACE=${CLIO_RELAY_STOP_GRACE:-30}
 IDLE=${CLIO_RELAY_IDLE_S:-0}
+TRIES=${CLIO_RELAY_RELAUNCH_TRIES:-3}
 FRPC=${CLIO_RELAY_FRPC:-}
 SVC_DIR=${CLIO_RELAY_SERVICE_DIR:-$JOB}
 # One directory can reach the job under two names (a /home link to /mnt/common).
@@ -154,14 +158,15 @@ finish() {
     mv -f "$S/artifacts.txt.tmp" "$S/artifacts.txt"
     # A staged frpc is a copy of a content-addressed input; the site keeps the blob.
     [ -f "$S/frpc" ] && rm -f "$S/frpc"
-    write_json stopped.json "{\"reason\": \"$reason\", \"exit_code\": $code, \"frpc_restarts\": $restarts$extra}"
+    write_json stopped.json "{\"reason\": \"$reason\", \"exit_code\": $code, \"frpc_restarts\": $restarts, \"relaunches\": $relaunches$extra}"
     note "ended: $reason, program exit code $code"
 }
 
 mkdir -p "$S"
-rm -f "$S/ready.json" "$S/stopped.json" "$S/stop-begin" "$S/frpc-restarts"
+rm -f "$S/ready.json" "$S/stopped.json" "$S/stop-begin" "$S/frpc-restarts" "$S/relaunches"
 : > "$S/started"
 restarts=0
+relaunches=0
 
 while read -r name port proto path; do
     [ -n "$name" ] || continue
@@ -179,12 +184,18 @@ case $FRPC in
 esac
 [ -n "$FRPC" ] && [ -f "$FRPC" ] && [ ! -x "$FRPC" ] && chmod u+x "$FRPC"
 
-(
-    unset CLIO_RELAY_FRP_TOKEN CLIO_RELAY_FRP_SK CLIO_RELAY_HOP_TOKEN
-    cd "$SVC_DIR" && exec "$@"
-) > "$S/service.log" 2>&1 < /dev/null &
-svc=$!
-note "started program pid $svc on $(hostname)"
+: > "$S/service.log"
+start_program() {
+    (
+        unset CLIO_RELAY_FRP_TOKEN CLIO_RELAY_FRP_SK CLIO_RELAY_HOP_TOKEN
+        cd "$SVC_DIR" && exec "$@"
+    ) >> "$S/service.log" 2>&1 < /dev/null &
+    svc=$!
+    svc_at=$(date +%s)
+    up=0
+    note "started program pid $svc on $(hostname)"
+}
+start_program "$@"
 
 frpc_pid=
 start_frpc() {
@@ -199,12 +210,29 @@ trap 'reason=signal' TERM INT HUP
 ready=0
 idle_for=0
 beat=0
+quick=0
+code=
 while :; do
     stop_asked && reason=${reason:-stopped}
     [ -n "$reason" ] && break
     if ! alive "$svc"; then
-        reason=exited
-        break
+        wait "$svc"
+        code=$?
+        # A run of a minute or more, once ready, was not a failed start.
+        [ "$up" = 1 ] && [ "$(($(date +%s) - svc_at))" -ge 60 ] && quick=0
+        if [ "$ready" = 0 ] || [ "$quick" -ge "$TRIES" ]; then
+            [ "$ready" = 1 ] && note "the program keeps exiting soon after it starts ($quick relaunches in a row); not starting it again"
+            reason=exited
+            break
+        fi
+        quick=$((quick + 1))
+        relaunches=$((relaunches + 1))
+        printf '%s\n' "$relaunches" > "$S/relaunches"
+        note "program pid $svc exited with code $code; starting it again in this allocation (relaunch $relaunches)"
+        code=
+        start_program "$@"
+        sleep 1
+        continue
     fi
     # The login hop, when there is one, keeps running while this beats.
     if [ "$beat" -le 0 ]; then
@@ -218,11 +246,12 @@ while :; do
         note "frpc exited, starting it again (restart $restarts)"
         start_frpc
     fi
-    if [ "$ready" = 0 ] && healthy && registered; then
-        ready=1
+    if [ "$up" = 0 ] && healthy && registered; then
+        up=1
         ports=$(awk 'NF { printf "%s\"%s\": %s", (n++ ? ", " : ""), $1, $2 }' "$S/ports")
         write_json ready.json "{\"host\": \"$(hostname)\", \"pid\": $svc, \"ports\": {$ports}}"
-        note "ready"
+        [ "$ready" = 1 ] && note "ready again after relaunch $relaunches" || note "ready"
+        ready=1
     fi
     if [ "$ready" = 1 ] && [ "$IDLE" -gt 0 ]; then
         if [ "$(connections)" -gt 0 ]; then
@@ -252,8 +281,10 @@ if alive "$svc"; then
         kill -KILL "$svc" 2>/dev/null
     fi
 fi
-wait "$svc"
-code=$?
+if [ -z "$code" ]; then
+    wait "$svc"
+    code=$?
+fi
 [ -n "$frpc_pid" ] && kill -TERM "$frpc_pid" 2>/dev/null
 finish "$reason" "$code"
 

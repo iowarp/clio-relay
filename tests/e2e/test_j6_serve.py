@@ -54,6 +54,12 @@ def _running_on_site(fx: dict[str, str], token: str) -> list[str]:
     return h.site_shell(fx, HOST, script).split()
 
 
+def _allocations(fx: dict[str, str], operation: str) -> list[str]:
+    """The Slurm job ids whose job name carries ``operation``."""
+    listed = h.site_shell(fx, HOST, "squeue -h -o '%i %j'", check=False).splitlines()
+    return [line.split()[0] for line in listed if operation in line]
+
+
 def _note(view: dict[str, Any]) -> str:
     result = cast(dict[str, Any], view.get("result") or {})
     endpoint = cast(dict[str, Any], result.get("endpoint") or {})
@@ -109,30 +115,51 @@ async def test_serve_forward_comes_back_and_stop_ends_it(
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(1200)
-async def test_service_program_killed_is_told_on_the_card(
+async def test_service_program_killed_is_relaunched_in_its_job(
     relay_home: RelayHome, slurm: dict[str, str]
 ) -> None:
-    """The service's program dies on the site: the card ends the service and says why,
-    and relay lets the desktop port go. Relay relaunches its forward, not the program."""
+    """The service's program dies on the site: its job starts it again within the same
+    allocation, the page answers again on the same desktop port, and the card says so."""
     token = h.new_token("j6k")
     async with h.crashable_session(relay_home) as session:
         client = session.client
         await h.sign_in(client, SITE)
         service, port = await h.serve_ready(client, SITE, h.service_spec(token))
         marker = h.forward_marker(relay_home, service, port, h.plan_mode(relay_home, service))
+        jobs = _allocations(slurm, service)
+        assert len(jobs) == 1, jobs
         pids = _running_on_site(slurm, token)
         assert pids, "the page runs nowhere on the site"
         h.site_shell(slurm, HOST, f"kill {' '.join(pids)}")
 
+        async def relaunched() -> dict[str, Any] | None:
+            h.accepted(await call(client, "describe", {"job": service}), "describe")
+            link = cast(dict[str, Any] | None, (await h.card(client, service)).get("link"))
+            return link if link and (link.get("relaunches") or 0) >= 1 else None
+
+        link = await h.until(
+            relaunched, what="the card to say the program was started again", timeout_s=300
+        )
+        assert "started again" in str(link["endpoint_note"]), link
+        again = _running_on_site(slurm, token)
+        assert again and not set(again) & set(pids), (pids, again)
+        h.eventually(
+            lambda: h.fetch(port) == token, what="the page on the same port", timeout_s=120
+        )
+        assert _allocations(slurm, service) == jobs, "the program moved to a new allocation"
+        view = h.accepted(await call(client, "describe", {"job": service}), "describe")
+        assert view["state"] == "running" and h.endpoint_port(view) == port, view
+
+        h.accepted(await call(client, "serve", {"stop": service, "wait_s": 60}), "stop")
         ended = await h.wait_state(client, service, h.FINAL_STATES, timeout_s=300)
+        assert ended["state"] in ("completed", "cancelled"), ended
         card = await h.card(client, service)
-        said = str(card.get("end") or "") + " " + str(ended.get("error") or "")
-        assert "exited" in said or "signalled" in said, card
         assert card["link"] is None, card
         h.eventually(lambda: not h.forwards_with(marker), what="the forward to end", timeout_s=120)
         h.eventually(
             lambda: h.port_free(port), what=f"desktop port {port} to be free", timeout_s=60
         )
+        assert not _running_on_site(slurm, token), "the page still runs on the site"
 
 
 @pytest.mark.asyncio

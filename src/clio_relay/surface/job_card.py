@@ -799,8 +799,9 @@ def _link(record: OperationRecord) -> dict[str, Any] | None:
     ``reconnecting`` or ``down``, and since when.
 
     A service's is its forward's, as the forward last saw it, with the service's own
-    line (``endpoint_note``) and how often its desktop port was bound again
-    (``rebinds``). Any other job's is the link that carries relay's calls to its site,
+    line (``endpoint_note``), how often its desktop port was bound again
+    (``rebinds``) and how often its program was started again in its job
+    (``relaunches``). Any other job's is the link that carries relay's calls to its site,
     as of relay's last look at the job (``result.site_link``); it has no endpoint, so
     those two are None. A site with no held link (ssh's connection per call) has none.
     """
@@ -816,12 +817,17 @@ def _link(record: OperationRecord) -> dict[str, Any] | None:
         if not isinstance(link, dict):
             return None
         shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
-        return {**shown, "endpoint_note": held.get("note"), "rebinds": held.get("rebinds") or 0}
+        return {
+            **shown,
+            "endpoint_note": held.get("note"),
+            "rebinds": held.get("rebinds") or 0,
+            "relaunches": held.get("relaunches") or 0,
+        }
     link = result.get(last_known.SITE_LINK)
     if not isinstance(link, dict):
         return None
     shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
-    return {**shown, "endpoint_note": None, "rebinds": None}
+    return {**shown, "endpoint_note": None, "rebinds": None, "relaunches": None}
 
 
 def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:

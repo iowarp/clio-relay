@@ -635,6 +635,21 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 return None
             raise
 
+    async def _read_relaunches(self, plan: ServePlan, adapter: Any) -> None:
+        """Take the count of program relaunches the site's wrapper keeps in ``relaunches``."""
+        if plan.package:
+            return
+        try:
+            raw = await self._read(plan, adapter, "relaunches")
+        except Refusal as refusal:
+            logger.info("serve %s: relaunches unread: %s", plan.operation_id, refusal)
+            return
+        with contextlib.suppress(ValueError):
+            count = int((raw or b"0").strip() or 0)
+            if count > plan.relaunches:
+                plan.relaunches = count
+                self._save(plan)
+
     async def _frpc_problem(self, plan: ServePlan, adapter: Any) -> str | None:
         if plan.mode != "frp":
             return None
@@ -730,6 +745,12 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         mount_note = await self._mount(plan)
         if mount_note:
             notes.append(mount_note)
+        await self._read_relaunches(plan, adapter)
+        if plan.relaunches:
+            notes.append(
+                f"the program exited and was started again {times(plan.relaunches)} "
+                "within the job's allocation"
+            )
         if plan.rebinds:
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
         if plan.forward_lasting is False:

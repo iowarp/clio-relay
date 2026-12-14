@@ -18,7 +18,7 @@ from clio_relay.serve.plan import free_loopback_port, site_file
 pytestmark = pytest.mark.release_platform("posix")
 
 SERVICE = """
-import os, signal, socket, sys
+import os, signal, socket, sys, time
 port = int(sys.argv[1])
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -31,6 +31,7 @@ def stop(*_):
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
 if len(sys.argv) > 2:
+    time.sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 0)
     sys.exit(int(sys.argv[2]))
 signal.pause()
 """
@@ -123,3 +124,18 @@ def test_a_taken_port_is_refused_before_the_program_starts(tmp_path: Path, jobs:
     assert stopped["port_name"] == "main"
     assert job.process.returncode == 98
     assert not (tmp_path / "seen-secret.txt").exists()
+
+
+def test_a_program_that_keeps_dying_once_ready_is_relaunched_then_given_up(
+    tmp_path: Path, jobs: list[Job]
+) -> None:
+    """A program that was ready is started again in the job; one that keeps dying soon
+    after each start ends the service, with the count in ``stopped.json``."""
+    port = free_loopback_port()
+    job = Job(tmp_path, port, "3", "3", env={"CLIO_RELAY_RELAUNCH_TRIES": "2"})
+    jobs.append(job)
+    stopped = job.stopped()
+    assert stopped["reason"] == "exited" and stopped["exit_code"] == 3, stopped
+    assert stopped["relaunches"] == 2, stopped
+    assert (job.serve / "relaunches").read_text(encoding="utf-8").strip() == "2"
+    assert job.process.returncode == 3

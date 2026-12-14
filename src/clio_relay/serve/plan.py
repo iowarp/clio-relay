@@ -164,6 +164,10 @@ class ServePlan(BaseModel):
         ),
     )
     rebinds: int = 0
+    relaunches: int = Field(
+        default=0,
+        description="How many times the site's wrapper started the program again in its job",
+    )
     desktop_closed_at: datetime | None = Field(
         default=None,
         description="When ``clio-relay shutdown`` closed the desktop ports; relay keeps them shut",
@@ -203,6 +207,7 @@ class ServePlan(BaseModel):
             note=note,
             link=link,
             rebinds=self.rebinds,
+            relaunches=self.relaunches,
         )
 
     def service_env(self) -> dict[str, str]:
