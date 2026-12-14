@@ -298,7 +298,13 @@ Each entry has `job_id`, `kind` (`check`, `install`, `run` or `service`),
 `label`, `phase`, `outcome` (`succeeded`, `needs_decision`, `failed` or
 `cancelled` once it ended), `exit_code`, `native_state`, `submitted_at`,
 `started_at`, `ended_at` with their `clocks`, the install `log`, and `current`
-for the one `job_id` names. The operation record keeps the check and install
+for the one `job_id` names. A check that ended needing a decision (JARVIS's
+exit 3) did its job: its outcome is `needs_decision`, its record's `state` is
+`completed`, and `native_state` keeps what the site said (`failed`). An entry's
+`started_at` and `ended_at` are always on one clock, so their difference is the
+job's duration: the scheduler's when the site recorded both, else this
+computer's for both (when relay first saw the job running, and when it saw it
+end). The operation record keeps the check and install
 jobs in its `jobs` list; relay appends each one when it submits it and changes
 it only with what it sees of that job.
 
