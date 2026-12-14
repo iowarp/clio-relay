@@ -88,6 +88,7 @@ and relay's ssh forwarder when its connection is: the desktop's own hop is recon
 RENDEZVOUS_BACK: Final = ("login to server success", "the ssh connection is back")
 """What they log when that hop is back."""
 SITE_GONE: Final = "doesn't exist"
+VISITOR_READY: Final = "start visitor success"
 """What frps answers a visitor whose site holds no proxy of that name (``custom listener
 for [name] doesn't exist``, ``xtcp server for [name] doesn't exist``): nothing is
 registered on the site's end, so no protocol carries the link until it is placed again."""
@@ -170,7 +171,7 @@ class LinkPath(BaseModel):
             said = f": {gap.error}" if gap is not None and gap.cleared_at is None else ""
             return (
                 f"the {self.requested} link lost its connection"
-                f"{f' at {at}' if at else ''}{said}; relay is connecting again on the "
+                f"{f' at {at}' if at else ''}{said}; connecting again on the "
                 "same desktop port"
             )
         if self.state == "down" and gap is not None and gap.cleared_at is None:
@@ -189,7 +190,7 @@ class LinkPath(BaseModel):
             because = f" ({self.fallback.reason})" if self.fallback.reason else ""
             return (
                 f"the direct path (xtcp) is not open{because}; calls go through the "
-                "rendezvous host (stcp) while relay keeps trying it"
+                "rendezvous host (stcp) while it is tried again"
             )
         if self.carrying == "xtcp":
             return "direct path (xtcp) open"
@@ -213,9 +214,13 @@ class PathReader:
 
     def feed(self, line: str) -> None:
         """Take one log line."""
-        if any(marker in line for marker in CONNECT_FAILED):
+        open_gap = self._event is not None and self._event.cleared_at is None
+        if open_gap and self._rendezvous_gap and any(m in line for m in CONNECT_FAILED):
+            # The desktop's own hop being gone explains this failure; logging in again
+            # clears it, rather than waiting for a connection nobody makes until then.
+            pass
+        elif any(marker in line for marker in CONNECT_FAILED):
             said = _said(line)
-            open_gap = self._event is not None and self._event.cleared_at is None
             since = self._event.at if open_gap and self._event is not None else _logged_at(line)
             self._event = LinkEvent(at=since, error=said, site_gone=SITE_GONE in said)
             self._rendezvous_gap = False
@@ -464,6 +469,26 @@ def connects(endpoint: ChannelEndpoint, timeout_s: float) -> None:
 
 ProcessFactory = Callable[..., "subprocess.Popen[bytes]"]
 
+_reconcile_lock = threading.Lock()
+
+
+def _reconcile_in_background() -> None:
+    """Reap stale frp visitors off the link-startup critical path."""
+    if not _reconcile_lock.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            from clio_relay.frp_visitor_reconciliation import reconcile_stale_frp_visitors
+
+            reconcile_stale_frp_visitors()
+        except Exception:  # noqa: BLE001 - best-effort housekeeping
+            pass
+        finally:
+            _reconcile_lock.release()
+
+    threading.Thread(target=run, name="clio-relay-frp-reconcile", daemon=True).start()
+
 
 @dataclass
 class _Held:
@@ -471,6 +496,7 @@ class _Held:
     directory: object | None
     lines: deque[str] = field(default_factory=lambda: deque[str](maxlen=LOG_LINES))
     pump: threading.Thread | None = None
+    ready: threading.Event = field(default_factory=threading.Event)
 
 
 class Link:
@@ -522,10 +548,9 @@ class Link:
         directory = None
         if spec.protocol != "ssh":
             from clio_relay.frp_link import VISITOR_CONFIG_DIR_PREFIX
-            from clio_relay.frp_visitor_reconciliation import reconcile_stale_frp_visitors
             from clio_relay.scratch import ScratchDir
 
-            reconcile_stale_frp_visitors()
+            _reconcile_in_background()
             directory = ScratchDir(VISITOR_CONFIG_DIR_PREFIX)
             argv, env = launch(spec, Path(directory.name))
         else:
@@ -567,6 +592,12 @@ class Link:
         assert held is not None
         attempt_s = self.spec.wait_s + 5.0 if self.protocol == "xtcp" else 5.0
         deadline = time.monotonic() + timeout_s + (attempt_s if self.protocol == "xtcp" else 0)
+        if self.protocol != "ssh" and self._spawn is _spawn and held.pump is not None:
+            # Wait for the visitor to bind its loopback port before probing it:
+            # on Windows, an early connect to an unbound port stalls ~2 s per try
+            # in TCP SYN backoff even after the visitor starts listening.
+            wait_s = min(attempt_s, max(deadline - time.monotonic(), 0.5))
+            held.ready.wait(timeout=wait_s)
         last = "it did not answer"
         while True:
             if self._stopped:
@@ -596,12 +627,17 @@ class Link:
         return LinkFailed(message, path, site_gone=SITE_GONE in (said or ""))
 
     def _pump(self, stream: IO[bytes], held: _Held) -> None:
-        with contextlib.suppress(OSError, ValueError):
-            for raw in stream:
-                line = raw.decode("utf-8", errors="replace").rstrip()
-                with self._lock:
-                    held.lines.append(line)
-                    self._reader.feed(line)
+        try:
+            with contextlib.suppress(OSError, ValueError):
+                for raw in stream:
+                    line = raw.decode("utf-8", errors="replace").rstrip()
+                    with self._lock:
+                        held.lines.append(line)
+                        self._reader.feed(line)
+                    if VISITOR_READY in line or SITE_GONE in line:
+                        held.ready.set()
+        finally:
+            held.ready.set()
 
     def open(self, *, timeout_s: float = 30.0) -> Stream:
         """Open one stream to the site's first port over the link."""

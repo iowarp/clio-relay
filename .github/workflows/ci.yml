@@ -1,21 +1,36 @@
 name: ci
 
+# Narrow and deep: exact static checks, contracts at relay's real boundaries,
+# end-to-end journeys through real adapters and transports, and an install
+# smoke per OS. The release workflow calls this one, so a red tag never
+# publishes.
 on:
   push:
-    branches: ["main"]
-    tags: ["v*"]
+    branches: ["main", "develop", "relay_ready"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "develop"]
   merge_group:
     types: [checks_requested]
+  workflow_call:
+
+# develop and relay_ready are pushed together at the same commit: one run per
+# event and commit. A tag (only reached through the release workflow) gets its
+# own group and is never cancelled.
+concurrency:
+  group: clio-relay-ci-${{ github.ref_type == 'tag' && github.ref || format('{0}-{1}', github.event_name, github.sha) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
 
+env:
+  UV_VERSION: "0.11.28"
+
 jobs:
-  lint:
-    name: ruff and pyright
+  static:
+    name: format, lint and types
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -25,31 +40,31 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
-          version: "0.11.28"
+          version: ${{ env.UV_VERSION }}
       - name: install dependencies
-        # The pyright ratchet is measured with every extra installed: without
-        # globus-sdk and tapipy their adapters type-check as unknown.
+        # Every extra, so the Globus and Tapis adapters type-check against their SDKs.
         run: uv sync --python "3.12" --locked --all-groups --all-extras
       - name: ruff check
         run: uv run --no-sync ruff check
       - name: ruff format
         run: uv run --no-sync ruff format --check
-      - name: pyright, held to the error ratchet
-        run: uv run --no-sync python scripts/check_pyright_ratchet.py
-      - name: file size ratchet
-        run: uv run --no-sync python scripts/check_file_size.py
-      - name: no classes inside functions
-        run: uv run --no-sync python scripts/check_no_class_in_function.py
+      - name: pyright
+        run: uv run --no-sync pyright
 
-  test:
-    name: ${{ matrix.os }} / python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12", "3.13", "3.14"]
+  contracts:
+    name: contracts at relay's boundaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Slurm for the partitions relay registers on Tapis.
+      FX_SITES: ssh slurm
     steps:
+      - name: name the fixture paths
+        run: |
+          {
+            echo "FX_STATE_DIR=$RUNNER_TEMP/fx"
+            echo "CLIO_RELAY_FIXTURES_ENV=$RUNNER_TEMP/fx/fixtures.env"
+          } >>"$GITHUB_ENV"
       - name: check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -58,46 +73,31 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
-          version: "0.11.28"
+          version: ${{ env.UV_VERSION }}
       - name: install dependencies
-        run: uv sync --python "${{ matrix.python-version }}" --locked --all-groups --all-extras
+        run: uv sync --python "3.12" --locked --all-groups --all-extras
+      - name: start the fixture site
+        run: scripts/ares/fixtures.sh up
       - name: pytest
-        run: uv run --no-sync pytest
-
-  adapter-template:
-    name: adapter template conformance / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
+        # The golden homes are recorded here from the released wheels on every run,
+        # never committed: they hold absolute paths and the fixture's key.
+        run: uv run --no-sync pytest tests/contracts
+      - name: the adapter template's conformance kit
+        # What the template's README tells a newcomer to run.
         working-directory: examples/adapter-template
-    steps:
-      - name: check out repository
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-      - name: install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
-        with:
-          version: "0.11.28"
-      # What the template's README tells a newcomer to run: the conformance kit
-      # against the fake facility, with clio-relay from this checkout.
-      - name: pytest
         run: uv run --python "3.12" pytest
+      - name: remove the fixture site
+        if: always()
+        run: scripts/ares/fixtures.sh down --images
 
-  # A regression check that does not gate merges: the conformance kit for the
-  # ssh adapter (W2's fx-ssh, fx-slurm and fx-pbs) and the worker adapter
-  # (placed on fx-slurm, linked through fx-frps), on Docker fixtures.
-  adapter-conformance:
-    name: ssh and worker conformance on the fixture sites
+  e2e:
+    name: journeys on the fixture sites
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 60
     env:
-      FX_SITES: ssh slurm pbs frps
+      FX_SITES: ssh slurm pbs otp frps
+      # Headless ssh asks clio-relay-askpass for the password and the OTP code.
+      SSH_ASKPASS_REQUIRE: force
     steps:
       - name: name the fixture and worker paths
         run: |
@@ -115,7 +115,7 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
-          version: "0.11.28"
+          version: ${{ env.UV_VERSION }}
       - name: install dependencies
         run: uv sync --python "3.12" --locked --all-groups
       - name: build the wheel the worker site installs
@@ -129,17 +129,26 @@ jobs:
             "$CLIO_RELAY_FIXTURES_ENV" "$(ls "$RUNNER_TEMP"/dist/clio_relay-*.whl)" \
             "$RELAY_TEST_WORKER_CONFIG"
       - name: pytest
-        run: >
-          uv run --no-sync pytest
-          tests/relay_ssh/test_ssh_conformance.py
-          tests/worker/test_conformance_worker.py
+        run: uv run --no-sync pytest tests/e2e
       - name: remove the fixture sites
         if: always()
         run: scripts/ares/fixtures.sh down --images
 
-  build:
-    name: build the wheel and sdist
-    runs-on: ubuntu-latest
+  install:
+    name: install smoke / ${{ matrix.os }} / python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python-version: "3.12" }
+          - { os: windows-latest, python-version: "3.12" }
+          - { os: macos-latest, python-version: "3.12" }
+          - { os: ubuntu-latest, python-version: "3.14" }
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: check out repository
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -148,12 +157,26 @@ jobs:
       - name: install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
-          version: "0.11.28"
-      - name: build
-        run: uv build
-      - name: install the wheel and run its entry point
-        shell: bash
+          version: ${{ env.UV_VERSION }}
+      - name: build the wheel and sdist
+        run: uv build -o "$RUNNER_TEMP/dist"
+      - name: install the wheel into a clean environment
         run: |
           set -euo pipefail
-          wheel="$(ls dist/clio_relay-*.whl)"
-          uv run --python 3.12 --no-project --with "$wheel" clio-relay --help
+          venv="$RUNNER_TEMP/smoke"
+          uv venv --python "${{ matrix.python-version }}" "$venv"
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$venv/Scripts"; else bin="$venv/bin"; fi
+          wheel="$(ls "$RUNNER_TEMP"/dist/clio_relay-*.whl)"
+          uv pip install --python "$venv" "${wheel}[testing]" "pytest-timeout>=2.3"
+          echo "SMOKE_BIN=$bin" >>"$GITHUB_ENV"
+      - name: run the entry points
+        run: |
+          set -euo pipefail
+          "$SMOKE_BIN/clio-relay" --help
+          "$SMOKE_BIN/python" -m clio_relay --help
+      - name: the local journey and the platform smoke, against the installed wheel
+        # From the checkout root, clio_relay imports from the wheel: the source
+        # lives under src/, which is not on the path.
+        run: >
+          "$SMOKE_BIN/python" -m pytest -p no:cacheprovider
+          tests/e2e/test_j1_local.py tests/smoke

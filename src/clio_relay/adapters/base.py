@@ -121,6 +121,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import InputRef, JobSpec, PackageRef, ServiceSpec
+from clio_relay.jobs.stopping import StopTracker, stop_budget_from
 from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
@@ -128,13 +129,18 @@ if TYPE_CHECKING:
 
 Verb = Literal["describe", "run", "exec", "files", "serve"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
-# How long relay's cancel waits for a stopped job to exit: by default JARVIS gives
-# ``ppl stop`` 60 s and the pipeline 20 s more before it ends the job's processes.
-STOP_WAIT_S = 120.0
 ASKED_WHEN_ADDED = "x-relay-asked-when-added"
 """A ``Config`` property's JSON Schema key: the add dialog asks for this optional
 setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
 ASK_WHEN_ADDED: dict[str, Any] = {ASKED_WHEN_ADDED: True}
+SHOWN_WHEN_KEY = "x-relay-shown-when"
+"""A ``Config`` property's JSON Schema key: show this field or group only when a
+sibling choice holds one of the listed values."""
+
+
+def shown_when(field: str, values: tuple[str, ...]) -> dict[str, Any]:
+    """Return a schema extra showing this field only when ``field`` is in ``values``."""
+    return {SHOWN_WHEN_KEY: {"field": field, "in": list(values)}}
 
 
 class PartitionInfo(BaseModel):
@@ -300,10 +306,12 @@ class AdapterContext:
         """Return a secret the person typed on relay's page, such as an API key.
 
         Ask for it by returning ``SignInNeed(provider=f"keyring:{name}", ...)``.
+        It is read from the one store relay's sign-in page writes it to: the
+        serving relay's (its ``keyring`` setting and configuration directory).
         """
-        from clio_relay.identity.store import TokenStore
+        from clio_relay import identity
 
-        return TokenStore().secret(name)
+        return identity.shared().context.store.secret(name)
 
 
 @runtime_checkable
@@ -402,6 +410,38 @@ class ShutsDown(Protocol):
 
     async def shutdown(self) -> list[dict[str, Any]]:
         """Stop the site's relay-owned processes and say which."""
+        ...
+
+
+@runtime_checkable
+class Releases(Protocol):
+    """An adapter whose instance holds connections of its own. Optional.
+
+    A caller that builds an adapter for one look (the Compute page's Test, a probe
+    after a sign-in) calls ``release`` when it is done, whatever the outcome. It
+    closes what this instance opened and nothing else: no process on the site and
+    no connection another instance or relay process holds. It must return within a
+    few seconds.
+    """
+
+    async def release(self) -> None:
+        """Close the connections this instance opened."""
+        ...
+
+
+@runtime_checkable
+class Looks(Protocol):
+    """An adapter that can look at its site quickly. Optional.
+
+    The Compute page's Test and the probe after a sign-in call ``look`` instead of
+    ``describe``: they need the site answering and its scheduler's facts (the
+    scheduler and its partitions), not the resource graph, Spack or MPI. A look
+    reads the scheduler's facts through JARVIS's scheduler-only path, as describe
+    reads the rest through JARVIS. An adapter without it is described.
+    """
+
+    async def look(self) -> SiteInfo:
+        """Return the site's scheduler and partitions, with few facts."""
         ...
 
 
@@ -554,28 +594,39 @@ class BaseAdapter[ConfigT: BaseModel]:
         """End a job for relay's cancel: a clean stop first, then the scheduler's cancel.
 
         :meth:`stop` lets a JARVIS pipeline run its packages' own ``stop()``; relay
-        then waits up to :data:`STOP_WAIT_S` for the job to exit and release its
-        allocation. JARVIS itself cancels a job that has not started, or whose
-        packages declare no ``stop()``. An adapter without :meth:`stop`, a stop
-        that fails, or a job still running after the wait is cancelled. A job
-        whose package said how long its application needs to end
+        then follows JARVIS's recorded stop phases (:class:`~clio_relay.jobs.stopping.StopTracker`)
+        against the budget relay passed, escalating to :meth:`cancel` only when a
+        phase overruns its budget or JARVIS never records seeing the request within
+        the budget-derived fallback. JARVIS itself cancels a job that has not
+        started, or whose packages declare no ``stop()``. An adapter without
+        :meth:`stop`, or a stop that fails, is cancelled. A job whose package said
+        how long its application needs to end
         (:func:`~clio_relay.jobs.endings.ending_window`) is not cancelled: JARVIS
         waits for it, capped by the job's own limit, and the status says so.
         """
         try:
+            asked = time.time()
             status = await self.stop(handle)
-            deadline = time.monotonic() + STOP_WAIT_S
-            while not status.state.final and time.monotonic() < deadline:
-                if (window := ending_window(status, STOP_WAIT_S)) is not None:
-                    return status.model_copy(update={"message": stopping_line(window)})
+            tracker = StopTracker(stop_budget_from(handle.data))
+            while not status.state.final:
+                if (
+                    window := ending_window(status, tracker.window_grace_s(status.control), asked)
+                ) is not None:
+                    return status.model_copy(
+                        update={"message": stopping_line(window, status.control)}
+                    )
+                if tracker.overrun(status):
+                    break
                 await asyncio.sleep(2.0)
                 status = await self.status(handle)
         except Refusal:
             return await self.cancel(handle)
         if status.state.final:
             return status
-        if (window := ending_window(status, STOP_WAIT_S)) is not None:
-            return status.model_copy(update={"message": stopping_line(window)})
+        if (
+            window := ending_window(status, tracker.window_grace_s(status.control), asked)
+        ) is not None:
+            return status.model_copy(update={"message": stopping_line(window, status.control)})
         return await self.cancel(handle)
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
@@ -613,6 +664,16 @@ class BaseAdapter[ConfigT: BaseModel]:
         the install's (``metadata.install``).
         """
         raise not_implemented(self.name, "install")
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan the job :meth:`install` would submit, without submitting it.
+
+        Returns JARVIS's ``jarvis.submit-plan.v1`` document (with ``plan_sha256``),
+        or ``None`` when the adapter does not plan installs.
+        """
+        return None
 
     async def jarvis_home(self) -> str | None:
         """The site home relay's JARVIS root is under, as the site's shell names it.
@@ -702,7 +763,9 @@ class BaseAdapter[ConfigT: BaseModel]:
 __all__ = [
     "ASKED_WHEN_ADDED",
     "ASK_WHEN_ADDED",
+    "SHOWN_WHEN_KEY",
     "VERBS",
+    "shown_when",
     "Adapter",
     "AdapterContext",
     "BaseAdapter",
@@ -724,6 +787,7 @@ __all__ = [
     "PackageRef",
     "Refusal",
     "RefusalReason",
+    "Releases",
     "STALL_S",
     "ServiceSpec",
     "ShutsDown",

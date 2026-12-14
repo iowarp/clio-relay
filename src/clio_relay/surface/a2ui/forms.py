@@ -14,19 +14,28 @@ mapping the adapter's ``Config`` validates.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 import yaml
 
-from clio_relay.adapters.base import ASKED_WHEN_ADDED
-from clio_relay.surface.a2ui.components import Tree, bound
+from clio_relay.adapters.base import ASKED_WHEN_ADDED, SHOWN_WHEN_KEY
+from clio_relay.surface.a2ui.components import PICKER, Tree, bound
 from clio_relay.surface.a2ui.i18n import _
+
+
+def _first(raw: Any) -> str:
+    if isinstance(raw, list):
+        items = cast(list[Any], raw)
+        return str(items[0]) if items and items[0] not in (None, "") else ""
+    return "" if raw in (None, "") else str(raw)
+
 
 FORM_ERROR = ""
 """The error key for a message about the whole form, not one field."""
 
-Kind = Literal["text", "number", "integer", "bool", "choice", "lines", "yaml"]
+Kind = Literal["text", "secret", "number", "integer", "bool", "choice", "lines", "yaml", "group"]
 
 _WORDS = {
     "api": "API",
@@ -51,6 +60,24 @@ _LABELS = {
     ("globus", "endpoint"): "Globus Compute endpoint ID",
     ("ssh", "ssh_profile"): "SSH host",
     ("worker", "ssh_profile"): "SSH host",
+    ("worker", "link_mode"): "Connection method",
+    ("worker", "rendezvous"): "Relay server",
+    ("worker", "relay_wheel"): "Worker wheel",
+    ("worker", "relay_requirement"): "Worker package",
+}
+_OPTION_LABELS: dict[tuple[str, str], dict[str, str]] = {
+    ("worker", "link_mode"): {
+        "ssh": "SSH tunnel",
+        "stcp": "Relay server (stcp)",
+        "xtcp": "Direct with relay fallback (xtcp)",
+    },
+}
+_OPTION_SUBTITLES: dict[tuple[str, str], dict[str, str]] = {
+    ("worker", "link_mode"): {
+        "ssh": "Connects over your SSH login; no relay server needed",
+        "stcp": "Routes traffic through a relay server when direct SSH is blocked",
+        "xtcp": "Tries a direct connection first, falling back to the relay server",
+    },
 }
 _HOST_HELP = "An alias from ~/.ssh/config or a saved SSH host"
 _HELP = {("ssh", "ssh_profile"): _HOST_HELP, ("worker", "ssh_profile"): _HOST_HELP}
@@ -81,12 +108,16 @@ class Field:
     required: bool = False
     options: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
+    option_subtitles: tuple[str, ...] = ()
     default: Any = None
     # An optional setting the add dialog asks for too (``ASK_WHEN_ADDED``).
     asked: bool = False
     # A sibling choice and the value it must hold for this field to apply; until then a
     # reader that knows ``enabled`` (schemas 0.9.1) shows the field shaded.
     enabled_when: tuple[str, str] | None = None
+    # A sibling choice and the values for which this field or group is shown at all.
+    shown_when: tuple[str, tuple[str, ...]] | None = None
+    children: tuple[Field, ...] = ()
 
     def option_labels(self) -> list[dict[str, str]]:
         """Return the choice's options as ChoicePicker options."""
@@ -94,6 +125,22 @@ class Field:
         return [
             {"label": _(label), "value": value}
             for label, value in zip(shown, self.options, strict=True)
+        ]
+
+    def picker_items(self) -> list[dict[str, str]]:
+        """Return the choice's options as ``clio.picker.v1`` items."""
+        shown = self.labels or self.options
+        return [
+            {
+                "value": value,
+                "title": _(label),
+                **(
+                    {"subtitle": _(self.option_subtitles[index])}
+                    if index < len(self.option_subtitles) and self.option_subtitles[index]
+                    else {}
+                ),
+            }
+            for index, (label, value) in enumerate(zip(shown, self.options, strict=True))
         ]
 
 
@@ -126,6 +173,26 @@ def _resolve(schema: dict[str, Any], defs: dict[str, Any]) -> tuple[dict[str, An
     return schema, nullable
 
 
+_A2UI_FORBIDDEN_KEYS = frozenset(
+    {
+        "css",
+        "style",
+        "styles",
+        "html",
+        "rawHtml",
+        "dangerouslySetInnerHTML",
+        "srcdoc",
+        "script",
+        "imports",
+        "command",
+        "commands",
+        "eventHandlers",
+        "onClick",
+        "onChange",
+    }
+)
+
+
 def _kind(schema: dict[str, Any]) -> Kind:
     if isinstance(schema.get("enum"), list):
         return "choice"
@@ -137,24 +204,52 @@ def _kind(schema: dict[str, Any]) -> Kind:
     if kind == "number":
         return "number"
     if kind == "string":
+        if schema.get("format") == "password" or schema.get("writeOnly") is True:
+            return "secret"
         return "text"
     if kind == "array":
         items = schema.get("items")
         if isinstance(items, dict) and cast(dict[str, Any], items).get("type") == "string":
             return "lines"
+    props = schema.get("properties")
+    if (
+        kind == "object"
+        and isinstance(props, dict)
+        and schema.get("additionalProperties") is False
+        and not (_A2UI_FORBIDDEN_KEYS & set(cast(dict[str, Any], props)))
+    ):
+        return "group"
     return "yaml"
 
 
-def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
-    """Return the form for an adapter's ``Config`` schema."""
-    defs = cast(dict[str, Any], schema.get("$defs") or {})
-    required = set(cast(list[str], schema.get("required") or []))
-    properties = cast(dict[str, Any], schema.get("properties") or {})
+def _fields_from(
+    adapter: str,
+    properties: dict[str, Any],
+    required: set[str],
+    defs: dict[str, Any],
+) -> tuple[Field, ...]:
     fields: list[Field] = []
     for key, raw in properties.items():
         own, _nullable = _resolve(cast(dict[str, Any], raw), defs)
         kind = _kind(own)
         options = tuple(str(item) for item in cast(list[Any], own.get("enum") or []))
+        children: tuple[Field, ...] = ()
+        if kind == "group":
+            sub_props = cast(dict[str, Any], own.get("properties") or {})
+            sub_req = set(cast(list[str], own.get("required") or []))
+            children = _fields_from(adapter, sub_props, sub_req, defs)
+        raw_shown = own.get(SHOWN_WHEN_KEY)
+        shown_rule: tuple[str, tuple[str, ...]] | None = None
+        if isinstance(raw_shown, dict):
+            shown_map = cast(dict[str, Any], raw_shown)
+            dep = shown_map.get("field")
+            allowed = shown_map.get("in")
+            if isinstance(dep, str) and isinstance(allowed, list) and allowed:
+                shown_rule = (dep, tuple(str(item) for item in cast(list[Any], allowed)))
+        opt_labels = _OPTION_LABELS.get((adapter, key))
+        labels = tuple(opt_labels.get(opt, opt) for opt in options) if opt_labels else ()
+        opt_subs = _OPTION_SUBTITLES.get((adapter, key))
+        option_subtitles = tuple(opt_subs.get(opt, "") for opt in options) if opt_subs else ()
         fields.append(
             Field(
                 key=key,
@@ -163,19 +258,59 @@ def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
                 help=_HELP.get((adapter, key)) or cast(str | None, own.get("description")),
                 required=key in required,
                 options=options,
+                labels=labels,
+                option_subtitles=option_subtitles,
                 default=own.get("default"),
                 asked=own.get(ASKED_WHEN_ADDED) is True,
+                shown_when=shown_rule,
+                children=children,
             )
         )
-    return Form(adapter=adapter, fields=tuple(fields), listed=listed)
+    return tuple(fields)
 
 
-def draft_value(item: Field, value: Any) -> Any:
+def _drivers(fields: tuple[Field, ...]) -> set[str]:
+    """Return sibling choice keys that control another field's ``shown_when``."""
+    return {item.shown_when[0] for item in fields if item.shown_when}
+
+
+def _is_shown(item: Field, fields: tuple[Field, ...], values: dict[str, Any] | None) -> bool:
+    if item.shown_when is None:
+        return True
+    dep, allowed = item.shown_when
+    raw = values.get(dep) if values is not None else None
+    current = _first(raw)
+    if not current:
+        driver = next((entry for entry in fields if entry.key == dep), None)
+        current = str(driver.default) if driver is not None and driver.default is not None else ""
+    return current in allowed
+
+
+def form(adapter: str, schema: dict[str, Any], *, listed: bool = True) -> Form:
+    """Return the form for an adapter's ``Config`` schema."""
+    defs = cast(dict[str, Any], schema.get("$defs") or {})
+    required = set(cast(list[str], schema.get("required") or []))
+    properties = cast(dict[str, Any], schema.get("properties") or {})
+    return Form(
+        adapter=adapter,
+        fields=_fields_from(adapter, properties, required, defs),
+        listed=listed,
+    )
+
+
+def draft_value(item: Field, value: Any, *, picker: bool = False) -> Any:
     """Return what the field's component binds to for ``value`` (or its default when None)."""
+    if item.kind == "secret":
+        return ""
+    if item.kind == "group":
+        mapping = cast(dict[str, Any], value) if isinstance(value, dict) else {}
+        return {child.key: draft_value(child, mapping.get(child.key)) for child in item.children}
     current = item.default if value is None else value
     if item.kind == "bool":
         return bool(current)
     if item.kind == "choice":
+        if picker:
+            return _first(current)
         if isinstance(current, list):
             # A draft the client sent back is already the picker's list.
             return [str(value) for value in cast(list[Any], current) if value not in (None, "")]
@@ -192,9 +327,15 @@ def draft_value(item: Field, value: Any) -> Any:
     return str(current)
 
 
-def draft(fields: tuple[Field, ...], values: dict[str, Any]) -> dict[str, Any]:
+def draft(
+    fields: tuple[Field, ...], values: dict[str, Any], *, pickers: bool = False
+) -> dict[str, Any]:
     """Return a data-model draft for ``fields``, from saved ``values`` and the defaults."""
-    return {item.key: draft_value(item, values.get(item.key)) for item in fields}
+    drivers: set[str] = _drivers(fields) if pickers else set()
+    return {
+        item.key: draft_value(item, values.get(item.key), picker=item.key in drivers)
+        for item in fields
+    }
 
 
 class FormError(ValueError):
@@ -207,6 +348,29 @@ class FormError(ValueError):
 
 def parse_value(item: Field, raw: Any) -> Any:
     """Return the value one draft value stands for, or None when it is empty."""
+    if item.kind == "group":
+        if isinstance(raw, str):
+            if not raw.strip():
+                return None
+            try:
+                return yaml.safe_load(raw)
+            except yaml.YAMLError:
+                raise FormError(item.key, "Enter YAML") from None
+        if not isinstance(raw, dict):
+            return None
+        sub = cast(dict[str, Any], raw)
+        parsed_group: dict[str, Any] = {}
+        for child in item.children:
+            if child.key not in sub:
+                continue
+            try:
+                value = parse_value(child, sub[child.key])
+            except FormError as exc:
+                raise FormError(f"{item.key}.{exc.key}", str(exc)) from None
+            if value is None or value == child.default:
+                continue
+            parsed_group[child.key] = value
+        return parsed_group or None
     if item.kind == "bool":
         return bool(raw)
     if item.kind == "choice":
@@ -219,7 +383,7 @@ def parse_value(item: Field, raw: Any) -> Any:
         return lines or None
     if not text.strip():
         return None
-    if item.kind == "text":
+    if item.kind in ("text", "secret"):
         return text.strip()
     if item.kind in ("number", "integer"):
         try:
@@ -242,6 +406,8 @@ def parse(fields: tuple[Field, ...], values: dict[str, Any]) -> dict[str, Any]:
     config: dict[str, Any] = {}
     for item in fields:
         if item.key not in values:
+            continue
+        if not _is_shown(item, fields, values):
             continue
         value = parse_value(item, values[item.key])
         if value is None or value == item.default:
@@ -267,11 +433,51 @@ def valid_map(errors: dict[str, str], prefixes: tuple[str, ...]) -> dict[str, bo
     return {key: False for key in errors if key and key.startswith(prefixes)}
 
 
-def error_checks(error: str | None, check_path: str | None) -> dict[str, Any]:
-    """Return a component's `checks`: one bound to `check_path` when there is an error."""
+def _exactly(text: str) -> str:
+    """Return a regex that matches only ``text``, valid with or without the u flag.
+
+    Both catalogs lack an equals function, so a field's "still holds this" test is a regex.
+    """
+    escaped = "".join(f"\\{c}" if c in "^$\\.*+?()[]{}|/" else c for c in text)
+    return f"^{escaped}$"
+
+
+def error_checks(
+    error: str | None,
+    check_path: str | None,
+    value_path: str | None = None,
+    shown: str | None = None,
+) -> dict[str, Any]:
+    """Return a component's `checks`: one bound to `check_path` when there is an error.
+
+    With ``value_path`` and the ``shown`` text the field held when the error was found,
+    the error clears as soon as the person changes the field, before relay checks it again.
+    """
     if not error or check_path is None:
         return {}
-    return {"checks": [{"condition": bound(check_path), "message": error}]}
+    condition: dict[str, Any] = bound(check_path)
+    if value_path is not None and shown is not None:
+        condition = {
+            "call": "or",
+            "args": {
+                "values": [
+                    condition,
+                    {
+                        "call": "not",
+                        "args": {
+                            "value": {
+                                "call": "regex",
+                                "args": {"value": bound(value_path), "pattern": _exactly(shown)},
+                                "returnType": "boolean",
+                            }
+                        },
+                        "returnType": "boolean",
+                    },
+                ]
+            },
+            "returnType": "boolean",
+        }
+    return {"checks": [{"condition": condition, "message": error}]}
 
 
 def field_components(
@@ -282,16 +488,23 @@ def field_components(
     error: str | None,
     check_path: str | None = None,
     rich: bool = False,
+    shown: Any = None,
+    on_pick: dict[str, Any] | None = None,
 ) -> list[str]:
     """Add one form field, its help and its error, and return their ids.
 
     Each field shows its own error, through a check bound to ``check_path``
     that the form's data sets false. Without a ``check_path`` the error is a caption.
+    A text field's error also clears once it no longer holds ``shown``, the text it
+    was rendered with.
     ``rich`` is a reader on schemas 0.9.1 or later, which knows a TextField's ``enabled``.
     """
     label = _("{label} (required)", label=_(item.label)) if item.required else _(item.label)
     value = bound(path)
-    checks = error_checks(error, check_path)
+    texts = item.kind not in ("bool", "choice")
+    checks = error_checks(
+        error, check_path, path if texts else None, shown if isinstance(shown, str) else None
+    )
     enabled: dict[str, Any] = {}
     if rich and item.enabled_when and item.kind not in ("bool", "choice"):
         other, wanted = item.enabled_when
@@ -302,6 +515,18 @@ def field_components(
         }
     if item.kind == "bool":
         ids = [tree.add(base, "CheckBox", label=label, value=value, **checks)]
+    elif item.kind == "choice" and on_pick is not None:
+        ids = [
+            tree.add(
+                base,
+                PICKER,
+                label=label,
+                items=item.picker_items(),
+                value=value,
+                onPick=on_pick,
+                **({"error": error} if error else {}),
+            )
+        ]
     elif item.kind == "choice":
         ids = [
             tree.add(
@@ -317,6 +542,7 @@ def field_components(
         ]
     else:
         variant = {
+            "secret": "obscured",
             "number": "number",
             "integer": "number",
             "lines": "longText",
@@ -327,7 +553,7 @@ def field_components(
                 base, "TextField", label=label, value=value, variant=variant, **checks, **enabled
             )
         ]
-    if error and not checks:
+    if error and not checks and not (item.kind == "choice" and on_pick is not None):
         ids.append(tree.text(f"{base}-error", error, "caption"))
     if item.help:
         ids.append(tree.text(f"{base}-help", _(item.help), "caption"))
@@ -343,10 +569,35 @@ def field_rows(
     prefix: str,
     form_path: str,
     rich: bool = False,
+    values: dict[str, Any] | None = None,
+    on_pick: Callable[[str], dict[str, Any]] | None = None,
 ) -> list[str]:
+    """Add a form's fields, with ``values`` the draft they show (see ``field_components``)."""
+    drivers: set[str] = _drivers(fields) if on_pick is not None else set()
     ids: list[str] = []
     for item in fields:
+        if on_pick is not None and not _is_shown(item, fields, values):
+            continue
         key = prefix + item.key
+        shown = values.get(item.key) if values is not None else None
+        if item.kind == "group":
+            ids.append(tree.text(f"{base}-g-{item.key}-title", _(item.label), "h5"))
+            if item.help:
+                ids.append(tree.text(f"{base}-g-{item.key}-help", _(item.help), "caption"))
+            if errors.get(key):
+                ids.append(tree.text(f"{base}-g-{item.key}-error", errors[key], "caption"))
+            ids += field_rows(
+                tree,
+                f"{base}-g-{item.key}",
+                item.children,
+                f"{path}/{item.key}",
+                errors,
+                f"{key}.",
+                form_path,
+                rich,
+                cast(dict[str, Any], shown) if isinstance(shown, dict) else None,
+            )
+            continue
         ids += field_components(
             tree,
             f"{base}-f-{item.key}",
@@ -355,6 +606,8 @@ def field_rows(
             errors.get(key),
             valid_path(form_path, key),
             rich,
+            shown,
+            on_pick=on_pick(item.key) if (on_pick is not None and item.key in drivers) else None,
         )
     return ids
 

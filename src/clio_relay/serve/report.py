@@ -47,7 +47,7 @@ def job_path(plan: ServePlan, name: str) -> str:
     if not plan.job_dir:
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
-            f"adapter {plan.adapter} gave no job_dir in its handle; relay cannot read serve/",
+            f"{plan.adapter} gave no job_dir in its handle, so serve/ cannot be read",
         )
     return f"{plan.job_dir.rstrip('/')}/{SERVE_DIR}/{name}"
 
@@ -121,6 +121,11 @@ def final_message(plan: ServePlan, status: JobStatus, stopped: dict[str, Any]) -
     restarts = stopped.get("frpc_restarts")
     if restarts:
         parts.append(f"the site's frp client restarted {times(int(restarts))}")
+    relaunches = stopped.get("relaunches") or plan.relaunches
+    if relaunches:
+        parts.append(
+            f"its program was started again {times(int(relaunches))} within the job's allocation"
+        )
     if plan.rebinds:
         parts.append(f"the desktop port was bound again {times(plan.rebinds)}")
     return "; ".join(parts)

@@ -63,6 +63,7 @@ HOLD_S = 10.0
 
 FIRST_BACKOFF_MAX_S = 10.0
 BACKOFF_MAX_S = 20.0
+PARENT_POLL_S = 2.0
 
 
 class LoginRefused(ConnectionError):
@@ -438,4 +439,39 @@ class VisitorProcess:
 async def run(config: Config, path: str) -> int:
     """Run one visitor file until the process is stopped."""
     log("I", f"{START_MARKER} for config file [{path}]")
-    return await VisitorProcess(config).run()
+    visitor = asyncio.ensure_future(VisitorProcess(config).run())
+    if not _owned_by_its_parent(path):
+        return await visitor
+    watch = asyncio.ensure_future(_parent_gone(os.getppid()))
+    done, _ = await asyncio.wait({visitor, watch}, return_when=asyncio.FIRST_COMPLETED)
+    if visitor in done:
+        watch.cancel()
+        return visitor.result()
+    log("W", "the relay that started this visitor is gone; stopping")
+    visitor.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await visitor
+    return 0
+
+
+def _owned_by_its_parent(path: str) -> bool:
+    """Return whether this visitor lives only as long as the relay that started it.
+
+    A link's visitor runs from a temporary config directory and belongs to its
+    relay. A served port's visitor keeps its config under relay's state and
+    outlives relay on purpose. On POSIX an orphan is re-parented to init or a
+    subreaper, which stays alive, so a reaper that waits for a dead parent
+    never sees one; the visitor watches its own parent instead. Windows ends
+    it through the kill-on-close job its relay holds.
+    """
+    from clio_relay.frp_link import VISITOR_CONFIG_DIR_PREFIX
+
+    if os.name == "nt":
+        return False
+    parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    return parent.startswith(VISITOR_CONFIG_DIR_PREFIX)
+
+
+async def _parent_gone(parent: int) -> None:
+    while os.getppid() == parent:
+        await asyncio.sleep(PARENT_POLL_S)

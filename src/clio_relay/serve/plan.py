@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 
 from clio_relay.jobs.handles import Endpoint, EndpointPort, JobHandle, utc_now
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import CustomValue, InputRef, JobSpec, PortProtocol, ServiceSpec
+from clio_relay.jobs.spec import InputRef, JobSpec, ParamValue, PortProtocol, ServiceSpec
 from clio_relay.links import LinkPath
 from clio_relay.serve import frp
 from clio_relay.serve.config import Rendezvous, SiteServe
@@ -164,6 +164,10 @@ class ServePlan(BaseModel):
         ),
     )
     rebinds: int = 0
+    relaunches: int = Field(
+        default=0,
+        description="How many times the site's wrapper started the program again in its job",
+    )
     desktop_closed_at: datetime | None = Field(
         default=None,
         description="When ``clio-relay shutdown`` closed the desktop ports; relay keeps them shut",
@@ -202,6 +206,8 @@ class ServePlan(BaseModel):
             connect_command=connect_command,
             note=note,
             link=link,
+            rebinds=self.rebinds,
+            relaunches=self.relaunches,
         )
 
     def service_env(self) -> dict[str, str]:
@@ -418,7 +424,7 @@ def check_wrappable(spec: ServiceSpec) -> None:
         if item.name == SERVE_DIR or item.name.startswith(f"{SERVE_DIR}/"):
             raise Refusal(
                 RefusalReason.INVALID_SPEC,
-                f"input {item.name!r} is inside {SERVE_DIR}/, which relay uses",
+                f"input {item.name!r} is inside {SERVE_DIR}/, which serving uses",
             )
     if job.steps():
         for port in spec.ports:
@@ -426,7 +432,7 @@ def check_wrappable(spec: ServiceSpec) -> None:
                 raise Refusal(
                     RefusalReason.INVALID_SPEC,
                     f"port {port.name!r}: a package service cannot take a secret, because "
-                    "secrets reach only relay's wrapper and JARVIS starts the package",
+                    "secrets reach only the serve wrapper and JARVIS starts the package",
                     field="protection",
                 )
         return
@@ -540,7 +546,7 @@ def site_files(plan: ServePlan) -> dict[str, bytes]:
                 raise Refusal(
                     RefusalReason.INVALID_CONFIG,
                     f"site {plan.site!r} has no frp client: set its serve frpc (a site path), "
-                    "or frpc_binary (a local frpc built for the site, which relay copies in)",
+                    "or frpc_binary (a local frpc built for the site, which is copied in)",
                     site=plan.site,
                 )
             try:
@@ -594,9 +600,13 @@ def wrapped_job(spec: ServiceSpec, plan: ServePlan, staged: dict[str, str]) -> J
     )
 
 
-def _filled(value: CustomValue, env: dict[str, str]) -> CustomValue:
+def _filled(value: ParamValue, env: dict[str, str]) -> ParamValue:
     if isinstance(value, str):
         return substitute([value], env)[0]
+    if isinstance(value, list):
+        return [_filled(item, env) for item in value]
+    if isinstance(value, dict):
+        return {key: _filled(item, env) for key, item in value.items()}
     return value
 
 

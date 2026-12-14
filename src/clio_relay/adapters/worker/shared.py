@@ -54,10 +54,15 @@ bring_ups: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, BringU
 replacing: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Task[Any]]] = (
     weakref.WeakKeyDictionary()
 )
+restarting: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Task[Any]]] = (
+    weakref.WeakKeyDictionary()
+)
 pins: dict[str, int] = {}
 retiring: dict[str, Callable[[], Any]] = {}
 # A replacement that failed, by the old link's key: when, and the refusal it ended in.
 replace_failed: dict[str, tuple[float, Any]] = {}
+# A silent restart that failed, by site key: when, why, and whether only a person can fix it.
+restart_failed: dict[str, tuple[float, str, bool]] = {}
 
 
 def bring_up_done(loop: asyncio.AbstractEventLoop, key: str, task: asyncio.Task[Any]) -> None:

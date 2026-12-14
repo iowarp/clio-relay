@@ -604,6 +604,15 @@ serve it again to reach it.
 
 ## When a command ends
 
+A command never goes on the ssh command line, whose length Windows, the site's
+`ARG_MAX` and its sshd all limit. Relay sends a one-line POSIX `sh` reader as
+the command, and the command's script on standard input, ahead of any data the
+command reads. The reader takes exactly the script's bytes, so whatever follows
+is the command's own input. The script ends with a token unique to the call; a
+stream cut short lacks it, and then nothing runs. Before it runs the script,
+the reader reports the start on the session's error stream, so relay can tell a
+call that never started, which ran nothing, from one lost after it started.
+
 A call ends when its command on the site exits, even when something keeps the
 ssh session open after it, such as a background process the command left
 holding its output. Relay runs each command so that its exit code is reported
@@ -659,6 +668,7 @@ refuse with `needs_sign_in` until you sign in again.
 | `host_key_changed` | The host's key differs from the one in `known_hosts`. Ask the site whether it changed; if it did, remove the old line with `ssh-keygen -R <host>` |
 | `key_refused` | The site took no key relay offered. Add the key to your agent (`ssh-add`) or name it with `IdentityFile`; the message names key files it could not read |
 | `unknown_host` | The host name does not resolve. Check the name and your VPN |
-| `network` | The connection failed or dropped after the retries. Check the network and VPN |
-| `connection_lost` | The ssh session ended before the command reported its end, and ssh gave no clearer reason (on Windows its exit is often -1). The command may have run in part, so check before you run a command that changes things again |
-| `ssh` | Any other ssh failure. The message carries ssh's last line |
+| `network` | The connection failed or dropped after the retries. The message says whether the command had started. Check the network and VPN |
+| `not_started` | The call ended before its command started, and ssh gave no clearer reason: the connection never opened, or the program that runs ssh (a `ProxyCommand`, a launcher) failed. Nothing ran. The message quotes the error |
+| `connection_lost` | The ssh session ended after the command started but before it reported its end, and ssh gave no clearer reason (on Windows its exit is often -1). The command may have run in part, so check before you run a command that changes things again |
+| `ssh` | Any other ssh failure. The message carries ssh's last few lines |

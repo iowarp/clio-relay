@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
@@ -12,19 +11,8 @@ from clio_relay.testing.fixture_adapter import FixtureAdapter
 
 # The fixture adapter is not an entry point of the shipped distribution, so the
 # suite registers it in process. A test that starts relay as a subprocess uses
-# ``tests.relay_next.conftest.RELAY_ENTRY``, which registers it there too.
+# ``tests.contracts.conftest.RELAY_ENTRY``, which registers it there too.
 registry.register(FixtureAdapter)
-
-_FIXTURES_ENV = Path(
-    os.environ.get(
-        "CLIO_RELAY_FIXTURES_ENV",
-        str(Path.home() / "clio-relay-rework" / "state" / "w2-fixtures" / "fixtures.env"),
-    )
-)
-
-# The Ares fixture smoke tests need the sites `scripts/ares/fixtures.sh up` started.
-# Without its env file the module is not collected, so other hosts report no skip.
-collect_ignore: list[str] = [] if _FIXTURES_ENV.is_file() else ["test_fixtures_smoke.py"]
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

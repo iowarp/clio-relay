@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import secrets
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clio_relay import jarvis_submit, site_outputs
-from clio_relay.adapters.base import ASK_WHEN_ADDED
+from clio_relay.adapters.base import ASK_WHEN_ADDED, shown_when
 from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
 from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
 from clio_relay.login_load import LoginLimits
@@ -16,29 +20,89 @@ from clio_relay.serve.config import DEFAULT_STUN_SERVER
 from clio_relay.site.settings import SchedulerChoice
 
 _REMOTE_DIR_PATTERN = re.compile(r"^(~/)?[A-Za-z0-9_./-]+$")
+RENDEZVOUS_TOKEN_FILE = "rendezvous.token"
+RELAY_FRPS_ADDR_ENV = "CLIO_RELAY_FRPS_ADDR"
+
+
+def rendezvous_token_path(adapter_state_dir: Path) -> Path:
+    """Return where relay keeps one worker site's pasted frps token."""
+    return adapter_state_dir / RENDEZVOUS_TOKEN_FILE
+
+
+def save_rendezvous_token(adapter_state_dir: Path, token: str) -> Path:
+    """Store a worker site's frps token in relay's own state with owner-only permissions."""
+    target = rendezvous_token_path(adapter_state_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}")
+    tmp.write_text(token.strip(), encoding="utf-8")
+    with contextlib.suppress(OSError):
+        os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+    with contextlib.suppress(OSError):
+        os.chmod(target, 0o600)
+    return target
+
+
+def read_rendezvous_token(adapter_state_dir: Path) -> str | None:
+    """Read a worker site's stored frps token from relay's state, if any."""
+    path = rendezvous_token_path(adapter_state_dir)
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
 
 
 class Rendezvous(BaseModel):
-    """The frps server the worker dials out to, and relay dials too."""
+    """The relay server that bridges this computer and the cluster worker."""
 
     model_config = ConfigDict(extra="forbid")
 
-    address: str = Field(min_length=1, description="frps address as relay reaches it")
-    port: int = Field(ge=1, le=65_535, description="frps port as relay reaches it")
-    protocol: Literal["tcp", "websocket", "wss"] = "wss"
+    address: str = Field(
+        min_length=1,
+        description="Relay server hostname or IP address as reached from this computer",
+    )
+    port: int = Field(
+        ge=1,
+        le=65_535,
+        description="Relay server port as reached from this computer",
+    )
+    protocol: Literal["tcp", "websocket", "wss"] = Field(
+        default="wss",
+        description="Transport protocol used to connect to the relay server",
+    )
+    token: str | None = Field(
+        default=None,
+        description=(
+            "Shared authentication token for the relay server (stored securely; "
+            "leave blank to keep a saved token)"
+        ),
+        json_schema_extra={"format": "password", "writeOnly": True},
+    )
     site_address: str | None = Field(
-        default=None, description="frps address as the site reaches it, when it differs"
+        default=None,
+        description="Relay server hostname or IP address as reached from the cluster, if different",
     )
-    site_port: int | None = Field(default=None, ge=1, le=65_535)
+    site_port: int | None = Field(
+        default=None,
+        ge=1,
+        le=65_535,
+        description="Relay server port as reached from the cluster, if different",
+    )
     token_env: str | None = Field(
-        default=None, description="Environment variable holding the frps token"
+        default=None,
+        description="Environment variable containing the relay server token",
     )
-    token_file: str | None = Field(default=None, description="File holding the frps token")
+    token_file: str | None = Field(
+        default=None,
+        description="Path to a file containing the relay server token",
+    )
     stun_server: str = Field(
         default=DEFAULT_STUN_SERVER,
         min_length=1,
         description=(
-            "The STUN server both ends ask for an xtcp link. It must support RFC 5780, as frp needs"
+            "STUN server used by xtcp to check whether a direct connection is possible "
+            "(must support RFC 5780)"
         ),
     )
     direct_wait_s: float = Field(
@@ -46,8 +110,8 @@ class Rendezvous(BaseModel):
         gt=0,
         le=19,
         description=(
-            "For an xtcp link: how long a call waits for the direct path before it goes "
-            "through the rendezvous host"
+            "How long xtcp waits for a direct connection before routing traffic through "
+            "the relay server"
         ),
     )
 
@@ -71,22 +135,34 @@ class WorkerConfig(BaseModel):
         default=site_outputs.SITE_AREA,
         min_length=1,
         description=(
-            "Relay's own directory on the site, relative to the home directory or absolute: "
+            "The working directory on the site, relative to the home directory or absolute: "
             "its JARVIS, Spack, jobs and content, the same one the ssh adapter uses, so a "
             "change of adapter or link finds the same setup. Site clean deletes it, so no "
             "run's outputs belong there"
         ),
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
+    link_mode: LinkProtocol | None = Field(
+        default=None,
+        description=(
+            "How this computer connects to the worker on the cluster. Pick SSH tunnel for "
+            "normal access over your SSH login, or a relay mode if direct SSH connections "
+            "are blocked. Left unset, the site's relay server decides: stcp through it when "
+            "the site or relay names one, otherwise SSH tunnel."
+        ),
+        json_schema_extra=ASK_WHEN_ADDED,
+    )
     rendezvous: Rendezvous | None = Field(
         default=None,
-        description="Defaults to relay's CLIO_RELAY_FRPS_ADDR and CLIO_RELAY_FRP_TOKEN",
-        json_schema_extra=ASK_WHEN_ADDED,
+        description=(
+            "Relay server used to bridge this computer and the cluster when using stcp or xtcp."
+        ),
+        json_schema_extra={**ASK_WHEN_ADDED, **shown_when("link_mode", ("stcp", "xtcp"))},
     )
     remote_dir: str | None = Field(
         default=None,
         description="The worker's own runtime directory on the site (its program, settings "
-        "and link state), apart from relay's directory. Defaults to "
+        "and link state), apart from the working directory. Defaults to "
         "~/.local/share/clio-relay/worker/<site>",
     )
     relay_wheel: str | None = Field(
@@ -101,7 +177,7 @@ class WorkerConfig(BaseModel):
     )
     frpc_url: str | None = Field(
         default=None,
-        description="Where the site fetches frpc instead of relay's pinned frp release "
+        description="Where the site fetches frpc instead of the pinned frp release "
         "(a .tar.gz, .tgz or the binary); needs frpc_sha256",
     )
     frpc_sha256: str | None = Field(
@@ -126,23 +202,13 @@ class WorkerConfig(BaseModel):
         default=IDLE_EXIT_S,
         ge=0,
         description=(
-            "The worker on the site exits after this many seconds with no request from relay, "
-            "and the next sign-in places it again. 0 keeps it until it is stopped"
+            "The worker on the site exits after this many seconds with no request from this "
+            "computer, and the next sign-in places it again. 0 keeps it until it is stopped"
         ),
     )
     login_limits: LoginLimits = Field(
         default_factory=LoginLimits,
         description="What the worker may use on the site's login node",
-    )
-    link_mode: LinkProtocol = Field(
-        default="stcp",
-        description=(
-            "How relay reaches the worker. stcp carries every call through the rendezvous "
-            "host (frp). xtcp punches a UDP hole to the site (frp) and, while there is no "
-            "hole, carries calls through the rendezvous host and says so. ssh forwards the "
-            "worker's port over ssh and needs no rendezvous host"
-        ),
-        json_schema_extra=ASK_WHEN_ADDED,
     )
 
     @field_validator("link_mode", mode="before")
@@ -160,6 +226,30 @@ class WorkerConfig(BaseModel):
     def _outputs_outside(self) -> WorkerConfig:
         site_outputs.check_outputs_dir(self.outputs_dir, self.work_dir)
         return self
+
+    def link_rendezvous(self) -> Rendezvous | None:
+        """Return the relay server the link goes through: the site's, else relay's own.
+
+        Relay's own is ``CLIO_RELAY_FRPS_ADDR`` (``host:port``), the one the plugin's
+        launch names for every worker site that sets none.
+        """
+        if self.rendezvous is not None:
+            return self.rendezvous
+        host, _, port = os.environ.get(RELAY_FRPS_ADDR_ENV, "").rpartition(":")
+        if not host or not port.isdigit() or not 1 <= int(port) <= 65_535:
+            return None
+        return Rendezvous(address=host, port=int(port))
+
+    def mode(self) -> LinkProtocol:
+        """Return the link mode: the one set, else what the site's facts give.
+
+        A relay server for the link (:meth:`link_rendezvous`) means stcp through it;
+        with none there is no other way than ssh. The derived mode is never written
+        into the site's settings, so a relay server added later changes it.
+        """
+        if self.link_mode is not None:
+            return self.link_mode
+        return "stcp" if self.link_rendezvous() is not None else "ssh"
 
     def site_work_dir(self) -> str:
         """Return ``work_dir`` as the site's shell names it: absolute, or from ``~``."""
@@ -213,6 +303,12 @@ class WorkerLink(BaseModel):
     # The relay code that placed the worker (``link.relay_code``). Another, or none from
     # a relay before it, places the worker again, so a release runs its own worker code.
     placed_by: str | None = None
+    # The relay home (resolved ``state_dir``) that owns this link. A copied home sees
+    # another home's path and refuses instead of taking over or replacing its worker.
+    owner_home: str | None = None
+    # ``relay_code`` hashes this home already replaced, so a stale process with the same
+    # version label cannot replace a newer build back in a loop.
+    replaced_codes: tuple[str, ...] = ()
 
     @field_validator("link_mode", mode="before")
     @classmethod

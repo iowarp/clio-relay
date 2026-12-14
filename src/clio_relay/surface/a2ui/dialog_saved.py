@@ -22,7 +22,7 @@ from clio_relay.surface.a2ui.surfaces import protocol_label
 
 # Where each group's computers are changed; CLIO never writes ~/.ssh/config.
 _GROUP_NOTES = {
-    CLIO_GROUP: "Change these on the CLIO hosts page",
+    CLIO_GROUP: "Change these in the saved hosts list",
     CONFIG_GROUP: "Change these in ~/.ssh/config",
 }
 
@@ -89,7 +89,7 @@ def saved_tab(
     on_pick: dict[str, Any],
     error: str | None,
 ) -> str:
-    """Add the Saved tab's column, with its picker, and return the column's id."""
+    """Add the Saved tab's column, with its picker, and return its id."""
     shown: dict[str, Any] = {
         "items": [
             {
@@ -112,8 +112,8 @@ def saved_tab(
         value=value,
         onPick=on_pick,
         empty=_(
-            "Nothing saved yet. SSH hosts you save in CLIO, hosts in ~/.ssh/config "
-            "and endpoints you remove show here."
+            "Nothing saved yet. Saved SSH hosts, hosts in ~/.ssh/config and sites you remove "
+            "show here."
         ),
         error=error,
         **shown,
@@ -121,4 +121,27 @@ def saved_tab(
     return tree.column(SAVED_TAB, [picker])
 
 
-__all__ = ["saved_tab"]
+def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
+    """Return picker props for the Compute page's collapsed ``~/.ssh/config`` group."""
+    shown: dict[str, Any] = {
+        "items": [
+            {
+                "value": item.key,
+                "title": item.title,
+                **({"subtitle": item.subtitle} if item.subtitle else {}),
+                "chips": [protocol_label(item.adapter)],
+                "group": item.group,
+            }
+            for item in saved
+        ]
+    }
+    if rich:
+        shown = _saved_table(saved)
+    return {
+        "search": _("Search ~/.ssh/config"),
+        "hint": _("Pick a host from ~/.ssh/config to test and add it as a site."),
+        **shown,
+    }
+
+
+__all__ = ["saved_tab", "ssh_config_picker"]

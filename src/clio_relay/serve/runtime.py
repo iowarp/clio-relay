@@ -29,9 +29,10 @@ from clio_relay.jobs.handles import (
     JobStatus,
     utc_now,
 )
-from clio_relay.jobs.records import OperationRecord, RecordStore
+from clio_relay.jobs.records import OperationRecord, OperationState, RecordStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason, answer_lost
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.jobs.stopping import StopTracker, stop_budget_from, stop_phase_line
 from clio_relay.login_load import light_argv
 from clio_relay.serve import binding, planning
 from clio_relay.serve import config as serve_settings
@@ -87,6 +88,7 @@ STOP_MARGIN_S = 30.0
 CANCEL_RETRY_S = 60.0
 FOLLOW_FIRST_S = 1.0
 FOLLOW_MAX_S = 5.0
+FOLLOW_QUEUED_MAX_S = 10.0
 FRESH_S = 60.0
 """How old the follower's latest look may be for a status call to answer with it."""
 _runtime: ServeRuntime | None = None
@@ -205,13 +207,16 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 )
                 return status.model_copy(update={"message": note}), None
             if status.state != JobState.RUNNING:
-                return status, None
-            if await self._idle(plan, adapter, handle):
+                need_follow = status.state == JobState.QUEUED
+                result_status, endpoint = status, None
+            elif await self._idle(plan, adapter, handle):
                 return status.model_copy(update={"message": self.notes[plan.operation_id]}), None
-            status, endpoint = await self._running(plan, adapter, status)
-        if endpoint is None:
-            self._follow(plan, adapter, handle, status)
-        return status, endpoint
+            else:
+                need_follow = True
+                result_status, endpoint = await self._running(plan, adapter, status)
+        if endpoint is None and need_follow:
+            self._follow(plan, adapter, handle, result_status)
+        return result_status, endpoint
 
     async def stop(self, site: Any, adapter: Any, record: OperationRecord) -> JobStatus:
         """Close the desktop port, then stop the service with its grace period."""
@@ -233,6 +238,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             if plan.stop_requested_at is None:
                 plan.stop_requested_at = utc_now()
                 self._save(plan)
+            asked = plan.stop_requested_at.timestamp()
             handle = await self._handle(plan, adapter, record)
             await self._close_desktop(plan)
             if handle is None:
@@ -245,6 +251,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             await self._request_stop(plan, adapter, handle)
         grace = plan.site_serve.stop_grace_s + STOP_MARGIN_S
         started = time.monotonic()
+        tracker = (
+            StopTracker(stop_budget_from(handle.data), started_at=started)
+            if handle.data.get("mode") == "jarvis"
+            else None
+        )
         last_cancel = 0.0
         delay = 1.0
         while True:
@@ -254,18 +265,22 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 status = await adapter.status(handle)
                 if status.state.final:
                     return await self._finish(plan, adapter, status)
-                if (window := ending_window(status, grace)) is not None:
-                    # JARVIS waits for the application and ends it after its window;
-                    # a cancel now would cut the clean end the package asked for.
-                    self.notes[plan.operation_id] = stopping_line(window)
+                win_grace = tracker.window_grace_s(status.control) if tracker else grace
+                if (window := ending_window(status, win_grace, asked)) is not None:
+                    self.notes[plan.operation_id] = stopping_line(window, status.control)
                     return status.model_copy(update={"message": self.notes[plan.operation_id]})
-            waited = time.monotonic() - started
-            if waited > grace and time.monotonic() - last_cancel > CANCEL_RETRY_S:
-                last_cancel = time.monotonic()
+                if tracker is not None:
+                    self.notes[plan.operation_id] = stop_phase_line(status.control)
+            now = time.monotonic()
+            over = tracker.overrun(status, now) if tracker else (now - started) > grace
+            if over and now - last_cancel > CANCEL_RETRY_S:
+                last_cancel = now
                 plan.cancel_sent = True
                 self._save(plan)
                 self.notes[plan.operation_id] = (
-                    f"the service did not stop within {int(grace)} s; cancelling its job"
+                    "the service's stop overran its budget; cancelling its job"
+                    if tracker
+                    else f"the service did not stop within {int(grace)} s; cancelling its job"
                 )
                 logger.warning("service %s: %s", plan.operation_id, self.notes[plan.operation_id])
                 with contextlib.suppress(Refusal):
@@ -568,7 +583,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         if plan is None:
             raise Refusal(
                 RefusalReason.OPERATION_NOT_FOUND,
-                f"no service {operation_id} on this relay host",
+                f"no service {operation_id} on this computer",
                 operation_id=operation_id,
             )
         return plan
@@ -620,6 +635,21 @@ class ServeRuntime(ForwardCare, ForwardOwning):
                 return None
             raise
 
+    async def _read_relaunches(self, plan: ServePlan, adapter: Any) -> None:
+        """Take the count of program relaunches the site's wrapper keeps in ``relaunches``."""
+        if plan.package:
+            return
+        try:
+            raw = await self._read(plan, adapter, "relaunches")
+        except Refusal as refusal:
+            logger.info("serve %s: relaunches unread: %s", plan.operation_id, refusal)
+            return
+        with contextlib.suppress(ValueError):
+            count = int((raw or b"0").strip() or 0)
+            if count > plan.relaunches:
+                plan.relaunches = count
+                self._save(plan)
+
     async def _frpc_problem(self, plan: ServePlan, adapter: Any) -> str | None:
         if plan.mode != "frp":
             return None
@@ -666,9 +696,11 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             else:
                 raw = await self._read(plan, adapter, "ready.json")
             if raw is None:
-                log = await self._read(plan, adapter, "service.log", tail=LOG_TAIL)
+                log, problem = await asyncio.gather(
+                    self._read(plan, adapter, "service.log", tail=LOG_TAIL),
+                    self._frpc_problem(plan, adapter),
+                )
                 line = last_line(plan, log)
-                problem = await self._frpc_problem(plan, adapter)
                 message = "starting: waiting for the service's ports to answer"
                 if unknown:
                     message = "starting: waiting for JARVIS to report the port the service bound"
@@ -689,7 +721,7 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             plan.ready_at = utc_now()
             self._save(plan)
         if plan.desktop_closed_at is not None:
-            message = "running; relay's desktop ports were closed by shutdown"
+            message = "running; the ports on this computer were closed by shutdown"
             return status.model_copy(update={"message": message}), None
         blocked = await self._keys_blocked(plan, adapter, status)
         if blocked is not None:
@@ -704,18 +736,28 @@ class ServeRuntime(ForwardCare, ForwardOwning):
             if error:
                 message += f". Forward: {redact(plan, error)}"
             return status.model_copy(update={"message": message}), None
+        link = forward.path()
+        if link.state != "up":
+            note = redact(plan, link.note)
+            message = f"the service is up; waiting for the {link.requested} link ({note})"
+            return status.model_copy(update={"message": message}), None
         notes: list[str] = []
         mount_note = await self._mount(plan)
         if mount_note:
             notes.append(mount_note)
+        await self._read_relaunches(plan, adapter)
+        if plan.relaunches:
+            notes.append(
+                f"the program exited and was started again {times(plan.relaunches)} "
+                "within the job's allocation"
+            )
         if plan.rebinds:
             notes.append(f"desktop port bound again {times(plan.rebinds)}")
         if plan.forward_lasting is False:
             notes.append(
-                "the desktop forward ends with this relay process, because the host holds "
-                "every process relay starts; the next relay process starts it again"
+                "the desktop forward ends with this process, because the host holds "
+                "every process the app starts; the next process starts it again"
             )
-        link = forward.path()
         shown = link.requested == "xtcp" or (link.event is not None and link.state != "up")
         notes += [redact(plan, link.note)] if shown else []
         extra = self.notes.get(plan.operation_id)
@@ -725,6 +767,28 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         command = self.connect_command(plan)
         endpoint = plan.endpoint(note=message, connect_command=command, link=link)
         return status.model_copy(update={"message": message}), endpoint
+
+    def _record_ready(self, plan: ServePlan, status: JobStatus, endpoint: Endpoint) -> None:
+        """Persist endpoint and ready state on the operation record from the follower."""
+        from clio_relay.surface.endpoints import public_endpoint
+
+        with self.records.locked(plan.operation_id):
+            record = self.records.get(plan.operation_id)
+            if record is None or record.state.final:
+                return
+            result = dict(record.result or {})
+            result["observed_at"] = status.observed_at.isoformat()
+            if status.native_state is not None:
+                result["native_state"] = status.native_state
+            if status.jarvis_state is not None:
+                result["jarvis_state"] = status.jarvis_state
+            if status.message is not None:
+                result["message"] = status.message
+            result["endpoint"] = public_endpoint(endpoint)
+            result.setdefault("ready_at", status.observed_at.isoformat())
+            record.move(OperationState.RUNNING, status.message or "the service is ready")
+            record.result = result
+            self.records.put(plan.operation_id, record)
 
     def _following(self, plan: ServePlan) -> JobStatus | None:
         """The follower's fresh latest look at a service coming up, so a task poll does not
@@ -741,11 +805,12 @@ class ServeRuntime(ForwardCare, ForwardOwning):
         return seen[1]
 
     def _follow(self, plan: ServePlan, adapter: Any, handle: JobHandle, status: JobStatus) -> None:
-        """Keep bringing a running service up until it is served, with no client poll.
+        """Keep bringing a queued or running service up until it is served, with no client poll.
 
         A client may stop polling once the task says the service is running and wait
-        for ``tools/list_changed`` instead; this binds the desktop port and mounts an
-        MCP server for it.
+        for ``tools/list_changed`` instead; this adopts JARVIS-reported ports as soon
+        as the job runs, binds the desktop port once the link is up, persists readiness
+        on the operation record, and mounts an MCP server for it.
         """
         if plan.operation_id in self._followers:
             return
@@ -753,19 +818,30 @@ class ServeRuntime(ForwardCare, ForwardOwning):
 
         async def follow() -> None:
             delay = FOLLOW_FIRST_S
+            was_queued = status.state == JobState.QUEUED
             try:
                 while plan.final is None and plan.stop_requested_at is None:
                     await asyncio.sleep(delay)
-                    delay = min(delay * 1.5, FOLLOW_MAX_S)
+                    cap = FOLLOW_QUEUED_MAX_S if was_queued else FOLLOW_MAX_S
+                    delay = min(delay * 1.5, cap)
                     try:
                         async with self._lock(plan.operation_id):
                             if plan.final is not None or plan.stop_requested_at is not None:
                                 return
                             current = await adapter.status(handle)
-                            if current.state != JobState.RUNNING:
+                            if current.state.final:
                                 return
+                            if current.state != JobState.RUNNING:
+                                was_queued = True
+                                self._latest[plan.operation_id] = (time.monotonic(), current)
+                                continue
+                            if was_queued:
+                                was_queued = False
+                                delay = FOLLOW_FIRST_S
                             seen, endpoint = await self._running(plan, adapter, current)
                             self._latest[plan.operation_id] = (time.monotonic(), seen)
+                            if endpoint is not None:
+                                self._record_ready(plan, seen, endpoint)
                         if endpoint is not None or plan.forward_error is not None:
                             return
                     except Exception:

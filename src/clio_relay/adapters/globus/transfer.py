@@ -15,10 +15,10 @@ import posixpath
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Protocol, cast
 
 from clio_relay.adapters.site_files import Kind, SiteFiles
-from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 INSTALL_HINT = "install the globus extra: pip install 'clio-relay[globus]'"
@@ -123,7 +123,7 @@ class SdkTransferService:
                 raise Refusal(
                     RefusalReason.UNREACHABLE,
                     f"Globus Transfer {what} stalled after {faults} faults "
-                    f"({task.get('nice_status')}); relay cancelled it",
+                    f"({task.get('nice_status')}); it was cancelled",
                     task_id=task_id,
                 )
             await asyncio.sleep(delay)
@@ -204,8 +204,16 @@ def _modified(value: object) -> datetime | None:
 
 def _entry(item: dict[str, Any], path: str) -> FileEntry:
     kind_raw = str(item.get("type", "file"))
-    kind: Literal["file", "dir", "other"] = (
-        "dir" if kind_raw == "dir" else "file" if kind_raw == "file" else "other"
+    kind: FileKind = (
+        "dir"
+        if kind_raw == "dir"
+        else "file"
+        if kind_raw == "file"
+        else "broken_link"
+        if kind_raw in {"invalid_symlink", "broken_link"}
+        else "unreadable"
+        if kind_raw == "unreadable"
+        else "other"
     )
     size = item.get("size")
     return FileEntry(
@@ -249,8 +257,8 @@ class GlobusFiles(SiteFiles):
         if self.local_collection is None or self.local_path is None or self.local_dir is None:
             raise Refusal(
                 RefusalReason.INVALID_CONFIG,
-                "reading and writing files through Globus needs a collection on relay's "
-                "machine; set local_collection, local_path and local_dir in the site's "
+                "reading and writing files through Globus needs a collection on this "
+                "computer; set local_collection, local_path and local_dir in the site's "
                 "globus settings",
             )
         return self.local_collection, self.local_path, self.local_dir

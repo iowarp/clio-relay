@@ -6,11 +6,17 @@ import base64
 from typing import TYPE_CHECKING, Any
 
 from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 if TYPE_CHECKING:
     from clio_relay.adapters.worker.adapter import WorkerAdapter
 
 _READ_CHUNK_BYTES = 4 * 1024 * 1024
+# One 4 MiB read's whole-call deadline: a link slower than about 35 KB/s, or one
+# that stops sending, fails the call here and the download asks for it again.
+_READ_S = 120.0
+# Hashing reads the whole file on the site's disk, which for many GB takes minutes.
+_SUM_S = 900.0
 
 
 class WorkerFileAccess:
@@ -35,7 +41,9 @@ class WorkerFileAccess:
         remaining = limit
         while remaining is None or remaining > 0:
             size = _READ_CHUNK_BYTES if remaining is None else min(remaining, _READ_CHUNK_BYTES)
-            encoded = await self._call("read", {"path": path, "offset": position, "limit": size})
+            encoded = await self._call(
+                "read", {"path": path, "offset": position, "limit": size}, timeout_s=_READ_S
+            )
             chunk = base64.b64decode(encoded)
             chunks.append(chunk)
             position += len(chunk)
@@ -75,3 +83,15 @@ class WorkerFileAccess:
 
     async def has(self, digest: str) -> bool:
         return bool(await self._call("has", {"digest": digest}))
+
+    async def sha256(self, path: str) -> str | None:
+        """Hash ``path`` on the site; ``None`` when the worker predates the op or cannot hash."""
+        try:
+            found = await self._call("sha256", {"path": path}, timeout_s=_SUM_S)
+        except Refusal as refusal:
+            if refusal.reason is RefusalReason.INVALID_ARGUMENTS and "unknown file operation" in (
+                refusal.message
+            ):
+                return None
+            raise
+        return found if isinstance(found, str) and found else None

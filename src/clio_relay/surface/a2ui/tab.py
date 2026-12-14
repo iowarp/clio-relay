@@ -14,6 +14,7 @@ uses, so the page can do nothing the command line cannot.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -22,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -37,6 +39,7 @@ from pydantic import Field as PydanticField
 from clio_relay import catalog
 from clio_relay.adapters import registry
 from clio_relay.asks.pages import outcome
+from clio_relay.asks.signin import mode_of
 from clio_relay.identity.probe import load as load_probes
 from clio_relay.identity.probe import probes_file
 from clio_relay.identity.store import keyring_usable
@@ -58,6 +61,7 @@ from clio_relay.surface.a2ui.protocol import (
 )
 from clio_relay.surface.a2ui.surfaces import (
     ADD_SURFACE,
+    SIGN_IN_DIALOG,
     SITES_SURFACE,
     SiteView,
     TabState,
@@ -82,6 +86,10 @@ LIVE_INTERVAL_S = 30.0
 """How often the page reads its sites' live state again while a client hears changes."""
 READ_BUDGET_S = 0.25
 """How long a read waits for the sites' live state before showing what it last knew."""
+STALE_S = 2 * LIVE_INTERVAL_S
+"""Past this age a site's stored view shows as last known, not as its state now."""
+SITE_READ_S = 90.0
+"""How long one live read of a site may take before the page says relay could not read it."""
 
 CHECKING = {"state": "checking"}
 """The status of a site relay has never read and is reading now."""
@@ -95,6 +103,7 @@ _KNOWN_FIELDS = (
     "system_id",
     "has_system_id",
     "host_sign_in",
+    "seen_at",
 )
 
 
@@ -113,22 +122,85 @@ _REACH_STATES = _LIVE_STATES | {"unreachable"}
 """A test's findings about reaching the site, which a later live read answers."""
 
 
-def _last_test(status: dict[str, Any], probe: Any) -> dict[str, Any] | None:
-    """Return the last test's result unless a live read since then found otherwise.
+def _stale(view: SiteView) -> bool:
+    """Whether a stored view is too old to show as the site's state now."""
+    if view.status.get("state") == CHECKING["state"]:
+        return False
+    try:
+        seen = datetime.fromisoformat(str(view.seen_at))
+    except ValueError:  # a view stored before relay kept when it saw it
+        return True
+    return (datetime.now(UTC) - seen).total_seconds() > STALE_S
 
-    A test that found the site needing a sign-in, unreachable or ready is outdated
-    once a live read finds it in another of those states: relay replaced its worker
-    without a sign-in, say. A finding a live read cannot make, such as a missing
-    allocation, stays.
+
+def _last_known_status(view: SiteView) -> dict[str, Any]:
+    """Show an old stored status as last known while relay reads the site again."""
+    status: dict[str, Any] = {"state": CHECKING["state"], "last_state": view.status.get("state")}
+    if view.seen_at:
+        status["seen_at"] = view.seen_at
+    if view.status.get("provider"):
+        status["provider"] = view.status["provider"]
+    return status
+
+
+def _last_test(
+    status: dict[str, Any],
+    probe: Any,
+    site: SiteEntry | None = None,
+    seen_at: str | None = None,
+) -> dict[str, Any] | None:
+    """Return the last test's result unless it belongs to another config or was superseded.
+
+    A test recorded before an edit or protocol switch carries a different entry
+    fingerprint and is dropped. A test that found the site ready is outdated once a
+    live read finds it needing a sign-in. A test that found an SSH site unreachable
+    stays even though SSH's local status check reports ready without touching the network.
     """
     if not isinstance(probe, dict):
         return None
     test = cast(dict[str, Any], probe)
+    if site is not None:
+        recorded_fp = test.get("fingerprint")
+        if recorded_fp and recorded_fp != _fingerprint(site):
+            return None
+        recorded_adapter = test.get("adapter")
+        if recorded_adapter and recorded_adapter != site.adapter:
+            return None
     live = str(status.get("state", ""))
     found = str(test.get("state", ""))
+    if live == "needs_sign_in" and found == "ready":
+        return None
     if live in _LIVE_STATES and found in _REACH_STATES and found != live:
+        if site is not None and site.adapter == "ssh":
+            return test
+        if seen_at and test.get("at"):
+            try:
+                if datetime.fromisoformat(str(test["at"])) >= datetime.fromisoformat(str(seen_at)):
+                    return test
+            except ValueError:
+                pass
         return None
     return test
+
+
+def _reconcile_probe(view: SiteView, probe: Any) -> SiteView:
+    """Attach the last test if still current, and never show Ready beside a failed test."""
+    kept = _last_test(view.status, probe, view.site, view.seen_at)
+    status = view.status
+    if kept is not None and status.get("state") == "ready":
+        found = str(kept.get("state", ""))
+        if found == "needs_sign_in":
+            status = {
+                "state": "needs_sign_in",
+                "provider": str(kept.get("provider") or view.site.adapter),
+                **({"detail": str(kept["detail"])} if kept.get("detail") else {}),
+            }
+        elif found == "unreachable":
+            status = {
+                "state": "unavailable",
+                **({"detail": str(kept["detail"])} if kept.get("detail") else {}),
+            }
+    return replace(view, status=status, probe=kept)
 
 
 class ComputeTab(TabActions):
@@ -144,6 +216,7 @@ class ComputeTab(TabActions):
         self._lock = asyncio.Lock()
         self._seen: str | None = None
         self._watching: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._views_file = home / "compute-views.json"
         self._forms: tuple[tuple[str, ...], dict[str, Form]] | None = None
         # Each site's last read view, by id, with the fingerprint of the entry it read.
@@ -153,6 +226,52 @@ class ComputeTab(TabActions):
         self._announcing: asyncio.Task[None] | None = None
         self._late: set[asyncio.Task[SiteView]] = set()
         self._identity_locks: dict[str, asyncio.Lock] = {}
+        signins = getattr(service.ask_provider, "signins", None)
+        add_listener = getattr(signins, "add_listener", None)
+        if callable(add_listener):
+            add_listener(self._on_sign_in_change)
+
+    def _on_sign_in_change(self, item: Any) -> None:
+        """Bridge in-process SSH sign-in transitions from the provider thread to the tab."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        site_id = str(getattr(item, "site", "") or "")
+        ask_id = str(getattr(item, "ask_id", "") or "")
+        state = str(getattr(item, "state", "") or "")
+        if not site_id or not ask_id:
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(self._schedule_sign_in_event, site_id, ask_id, state)
+
+    def _schedule_sign_in_event(self, site_id: str, ask_id: str, state: str) -> None:
+        asyncio.get_running_loop().create_task(self._handle_sign_in_event(site_id, ask_id, state))
+
+    async def _handle_sign_in_event(self, site_id: str, ask_id: str, state: str) -> None:
+        if state == "done":
+            async with self._lock:
+                await asyncio.to_thread(self._load_state)
+                changed = False
+                if self.state.sign_ins.get(site_id) == ask_id:
+                    self.state.sign_ins.pop(site_id, None)
+                    changed = True
+                if self.state.dialog == SIGN_IN_DIALOG + site_id:
+                    self.state.dialog = ""
+                    changed = True
+                self.state.sign_in_status.pop(site_id, None)
+                self.state.links.pop(site_id, None)
+                if self._known is not None:
+                    self._known.pop(site_id, None)
+                self._reading.pop(site_id, None)
+                await self._clear_probe(site_id)
+                if changed:
+                    site = self._site(site_id)
+                    title = site.title if site is not None else site_id
+                    self.state.notice = f"Connected to {title}."
+                    await asyncio.to_thread(self._save_state)
+                    self._seen = await asyncio.to_thread(self._snapshot)
+            await self.views(READ_BUDGET_S, again=True)
+        await self.changes.resource_updated(TAB_URI)
 
     # What the tab remembers, shared by every relay process serving it
 
@@ -172,16 +291,16 @@ class ComputeTab(TabActions):
         write_json_atomic(self._state_file, self.state.to_dict())
 
     def sign_in_links(self) -> dict[str, str]:
-        """Return the page of each sign-in Connect offered whose ask is still open, by site.
+        """Return the page of each browser sign-in Connect offered whose ask is still open.
 
-        The tab keeps the ask's id. Its address comes from the ask provider each
-        time, so a relay restarted on another port offers the page where it is now,
-        and an ask that was answered, declined, stopped or is gone offers nothing.
+        SSH askpass sign-ins run inside relay's dialog instead of opening a web page.
         """
         links: dict[str, str] = {}
         for site_id, ask_id in self.state.sign_ins.items():
             ask = self.service.asks.get(ask_id)
             if ask is None or ask.site != site_id or outcome(ask) is not None:
+                continue
+            if mode_of(ask) in ("askpass", "prompt"):
                 continue
             try:
                 address = self.service.ask_provider.page_address(ask)
@@ -191,6 +310,40 @@ class ComputeTab(TabActions):
             if address:
                 links[site_id] = address
         return links
+
+    def sign_in_states(self) -> dict[str, dict[str, Any]]:
+        """Return live in-process SSH sign-in snapshots, by site, closing finished ones."""
+        states: dict[str, dict[str, Any]] = {}
+        snap_fn = getattr(self.service.ask_provider, "sign_in_snapshot", None)
+        for site_id, ask_id in list(self.state.sign_ins.items()):
+            ask = self.service.asks.get(ask_id)
+            if ask is None or ask.site != site_id:
+                continue
+            if mode_of(ask) not in ("askpass", "prompt"):
+                continue
+            if outcome(ask) is not None:
+                self.state.sign_ins.pop(site_id, None)
+                if self.state.dialog == SIGN_IN_DIALOG + site_id:
+                    self.state.dialog = ""
+                continue
+            snap_raw = snap_fn(ask) if callable(snap_fn) else None
+            snap = as_dict(snap_raw)
+            if snap:
+                if snap.get("state") == "done":
+                    self.state.sign_ins.pop(site_id, None)
+                    if self.state.dialog == SIGN_IN_DIALOG + site_id:
+                        self.state.dialog = ""
+                    continue
+                states[site_id] = snap
+            else:
+                states[site_id] = {
+                    "ask_id": ask_id,
+                    "mode": mode_of(ask),
+                    "state": "failed",
+                    "message": "Sign-in was interrupted by a restart. Try again.",
+                    "prompt": None,
+                }
+        return states
 
     # What the tab shows
 
@@ -286,9 +439,22 @@ class ComputeTab(TabActions):
     async def view(self, site: SiteEntry, identities: Any, probes: dict[str, Any]) -> SiteView:
         """Gather what the tab shows for one site."""
         found = await self._read_site(site, identities)
-        return replace(found, probe=_last_test(found.status, probes.get(site.id)))
+        return _reconcile_probe(found, probes.get(site.id))
 
     async def _read_site(self, site: SiteEntry, identities: Any) -> SiteView:
+        try:
+            async with asyncio.timeout(SITE_READ_S):
+                return await self._read_site_now(site, identities)
+        except TimeoutError:
+            logger.warning("reading site %s for the tab took over %gs", site.id, SITE_READ_S)
+            detail = f"Could not read this site's state within {SITE_READ_S:g} s"
+            return SiteView(
+                site=site,
+                status={"state": "unavailable", "detail": detail},
+                seen_at=datetime.now(UTC).isoformat(),
+            )
+
+    async def _read_site_now(self, site: SiteEntry, identities: Any) -> SiteView:
         # Sites that share a sign-in read it in turn: two at once could each start a
         # device code, or spend the same refresh token.
         lock = self._identity_locks.setdefault(site.identity or f"site:{site.id}", asyncio.Lock())
@@ -302,8 +468,12 @@ class ComputeTab(TabActions):
                 reviewed = await self._reviewed(site)
             except Exception as exc:  # one site that cannot be read must not hide the others
                 logger.warning("reading site %s for the tab", site.id, exc_info=True)
-                detail = f"Relay could not read this endpoint's state ({type(exc).__name__})"
-                return SiteView(site=site, status={"state": "unavailable", "detail": detail})
+                detail = f"Could not read this site's state ({type(exc).__name__})"
+                return SiteView(
+                    site=site,
+                    status={"state": "unavailable", "detail": detail},
+                    seen_at=datetime.now(UTC).isoformat(),
+                )
         provider = str(status.get("provider") or site.identity or "").lower()
         host = provider if provider and provider in self.service.paths.grant_files else None
         return SiteView(
@@ -315,6 +485,7 @@ class ComputeTab(TabActions):
             system_id=system_id,
             has_system_id=has_system_id,
             host_sign_in=host,
+            seen_at=datetime.now(UTC).isoformat(),
         )
 
     def _start(self, site: SiteEntry, identities: Any, *, again: bool) -> asyncio.Task[SiteView]:
@@ -361,6 +532,7 @@ class ComputeTab(TabActions):
                     system_id=item.get("system_id"),
                     has_system_id=bool(item.get("has_system_id")),
                     host_sign_in=item.get("host_sign_in"),
+                    seen_at=item.get("seen_at"),
                 )
                 self._known[site.id] = (str(item.get("fingerprint", "")), view)
         return self._known
@@ -408,14 +580,15 @@ class ComputeTab(TabActions):
             probe: dict[str, Any] | None = probes.get(site.id)
             if task.done():
                 view = task.result()
-                probe = _last_test(view.status, probe)
             else:
                 late.append(task)
                 last = known.get(site.id)
                 view = replace(last[1], site=site) if last is not None else None
                 if view is None or last is None or last[0] != _fingerprint(site):
                     view = SiteView(site=site, status=dict(CHECKING))
-            found.append(replace(view, probe=probe))
+                elif _stale(view):
+                    view = replace(view, status=_last_known_status(view))
+            found.append(_reconcile_probe(view, probe))
         self._shown = {view.site.id: view for view in found}
         if late:
             self._late.update(late)
@@ -440,7 +613,7 @@ class ComputeTab(TabActions):
                     continue
                 fresh = task.result()
                 shown = self._shown.get(fresh.site.id)
-                if shown is None or replace(shown, probe=None) != fresh:
+                if shown is None or replace(shown, probe=None, seen_at=fresh.seen_at) != fresh:
                     changed = True
             await asyncio.to_thread(self._store_known)
             if changed:
@@ -458,6 +631,7 @@ class ComputeTab(TabActions):
     ) -> dict[str, tuple[list[dict[str, Any]], dict[str, Any]]]:
         """Return the surfaces: the page and its dialogs for relay's catalog, cards for Basic."""
         forms = self.forms()
+        self.state.sign_in_status = await asyncio.to_thread(self.sign_in_states)
         self.state.links = await asyncio.to_thread(self.sign_in_links)
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
@@ -478,6 +652,7 @@ class ComputeTab(TabActions):
             i18n.reset(spoken)
 
     async def _read(self, client: A2UIClient | None) -> ResourceResult:
+        self._loop = asyncio.get_running_loop()
         self._watch()
         await asyncio.to_thread(self._load_state)
         views = await self.views(READ_BUDGET_S)
@@ -580,8 +755,39 @@ class ComputeTab(TabActions):
         values: Any,
         choice: dict[str, Any] | None = None,
     ) -> ToolResult:
+        self._loop = asyncio.get_running_loop()
         grant = self.tokens.spend(token, action) if token else None
         if grant is None:
+            if action in (surfaces.CANCEL, surfaces.CLOSE_DIALOG):
+                async with self._lock:
+                    await asyncio.to_thread(self._load_state)
+                    if not self.state.dialog:
+                        views = await self.views(READ_BUDGET_S)
+                        client = a2ui_client(ctx)
+                        text = surfaces.summary(views, "")
+                        content: list[Any] = [mcp_types.TextContent(type="text", text=text)]
+                        if client is not None:
+                            messages: list[Message] = []
+                            for surface_id, (components, data) in (
+                                await self._surfaces(views, client)
+                            ).items():
+                                messages += protocol.update(client, surface_id, components, None)
+                                for path in self._resend(surface_id, Outcome(ok=True), data):
+                                    messages.append(
+                                        {
+                                            "version": client.version,
+                                            "updateDataModel": {
+                                                "surfaceId": surface_id,
+                                                "path": path,
+                                                "value": pointer(data, path),
+                                            },
+                                        }
+                                    )
+                            content.append(embedded(TAB_URI, messages))
+                        return ToolResult(
+                            content=content,
+                            structured_content={"ok": True, "notice": ""},
+                        )
             # The process that rendered the tab may not be this one: changing the
             # shared state is what makes every reader refresh it.
             async with self._lock:
@@ -624,8 +830,17 @@ class ComputeTab(TabActions):
                 outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
-                self.state.notice = f"That did not work: relay hit {type(exc).__name__}."
+                self.state.notice = f"That did not work: {type(exc).__name__}."
                 outcome = Outcome(ok=False)
+            if action in (
+                surfaces.SWITCH_ADAPTER,
+                surfaces.SET_VALUE,
+                surfaces.SAVE_SITE,
+                surfaces.CONFIRM_REMOVE,
+            ):
+                if self._known is not None:
+                    self._known.pop(grant.subject, None)
+                self._reading.pop(grant.subject, None)
             await asyncio.to_thread(self._save_state)
             self._seen = await asyncio.to_thread(self._snapshot)
             # Within the page's read budget: a site that is slow to answer shows what
@@ -695,11 +910,11 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
         reaches: Annotated[
             Any,
-            PydanticField(description="Where the button connects; CLIO reads it, relay does not"),
+            PydanticField(description="Where the button connects; for the page, not used here"),
         ] = None,
     ) -> ToolResult:
-        # A table row adds row, column and value; the token alone names the endpoint.
-        choice = {"column": column, "value": value} if column else None
+        # A table row adds row, column and value; a picker adds value.
+        choice = {"column": column, "value": value} if (column or value is not None) else None
         del row, reaches
         return await tab.act(ctx, action, token, values, choice)
 
@@ -721,7 +936,7 @@ def _reaches_tool(server: FastMCP[Any], tab: ComputeTab) -> None:
         values: Annotated[
             dict[str, Any] | None, PydanticField(description="The form the button submits")
         ] = None,
-        row: Annotated[str, PydanticField(description="The endpoint a probe is for")] = "",
+        row: Annotated[str, PydanticField(description="The site a probe is for")] = "",
     ) -> ToolResult:
         del token
         async with tab._lock:  # pyright: ignore[reportPrivateUsage]
@@ -736,7 +951,9 @@ def _reaches_tool(server: FastMCP[Any], tab: ComputeTab) -> None:
     server.tool(
         name=surfaces.REACHES,
         title="Say where a test connects",
-        description="Where a Compute page button's test or probe connects. Only CLIO calls this.",
+        description=(
+            "Where a Compute page button's test or probe connects. Only the page calls this."
+        ),
         app=AppConfig(visibility=["app"]),
         annotations=PAGE_ONLY,
     )(where)
@@ -751,7 +968,7 @@ def install(server: FastMCP[Any], service: RelayService, changes: ServerChanges)
         TAB_URI,
         name="compute-tab",
         title="Compute",
-        description="Relay's endpoints, for CLIO's Compute page",
+        description="The person's sites, for the Compute page",
         mime_type=MIME_TYPE,
         annotations=mcp_types.Annotations(audience=["user"]),
     )

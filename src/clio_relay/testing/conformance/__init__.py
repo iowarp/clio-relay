@@ -448,9 +448,12 @@ def use_memory_keyring(monkeypatch: pytest.MonkeyPatch, secrets: dict[str, str])
     An adapter reads them with ``self.context.secret(name)``, as it reads a key
     the person typed for ``SignInNeed(provider="keyring:<name>")``.
     """
+    from clio_relay import identity
     from clio_relay.identity.store import TokenStore
 
     monkeypatch.setenv("CLIO_RELAY_KEYRING", "memory")
+    # The store an adapter reads is relay's shared one; start it again on memory.
+    monkeypatch.setattr(identity, "_shared", None)
     store = TokenStore()
     for name, value in secrets.items():
         store.set_secret(name, value)

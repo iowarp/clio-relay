@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
@@ -33,6 +34,21 @@ if TYPE_CHECKING:
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 CustomValue = str | int | float | bool
+
+type ParamValue = str | int | float | bool | list[ParamValue] | dict[str, ParamValue]
+"""A JARVIS package parameter: what a pipeline YAML holds, so lists and maps too."""
+
+
+def param_strings(value: ParamValue) -> Iterator[str]:
+    """Yield every string in a parameter value, through its lists and maps."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from param_strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from param_strings(item)
 
 
 def _seconds(value: object) -> object:
@@ -106,6 +122,20 @@ class JobResources(_Spec):
         if self.process_count is not None:
             return max(1, -(-self.process_count // self.nodes()))
         return None
+
+    def claimed_cores(self) -> int | None:
+        """Return physical cores a shared request claims, or None when it claims whole nodes."""
+        if self.exclusive_node_use:
+            return None
+        if self.process_count is not None:
+            ranks = self.process_count
+        elif self.processes_per_node is not None:
+            ranks = self.nodes() * self.processes_per_node
+        elif self.cpu_cores_per_process is not None:
+            ranks = self.nodes()
+        else:
+            return None
+        return ranks * (self.cpu_cores_per_process or 1)
 
     def to_psij(self) -> psij.ResourceSpecV1:
         """Build a ``psij.ResourceSpecV1``. The bare ``ResourceSpec`` is abstract."""
@@ -207,10 +237,12 @@ class PackageRef(_Spec):
         default=None,
         description="The archive's SHA-256. Leave out to use the catalogued archive",
     )
-    parameters: dict[str, CustomValue] = Field(
-        default_factory=dict[str, CustomValue],
+    parameters: dict[str, ParamValue] = Field(
+        default_factory=dict[str, ParamValue],
         description=(
-            "The package's parameters. To pass a run input, set the parameter to the input's "
+            "The package's parameters, as its JARVIS menu types them: strings, numbers, "
+            "booleans, lists and maps. To pass a run input, set the parameter (or an item "
+            "of a list or map) to the input's "
             "name, such as body.stl; relay puts in its absolute path on the site. Do not "
             "write a directory placeholder: nothing on the site expands one"
         ),

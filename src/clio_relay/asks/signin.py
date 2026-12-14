@@ -22,6 +22,7 @@ import asyncio
 import hmac
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -75,7 +76,48 @@ class SignIns:
     def __init__(self, owner: RelayAskProvider) -> None:
         self.owner = owner
         self._items: dict[str, SignIn] = {}
+        self._listeners: list[Callable[[SignIn], None]] = []
         self._lock = threading.Lock()
+
+    def add_listener(self, listener: Callable[[SignIn], None]) -> None:
+        """Register a callback invoked whenever a sign-in's state or prompts change."""
+        with self._lock:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[SignIn], None]) -> None:
+        """Unregister a sign-in listener."""
+        with self._lock:
+            self._listeners = [item for item in self._listeners if item is not listener]
+
+    def _notify(self, item: SignIn) -> None:
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(item)
+            except Exception:  # noqa: BLE001 - one listener must not block sign-in progress
+                logger.debug("sign-in listener failed", exc_info=True)
+
+    def snapshot(self, ask: Ask) -> dict[str, Any] | None:
+        """Return a JSON-safe snapshot of an in-process sign-in for ``ask``, if known."""
+        with self._lock:
+            item = self._items.get(ask.ask_id)
+        if item is None:
+            return None
+        prompts = item.session.open_prompts() if item.session is not None else []
+        first = prompts[0] if prompts else None
+        return {
+            "ask_id": item.ask_id,
+            "mode": item.mode,
+            "state": item.state,
+            "message": item.message,
+            "prompt": (
+                {"prompt_id": first.prompt_id, "kind": first.kind, "text": first.text}
+                if first is not None
+                else None
+            ),
+        }
 
     def get(self, ask: Ask) -> SignIn:
         """Return an ask's sign-in, made on first use."""
@@ -102,6 +144,7 @@ class SignIns:
     def _fail(self, item: SignIn, message: str) -> None:
         item.state = "failed"
         item.message = message
+        self._notify(item)
 
     async def complete(self, item: SignIn, answer: dict[str, Any] | None = None) -> None:
         """Mark the sign-in and its ask finished."""
@@ -110,8 +153,28 @@ class SignIns:
         self.owner.finish_url_ask(item.ask_id, answer or {"signed_in": True})
         if item.session is not None:
             askpass.broker().forget(item.session)
+            item.session = None
         if item.mode == "identity":
             self.owner.after_sign_in(item.provider)
+        self._notify(item)
+
+    async def cancel(self, ask_id: str) -> None:
+        """Stop an in-flight sign-in immediately and decline any waiting ssh prompts."""
+        with self._lock:
+            item = self._items.get(ask_id)
+        if item is None:
+            return
+        tasks = list(item.tasks)
+        item.tasks.clear()
+        if item.session is not None:
+            askpass.broker().forget(item.session)
+            item.session = None
+        if item.state == "running":
+            item.state = "failed"
+            item.message = "Sign-in cancelled."
+        for task in tasks:
+            task.cancel()
+        self._notify(item)
 
     # Starting
 
@@ -125,6 +188,7 @@ class SignIns:
         item.tasks.clear()
         item.state = "running"
         item.message = None
+        self._notify(item)
         if item.mode == "identity":
             await self._start_identity(item)
         elif item.mode == "askpass":
@@ -141,7 +205,7 @@ class SignIns:
     async def _start_identity(self, item: SignIn) -> None:
         identity = self.owner.identities().get(item.provider)
         if identity is None:
-            self._fail(item, f"relay has no {item.provider} sign-in")
+            self._fail(item, f"There is no {item.provider} sign-in set up")
             return
         ctx = self._context(item)
         try:
@@ -164,7 +228,7 @@ class SignIns:
 
         def new_step(fresh: SignInStep) -> None:
             item.step = fresh
-            item.message = "The code expired, so relay asked for a new one."
+            item.message = "The code expired, so a new one was asked for."
 
         def error(refusal: Refusal) -> None:
             item.message = refusal.message
@@ -191,7 +255,7 @@ class SignIns:
     async def _start_askpass(self, item: SignIn) -> None:
         start = askpass.starter(item.site)
         if start is None:
-            self._fail(item, f"relay has no way to start a sign-in to {item.site}")
+            self._fail(item, f"There is no way to start a sign-in to {item.site}")
             return
         session = askpass.broker().new_session(item.site, item.operation_id)
         session.ask_id = item.ask_id
@@ -232,7 +296,7 @@ class SignIns:
             if why is not None:
                 logger.info("the sign-in to %s stops: %s", item.site, why)
                 item.state = "failed"
-                item.message = f"Relay stopped the sign-in: {why}."
+                item.message = f"The sign-in was stopped: {why}."
                 work.cancel()
                 return
             await asyncio.sleep(_WATCH_S)
@@ -285,7 +349,7 @@ class SignIns:
     async def _finish_identity(self, item: SignIn, params: dict[str, str]) -> None:
         identity = self.owner.identities().get(item.provider)
         if identity is None:
-            self._fail(item, f"relay has no {item.provider} sign-in")
+            self._fail(item, f"There is no {item.provider} sign-in set up")
             return
         try:
             result = await identity.callback(self._context(item), params)
@@ -318,6 +382,8 @@ class SignIns:
         if item.mode == "prompt" and done and not session.open_prompts():
             item.state = "done"
             self.owner.finish_url_ask(item.ask_id, {"answered": session.answered_count})
+        if done:
+            self._notify(item)
         return done
 
     async def confirm(self, ask: Ask) -> None:
@@ -327,11 +393,12 @@ class SignIns:
     # Prompts from ssh calls that were not under a sign-in
 
     def on_prompt(self, session: AskpassSession, prompt: Prompt) -> None:
-        """Give a prompt a page. Called on the broker's thread."""
+        """Give a prompt a sign-in item and notify listeners. Called on the broker's thread."""
         if session.ask_id is not None:
             with self._lock:
                 item = self._items.get(session.ask_id)
             if item is not None and item.state != "done":
+                self._notify(item)
                 return
         ask_id = new_id("ask")
         ask = self.owner.store_url_ask(
@@ -341,18 +408,20 @@ class SignIns:
             message=f"{session.title or session.site} is asking for a sign-in.",
             binding={"provider": "ssh", "mode": "prompt", "relay_page": True},
         )
+        created = SignIn(
+            ask_id=ask_id,
+            mode="prompt",
+            provider="ssh",
+            site=session.site,
+            operation_id=session.operation_id,
+            state="running",
+            session=session,
+        )
         with self._lock:
-            self._items[ask_id] = SignIn(
-                ask_id=ask_id,
-                mode="prompt",
-                provider="ssh",
-                site=session.site,
-                operation_id=session.operation_id,
-                state="running",
-                session=session,
-            )
+            self._items[ask_id] = created
         session.ask_id = ask.ask_id
         logger.info("an ssh prompt for %s waits on ask %s", session.site, ask.ask_id)
+        self._notify(created)
 
     def close(self) -> None:
         """Refuse every open ssh prompt. The runner cancels the tasks."""

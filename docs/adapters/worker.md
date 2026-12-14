@@ -31,10 +31,10 @@ name to ssh.
 
 ## Signing in
 
-While no worker link is up, the site shows as needing sign-in. You start the
-sign-in from relay's page. Relay runs ssh once, and each prompt ssh shows, such
-as a password or a one-time code, appears on that page as an ask. Nothing you
-type reaches relay's logs.
+While no worker link is up, the site shows as needing sign-in. Choose **Connect**
+on the Compute page to start the sign-in inside CLIO's dialog. Relay runs ssh
+once, and if ssh needs a password, passphrase, or one-time code, the same dialog
+asks for it. Nothing you type reaches relay's logs.
 
 In that one ssh pass relay:
 
@@ -63,7 +63,8 @@ access, or another platform, sets `site_frpc`, `frpc_url` with `frpc_sha256`
 Relay's end of the link is the same one a served port uses: its own frp
 visitor (see [running a rendezvous host](../rendezvous-host.md)), so the desktop
 needs no `frpc`, or its ssh forwarder. When the link drops, calls are refused with `unreachable`. If
-the worker is gone, sign in again.
+the worker is gone, relay places it again by itself (see
+[keep the worker running](../operations.md#keep-the-worker-running)).
 
 ## The link
 
@@ -71,9 +72,13 @@ the worker is gone, sign in again.
 
 | `link_mode` | How calls travel |
 | --- | --- |
-| `stcp` (default) | Through the rendezvous host. Works wherever both ends reach frps |
+| `ssh` (when unset and no rendezvous is known) | Over an ssh port forward to the login node. Needs no rendezvous host |
+| `stcp` (when unset and a rendezvous is known) | Through the rendezvous host. Works wherever both ends reach frps |
 | `xtcp` | Straight to the cluster through a UDP hole punched via the rendezvous host, and through the rendezvous host while there is none |
-| `ssh` | Over an ssh port forward to the login node. Needs no rendezvous host |
+
+For `stcp` and `xtcp`, set the rendezvous `address` and either paste the frps
+`token` in the Compute dialog (relay stores it in its own secret state) or set
+`token_file` / `token_env`.
 
 The older names `brokered_tcp`, `udp_rendezvous` and `ssh_forward` still work
 and mean `stcp`, `xtcp` and `ssh`.
@@ -103,9 +108,11 @@ the link's path under `link`, for example
 and a served port's endpoint carries the same record. A link that cannot start
 on either path is refused with `punch_failed` and frp's reason. When frps says
 the worker's proxy "doesn't exist", the worker is not running (it exited idle,
-or the site restarted it), so on every `link_mode` the answer is
-`needs_sign_in` with the same `link` record in its data, and signing in places
-the worker again.
+or the site restarted it). On every `link_mode`, relay then places it again over
+ssh with no prompt. While that cannot reach the site, the answer is
+`unreachable` with `reconnecting` set, and relay tries again by itself in 30
+seconds. Only when ssh needs the person is the answer `needs_sign_in`, with the
+same `link` record in its data, and signing in places the worker again.
 
 A gap after the link is up shows the same way. When a connection through the
 rendezvous host cannot reach the site's end (the site's proxy dropped off frps),
@@ -163,7 +170,7 @@ serves over ssh. A rendezvous or a site `frpc` set as in
 | `submit_timeout_s` | 60 | How long one scheduler submit command may take |
 | `jarvis_graph` | empty | The cluster's published JARVIS resource graph, as in the [ssh adapter](ssh.md#settings) |
 | `install_walltime_s` | unset | The walltime of the job that builds a package's software, as in the [ssh adapter](ssh.md#settings) |
-| `link_mode` | `stcp` | `stcp`, `xtcp` or `ssh`; see [the link](#the-link) |
+| `link_mode` | unset | `stcp`, `xtcp` or `ssh`; see [the link](#the-link). Unset, it follows the site's facts: `stcp` when the site's `rendezvous` or relay's `CLIO_RELAY_FRPS_ADDR` names a rendezvous host, otherwise `ssh`. The derived mode is not written into the site's settings |
 
 With neither `relay_wheel` nor `relay_requirement` set, the cluster gets the relay this computer runs. If that relay came from a wheel URL, as the plugin installs it, the same wheel goes to the cluster once its files match the installed ones. If it came from an index, the cluster installs `clio-relay==<this version>`. An editable checkout, a local directory or a git source has no wheel to send, so the sign-in stops and says to set `relay_wheel` or `relay_requirement`.
 

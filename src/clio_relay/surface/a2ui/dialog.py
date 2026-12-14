@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from clio_relay.catalog import CatalogSite
+from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui.components import DIALOG, PICKER, Tree, bound, event, open_url
 from clio_relay.surface.a2ui.dialog_saved import saved_tab
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_rows, valid_map
@@ -35,6 +36,7 @@ from clio_relay.surface.a2ui.surfaces import (
     BACK,
     CLOSE_DIALOG,
     EDIT_DIALOG,
+    EDIT_SITE,
     OPEN_DIALOG,
     PICK,
     PROTOCOLS,
@@ -55,8 +57,6 @@ from clio_relay.surface.a2ui.values import as_dict
 ADD = "/add"
 ADD_ERRORS = ("site.", "config.", "own.")
 _TAB_ICONS = {CATALOG_TAB: "book", SAVED_TAB: "bookmark", OWN_TAB: "link"}
-_SITES_SHOWN = 4
-"""Sites the Catalog tab lists before "N more", until the person searches."""
 _STEPS = ("Site", "Protocol", "Test", "Save")
 
 
@@ -66,6 +66,7 @@ class DialogInputs:
 
     sites: list[CatalogSite] = field(default_factory=list[CatalogSite])
     saved: list[SavedItem] = field(default_factory=list[SavedItem])
+    added: dict[str, SiteEntry] = field(default_factory=dict[str, SiteEntry])
     # The reader knows schemas 0.9.1: a table picker, groups, and a field's ``enabled``.
     rich: bool = False
 
@@ -115,7 +116,7 @@ def add_data(state: TabState, forms: dict[str, Form]) -> dict[str, Any]:
         if not name:
             continue
         fields = shown_fields(forms.get(name))
-        data["config"][name] = draft(fields, as_dict(configs.get(name)))
+        data["config"][name] = draft(fields, as_dict(configs.get(name)), pickers=True)
     data["save"] = draft(SAVE_FIELDS, as_dict(current.get("save")))
     errors = state.errors.get(ADD_DIALOG, {})
     data["valid"] = valid_map(errors, ADD_ERRORS)
@@ -132,11 +133,26 @@ def _pick_action(tokens: ActionTokens, column: str) -> dict[str, Any]:
 
 
 def _protocol_fields(
-    tree: Tree, base: str, forms: dict[str, Form], adapter: str, errors: dict[str, str]
+    tree: Tree,
+    base: str,
+    forms: dict[str, Form],
+    adapter: str,
+    errors: dict[str, str],
+    current: dict[str, Any],
+    tokens: ActionTokens,
 ) -> list[str]:
     fields = shown_fields(forms.get(adapter))
+    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)), pickers=True)
     return field_rows(
-        tree, base, fields, f"{ADD}/config/{adapter}", errors, f"config.{adapter}.", ADD
+        tree,
+        base,
+        fields,
+        f"{ADD}/config/{adapter}",
+        errors,
+        f"config.{adapter}.",
+        ADD,
+        values=shown,
+        on_pick=lambda key: _pick_action(tokens, f"config:{adapter}:{key}"),
     )
 
 
@@ -155,6 +171,7 @@ def _catalog_tab(
             "title": _(site.name),
             **({"subtitle": _(site.summary)} if site.summary else {}),
             "chips": [protocol_label(way.adapter) for way in site.ways],
+            **({"meta": _("Added")} if site.id in inputs.added else {}),
         }
         for site in inputs.sites
     ]
@@ -166,7 +183,6 @@ def _catalog_tab(
             search=_("Search sites"),
             items=items,
             value=bound(f"{ADD}/site"),
-            limit=_SITES_SHOWN,
             onPick=_pick_action(tokens, "site"),
             empty=_("No sites match"),
             error=errors.get("add.site"),
@@ -174,6 +190,26 @@ def _catalog_tab(
     ]
     chosen = next((site for site in inputs.sites if site.id == current.get("site")), None)
     if chosen is not None:
+        existing = inputs.added.get(chosen.id)
+        if existing is not None:
+            note = tree.text(
+                "add-existing-note",
+                _("Already added as {name}", name=existing.title),
+                "caption",
+            )
+            open_btn = tree.button(
+                "add-existing-open",
+                _("Open {name}", name=existing.title),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, existing.id)}),
+            )
+            children.append(
+                tree.row(
+                    "add-existing",
+                    [note, open_btn],
+                    justify="spaceBetween",
+                    align="center",
+                )
+            )
         way = chosen.way(str(current.get("protocol") or "") or None)
         if len(chosen.ways) > 1:
             ways = [
@@ -199,14 +235,23 @@ def _catalog_tab(
                     onPick=_pick_action(tokens, "protocol"),
                 )
             )
-        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors)
+        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors, current, tokens)
     return tree.column(CATALOG_TAB, children)
 
 
 def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: ActionTokens) -> str:
     current = _draft(state)
     errors = state.errors.get(ADD_DIALOG, {})
-    children = field_rows(tree, "add-o", OWN_FIELDS, f"{ADD}/own", errors, "own.", ADD)
+    children = field_rows(
+        tree,
+        "add-o",
+        OWN_FIELDS,
+        f"{ADD}/own",
+        errors,
+        "own.",
+        ADD,
+        values=draft(OWN_FIELDS, as_dict(current.get("own"))),
+    )
     listed = protocol_order(name for name, item in forms.items() if item.listed)
     names = [protocol_label(name) for name in listed if name != "local"]
     children.append(
@@ -233,14 +278,17 @@ def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: Action
     )
     adapter = str(current.get("ownProtocol") or "")
     if adapter:
-        children += _protocol_fields(tree, "add-of", forms, adapter, errors)
+        children += _protocol_fields(tree, "add-of", forms, adapter, errors, current, tokens)
     return tree.column(OWN_TAB, children)
 
 
 def _save_fields(tree: Tree, state: TabState, rich: bool) -> list[str]:
     errors = state.errors.get(ADD_DIALOG, {})
     fields = tuple(_marked(item, state) for item in SAVE_FIELDS)
-    return field_rows(tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich)
+    shown = draft(SAVE_FIELDS, as_dict(_draft(state).get("save")))
+    return field_rows(
+        tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich, values=shown
+    )
 
 
 def _marked(item: Field, state: TabState) -> Field:
@@ -342,7 +390,7 @@ def add_dialog(
         "confirm": {
             "label": _("Update {name}", name=str(duplicate["title"]))
             if duplicate.get("title")
-            else _("Save endpoint"),
+            else _("Save site"),
             "action": event(
                 SAVE_ENDPOINT,
                 {"token": tokens.mint(SAVE_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)},
@@ -399,7 +447,7 @@ def add_dialog(
     return tree.add(
         "add-dialog",
         DIALOG,
-        title=_("Add endpoint"),
+        title=_("Add site"),
         open=bound("/dialogs/add"),
         trigger=trigger,
         width="wide",
@@ -409,8 +457,8 @@ def add_dialog(
 
 
 def add_trigger(tree: Tree, tokens: ActionTokens, component_id: str = "add-open") -> str:
-    """Add the Add endpoint button that opens the add dialog."""
-    child = tree.icon_label(f"{component_id}-child", "add", _("Add endpoint"))
+    """Add the Add site button that opens the add dialog."""
+    child = tree.icon_label(f"{component_id}-child", "add", _("Add site"))
     action = event(OPEN_DIALOG, {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT)})
     return tree.add(component_id, "Button", child=child, action=action, variant="primary")
 

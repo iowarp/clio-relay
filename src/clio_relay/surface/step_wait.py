@@ -39,7 +39,7 @@ from clio_relay import jarvis_plan
 from clio_relay.jobs.handles import utc_now
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.refusals import Refusal
-from clio_relay.surface import job_card
+from clio_relay.surface import job_card, last_known
 from clio_relay.surface.results import operation_result
 
 if TYPE_CHECKING:
@@ -89,6 +89,7 @@ def steps(service: RelayService, record: OperationRecord) -> list[dict[str, Any]
             "reason": item.get("reason"),
             "hosts": item.get("hosts") or [],
             "at": lines.get(str(item.get("id")), {}).get("at"),
+            "clock": lines.get(str(item.get("id")), {}).get("clock"),
         }
         for item in cast(list[dict[str, Any]], card.get("components") or [])
         if item.get("role") == "compute"
@@ -113,6 +114,13 @@ def message(record: OperationRecord, found: list[dict[str, Any]]) -> str:
         for step in found
     )
     if not ended(record, found):
+        block = None if record.state.final else last_known.last_known(record.result)
+        if block is not None:
+            return (
+                f"waiting for the compute steps, last known as "
+                f"{last_known.as_of(block, record.updated_at)}: {named}; "
+                f"{last_known.cannot_see(block)}"
+            )
         return f"waiting for the compute steps: {named}"
     after = f"the job is {record.state.value}" if record.state.final else "the service runs on"
     return f"the compute steps ended: {named}; {after}"
@@ -160,7 +168,7 @@ def result(service: RelayService, record: OperationRecord) -> ToolResult:
     found = steps(service, record)
     view = service.view(record)
     view["until"] = {"until": UNTIL, "ended": ended(record, found), "steps": found}
-    base = operation_result(view)
+    base = operation_result(view, submitted=False)
     first = base.content[0] if base.content else None
     summary = first.text if isinstance(first, mcp_types.TextContent) else ""
     line = message(record, found)

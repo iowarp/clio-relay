@@ -31,6 +31,7 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -248,8 +249,8 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             return found.rstrip("/") or "/"
         raise Refusal(
             RefusalReason.INVALID_CONFIG,
-            f"the Tapis system's rootDir {found} is not a plain host path, so relay cannot "
-            "map its Tapis paths to the host's; use a system whose rootDir is one",
+            f"the Tapis system's rootDir {found} is not a plain host path, so its Tapis paths "
+            "cannot be mapped to the host's; use a system whose rootDir is one",
             root_dir=found,
         )
 
@@ -436,7 +437,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             if not self.context.content.has(digest):
                 raise Refusal(
                     RefusalReason.INPUT_MISSING,
-                    f"content {digest} is neither on the site nor in relay's store",
+                    f"content {digest} is neither on the site nor in this computer's store",
                     digest=digest,
                 )
             await files.stage(self.context.content.get(digest))
@@ -451,7 +452,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         if kind is None:
             raise Refusal(
                 RefusalReason.VERB_NOT_IMPLEMENTED,
-                "relay runs Tapis jobs on Slurm systems and on systems with no scheduler",
+                "Tapis jobs run only on Slurm systems and on systems with no scheduler",
                 scheduler=system.get("batchScheduler"),
                 verb="run",
             )
@@ -509,6 +510,35 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
             site=self.context.title,
             install_walltime_s=None,
             data=data,
+        )
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        spec = site_outputs.with_outputs(spec, self.config.outputs_dir)
+        _, document, data = await self._jarvis_job(spec, operation_id)
+        files = await self._files()
+        await files.write(
+            f"{data['job_dir']}/{jarvis_submit.SCRIPT_FILE}",
+            jarvis_submit.SITE_SCRIPT.encode(),
+            overwrite=True,
+        )
+        command = jarvis_submit.install_command(
+            spec,
+            operation_id=operation_id,
+            jarvis="",
+            answers=answers,
+            pipeline=jarvis_submit.install_pipeline(document, None, answers),
+            home=data["root"],
+            graph="",
+            plan=True,
+        )
+        text = await self._sh(
+            jarvis_remote.install_script(data["job_dir"], command), "planning the install"
+        )
+        return jarvis_remote.install_planned(
+            text, spec=spec, site=self.context.title, install_walltime_s=None
         )
 
     async def install(
@@ -607,7 +637,7 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         if kind is None:
             raise Refusal(
                 RefusalReason.VERB_NOT_IMPLEMENTED,
-                "this Tapis system runs neither FORK nor Slurm jobs, so relay cannot exec there",
+                "this Tapis system runs neither FORK nor Slurm jobs, so exec cannot run there",
                 verb="exec",
             )
         files = await self._files()
@@ -702,6 +732,13 @@ class TapisAdapter(BaseAdapter[TapisConfig]):
         message = str(job.get("lastMessage") or "") or None
         status = JobStatus(state=state, native_state=native, message=message)
         if state.final:
+            for key in ("remoteEnded", "ended"):
+                raw = job.get(key)
+                if isinstance(raw, str) and raw:
+                    with suppress(ValueError):
+                        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                        status.ended_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+                        break
             status.scheduler_end = scheduler_end(
                 "tapis",
                 self._uuid(handle),

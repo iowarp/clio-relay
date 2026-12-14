@@ -10,6 +10,7 @@ here. A handler changes the site store or the page's own state and returns an
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -19,13 +20,19 @@ from pydantic import ValidationError
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
+from clio_relay.adapters.worker.config import save_rendezvous_token
+from clio_relay.asks.pages import outcome as ask_outcome
 from clio_relay.identity.probe import ProbeResult, probe_site, probes_file
 from clio_relay.identity.probe import load as load_probes
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui import surfaces
-from clio_relay.surface.a2ui.dialog_actions import DIALOG_PATHS, DialogActions
+from clio_relay.surface.a2ui.dialog_actions import (
+    DIALOG_PATHS,
+    DialogActions,
+    extract_worker_token,
+)
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form, FormError
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.surfaces import (
@@ -43,6 +50,7 @@ from clio_relay.surface.a2ui.surfaces import (
     EDIT_FIELDS,
     SECURITY,
     SIGN_IN_DIALOG,
+    SIGN_IN_PATH,
     SITES_SURFACE,
     TabState,
     defaults_state,
@@ -105,6 +113,7 @@ class TabActions(DialogActions):
             surfaces.SWITCH_ADAPTER: self.switch_adapter,
             surfaces.SET_VALUE: self.set_value,
             surfaces.CONNECT_SITE: self.connect_site,
+            surfaces.SIGN_IN_ANSWER: self.sign_in_answer,
             surfaces.OPEN_DIALOG: self.open_dialog,
             surfaces.PICK: self.pick,
             surfaces.TEST_ENDPOINT: self.test_endpoint,
@@ -175,7 +184,7 @@ class TabActions(DialogActions):
         errors: dict[str, str] = {}
         common = site_values(ADD_FIELDS, as_dict(values.get("site")), errors)
         if not common.get("id") and "site.id" not in errors:
-            errors["site.id"] = "Enter an endpoint ID"
+            errors["site.id"] = "Enter a site ID"
         config = config_values(
             adapter,
             as_dict(as_dict(values.get("config")).get(adapter)),
@@ -184,6 +193,7 @@ class TabActions(DialogActions):
         )
         if errors or config is None:
             return self._fail(ADD_SURFACE, errors)
+        clean_config, pasted_token = extract_worker_token(adapter, config)
         known = rendered_keys(ADD_FIELDS, "site.")
         try:
             entry = SiteEntry.model_validate(
@@ -191,7 +201,7 @@ class TabActions(DialogActions):
                     "id": common["id"],
                     "name": common.get("name"),
                     "adapter": adapter,
-                    "config": config,
+                    "config": clean_config,
                     "policy": common.get("policy") or self.state.default("security"),
                     "spend": {"ask": common.get("spend") or spend_ask(self.state.default("spend"))},
                     "skill": common.get("skill"),
@@ -204,9 +214,11 @@ class TabActions(DialogActions):
             if refusal.data.get("existing"):
                 return self._fail(ADD_SURFACE, {FORM_ERROR: f"{refusal.message}: edit it"})
             if refusal.reason is RefusalReason.SITE_EXISTS:
-                message = f"An endpoint named {common['id']} exists"
+                message = f"A site named {common['id']} exists"
                 return self._fail(ADD_SURFACE, {"site.id": message})
             return self._fail(ADD_SURFACE, {FORM_ERROR: refusal.message})
+        if pasted_token:
+            save_rendezvous_token(self.service.paths.adapter_dir(added.id, "worker"), pasted_token)
         self._close_add()
         await self._saved(added, f"Added {added.title}.")
         return Outcome(ok=True, resend={ADD_SURFACE: ("/drafts/add",), SITES_SURFACE: ("/switch",)})
@@ -215,20 +227,16 @@ class TabActions(DialogActions):
         catalog_id = first(values.get("id"))
         site_id = str(values.get("site_id") or "").strip() or None
         if not catalog_id:
-            return self._fail(
-                ADD_SURFACE, {CATALOG_SITE_ERROR: "Choose an endpoint from the catalog"}
-            )
+            return self._fail(ADD_SURFACE, {CATALOG_SITE_ERROR: "Choose a site from the catalog"})
         try:
             added = self.service.sites.add_from_catalog(catalog.site(catalog_id), site_id)
         except ValidationError:
-            message = "An endpoint ID takes lowercase letters, digits, - and _"
+            message = "A site ID takes lowercase letters, digits, - and _"
             return self._fail(ADD_SURFACE, {CATALOG_ID_ERROR: message})
         except Refusal as refusal:
             if refusal.reason is RefusalReason.SITE_EXISTS:
                 taken = refusal.data.get("site") or site_id or catalog_id
-                return self._fail(
-                    ADD_SURFACE, {CATALOG_ID_ERROR: f"An endpoint named {taken} exists"}
-                )
+                return self._fail(ADD_SURFACE, {CATALOG_ID_ERROR: f"A site named {taken} exists"})
             return self._fail(ADD_SURFACE, {CATALOG_ERROR: sentence(refusal.message)})
         self._close_add()
         await self._saved(added, f"Added {added.title}.")
@@ -240,8 +248,10 @@ class TabActions(DialogActions):
         self.state.editing.add(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self.state.add = {}
+        self.state.errors.pop(surfaces.ADD_DIALOG, None)
         self.state.dialog = EDIT_DIALOG + site_id
-        return Outcome(ok=True, resend={SITES_SURFACE: (f"/drafts/{site_id}",)})
+        return Outcome(ok=True, resend={SITES_SURFACE: (f"/drafts/{site_id}", "/dialogs")})
 
     async def save_site(self, site_id: str, values: dict[str, Any]) -> Outcome:
         site = self._site(site_id)
@@ -271,6 +281,13 @@ class TabActions(DialogActions):
                 alternatives[name] = parsed
         if errors or config is None:
             return self._fail(site_id, errors)
+        clean_config, pasted_token = extract_worker_token(site.adapter, config)
+        clean_alts: dict[str, dict[str, Any]] = {}
+        for alt_name, alt_cfg in alternatives.items():
+            cleaned, alt_token = extract_worker_token(alt_name, alt_cfg)
+            clean_alts[alt_name] = cleaned
+            if alt_token and not pasted_token:
+                pasted_token = alt_token
         defaults = site.defaults.model_dump(mode="json") | {
             "account": common.get("account"),
             "queue": common.get("queue"),
@@ -282,8 +299,8 @@ class TabActions(DialogActions):
             "spend": {"ask": common.get("spend") or site.spend.ask},
             "skill": common.get("skill"),
             "defaults": defaults,
-            "config": config,
-            "alternatives": alternatives,
+            "config": clean_config,
+            "alternatives": clean_alts,
         }
         try:
             saved = self.service.sites.edit(site_id, changes)
@@ -291,6 +308,9 @@ class TabActions(DialogActions):
             known = rendered_keys(EDIT_FIELDS, "site.")
             errors = located(refusal.data.get("errors"), "site.", known)
             return self._fail(site_id, errors or {FORM_ERROR: refusal.message})
+        if pasted_token:
+            save_rendezvous_token(self.service.paths.adapter_dir(saved.id, "worker"), pasted_token)
+        await self._clear_probe(site_id)
         self.state.editing.discard(site_id)
         self.state.errors.pop(site_id, None)
         self.close_site_dialog(site_id)
@@ -320,13 +340,20 @@ class TabActions(DialogActions):
         if site_id == ADD_SUBJECT:
             self._close_add()
             return Outcome(ok=True)
+        ask_id = self.state.sign_ins.pop(site_id, None)
         self.state.pending.pop(site_id, None)
         self.state.editing.discard(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
-        self.state.sign_ins.pop(site_id, None)
         self.state.links.pop(site_id, None)
+        self.state.sign_in_status.pop(site_id, None)
         self.close_site_dialog(site_id)
+        if ask_id is not None:
+            cancel_sign_in: Callable[[str], Awaitable[Any]] | None = getattr(
+                self.service.ask_provider, "cancel_sign_in", None
+            )
+            if callable(cancel_sign_in):
+                await cancel_sign_in(ask_id)
         return Outcome(ok=True)
 
     async def remove_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
@@ -342,6 +369,7 @@ class TabActions(DialogActions):
             self.state.forget(site_id)
             self.state.notice = sentence(refusal.message) + "."
             return Outcome(ok=False)
+        await self._clear_probe(site_id)
         self.state.forget(site_id)
         self.remember_removed(removed)
         message = _("Removed {name}", name=removed.title)
@@ -351,6 +379,15 @@ class TabActions(DialogActions):
             undo={"kind": "removed", "entry": removed.model_dump(mode="json", exclude_none=True)},
         )
         return Outcome(ok=True, toast=toast)
+
+    async def _clear_probe(self, site_id: str) -> None:
+        def clear() -> None:
+            current = load_probes(self.service.paths)
+            if site_id in current:
+                current.pop(site_id, None)
+                write_json_atomic(probes_file(self.service.paths), current)
+
+        await asyncio.to_thread(clear)
 
     async def probe_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         site = self._site(site_id)
@@ -373,9 +410,18 @@ class TabActions(DialogActions):
         return record
 
     async def _probed(self, site: SiteEntry, result: ProbeResult) -> Outcome:
+        current_site = self._site(site.id)
+        if current_site is None or _entry_digest(current_site) != _entry_digest(site):
+            # A switch, edit or removal happened while Test was in flight: drop the late result.
+            return Outcome(ok=True)
+        digest = _entry_digest(site)
+
         def record() -> None:
             current = load_probes(self.service.paths)
-            current[site.id] = result.model_dump(mode="json")
+            current[site.id] = result.model_dump(mode="json") | {
+                "adapter": site.adapter,
+                "fingerprint": digest,
+            }
             write_json_atomic(probes_file(self.service.paths), current)
 
         await asyncio.to_thread(record)
@@ -395,12 +441,13 @@ class TabActions(DialogActions):
             switched = self.service.sites.switch(site_id, adapter)
         except Refusal as refusal:
             return self._fail(site_id, {FORM_ERROR: sentence(refusal.message)})
+        await self._clear_probe(site_id)
         self.state.errors.pop(site_id, None)
         await self._saved(switched, f"{switched.title} now uses {protocol_name(adapter)}.")
         return Outcome(ok=True, resend={SITES_SURFACE: ("/switch",)})
 
     async def set_value(self, subject: str, values: dict[str, Any]) -> Outcome:
-        """Change a default, or one endpoint's protocol, security or spending, from a picker."""
+        """Change a default, or one site's protocol, security or spending, from a picker."""
         if subject == DEFAULTS_SUBJECT:
             return self._set_defaults(values)
         site = self._site(subject)
@@ -414,7 +461,7 @@ class TabActions(DialogActions):
             return await self._set_protocol(site, value)
         if column == "spend":
             return await self._set_spend(site, value)
-        return self._fail(site.id, {FORM_ERROR: f"Relay cannot change {column or 'that'} here"})
+        return self._fail(site.id, {FORM_ERROR: f"{column or 'That'} cannot be changed here"})
 
     def _set_defaults(self, values: dict[str, Any]) -> Outcome:
         # A table row sends one column and its value; the Basic form sends every picker.
@@ -438,7 +485,7 @@ class TabActions(DialogActions):
                     pass
                 else:
                     continue
-            self.state.notice = "Relay has no such default for new endpoints."
+            self.state.notice = "There is no such default for new sites."
             return Outcome(ok=False, resend={SITES_SURFACE: ("/defaults",)})
         try:
             saved = self.service.sites.set_defaults(
@@ -450,7 +497,7 @@ class TabActions(DialogActions):
             self.state.notice = sentence(refusal.message)
             return Outcome(ok=False, resend={SITES_SURFACE: ("/defaults",)})
         self.state.defaults = defaults_state(saved)
-        self.state.notice = _("Saved the defaults for new endpoints") + "."
+        self.state.notice = _("Saved the defaults for new sites") + "."
         return Outcome(ok=True, resend={SITES_SURFACE: ("/defaults",)})
 
     async def _set_spend(self, site: SiteEntry, value: str) -> Outcome:
@@ -465,7 +512,7 @@ class TabActions(DialogActions):
         except Refusal as refusal:
             return self._fail(site.id, {FORM_ERROR: sentence(refusal.message)})
         self.state.errors.pop(site.id, None)
-        await self._saved(saved, f"Relay now {spend_sentence(ask)} on {saved.title}.")
+        await self._saved(saved, f"{saved.title} now {spend_sentence(ask)}.")
         return Outcome(ok=True)
 
     async def _set_security(self, site: SiteEntry, value: str) -> Outcome:
@@ -487,7 +534,7 @@ class TabActions(DialogActions):
         if value in site.alternatives:
             return await self.switch_adapter(site.id, {"adapter": [value]})
         if value not in self.forms():
-            return self._fail(site.id, {FORM_ERROR: f"Relay has no protocol named {value}"})
+            return self._fail(site.id, {FORM_ERROR: f"There is no protocol named {value}"})
         try:
             config = registry.validate_config(value, {})
         except Refusal:
@@ -513,6 +560,21 @@ class TabActions(DialogActions):
         site = self._site(site_id)
         if site is None:
             return Outcome(ok=False)
+        provider: Any = self.service.ask_provider
+        existing_id = self.state.sign_ins.get(site_id)
+        if existing_id:
+            existing = self.service.asks.get(existing_id)
+            if existing is not None and existing.site == site_id and ask_outcome(existing) is None:
+                snap_fn: Callable[[Any], Any] | None = getattr(provider, "sign_in_snapshot", None)
+                snap = as_dict(snap_fn(existing)) if callable(snap_fn) else {}
+                if snap.get("state") == "running":
+                    self.state.dialog = SIGN_IN_DIALOG + site_id
+                    return Outcome(ok=True, resend={SITES_SURFACE: (SIGN_IN_PATH,)})
+            cancel_fn: Callable[[str], Awaitable[Any]] | None = getattr(
+                provider, "cancel_sign_in", None
+            )
+            if callable(cancel_fn):
+                await cancel_fn(existing_id)
         try:
             adapter = self.service.adapter_for(site, "describe")
             # The person asked to sign in: offer it without reaching the site first.
@@ -520,18 +582,62 @@ class TabActions(DialogActions):
             if need is None:
                 self.state.sign_ins.pop(site_id, None)
                 self.state.links.pop(site_id, None)
+                self.state.sign_in_status.pop(site_id, None)
                 self.state.notice = f"{site.title} needs no sign-in."
                 return Outcome(ok=True)
+            uses_askpass: Callable[[SiteEntry, Any], bool] | None = getattr(
+                provider, "uses_askpass", None
+            )
+            start_sign_in: Callable[[Any], Awaitable[Any]] | None = getattr(
+                provider, "start_sign_in", None
+            )
+            if callable(uses_askpass) and callable(start_sign_in) and uses_askpass(site, need):
+                ask = await self.service.ask_provider.url(site=site, operation_id=None, need=need)
+                await start_sign_in(ask)
+                self.state.sign_ins[site_id] = ask.ask_id
+                self.state.links.pop(site_id, None)
+                self.state.dialog = SIGN_IN_DIALOG + site_id
+                return Outcome(ok=True, resend={SITES_SURFACE: (SIGN_IN_PATH,)})
             ask = await self.service.ask_provider.url(site=site, operation_id=None, need=need)
             url = self.service.ask_provider.page_address(ask)
         except Refusal as refusal:
             return self._fail(site_id, {FORM_ERROR: sentence(refusal.message)})
         if not url:
-            return self._fail(site_id, {FORM_ERROR: "Relay has no sign-in page to offer here"})
+            return self._fail(site_id, {FORM_ERROR: "There is no sign-in page to offer here"})
         # The tab keeps the ask, not its address: the page moves when relay restarts, and
         # an answered ask has no page to offer (:meth:ComputeTab.sign_in_links).
         self.state.sign_ins[site_id] = ask.ask_id
         self.state.links[site_id] = url
+        self.state.sign_in_status.pop(site_id, None)
         self.state.dialog = SIGN_IN_DIALOG + site_id
         self.state.notice = f"Open the sign-in page for {site.title}."
         return Outcome(ok=True)
+
+    async def sign_in_answer(self, site_id: str, values: dict[str, Any]) -> Outcome:
+        """Answer an active in-CLIO SSH sign-in prompt without logging or saving the secret."""
+        ask_id = self.state.sign_ins.get(site_id)
+        ask = self.service.asks.get(ask_id) if ask_id else None
+        if ask is None:
+            return Outcome(ok=False)
+        provider: Any = self.service.ask_provider
+        answer_prompt: Callable[[Any, str, str], Awaitable[Any]] | None = getattr(
+            provider, "answer_prompt", None
+        )
+        if not callable(answer_prompt):
+            return Outcome(ok=False)
+        prompt_id = str(values.get("prompt_id") or "")
+        if not prompt_id:
+            snap_fn: Callable[[Any], Any] | None = getattr(provider, "sign_in_snapshot", None)
+            snap = as_dict(snap_fn(ask)) if callable(snap_fn) else {}
+            prompt = as_dict(snap.get("prompt"))
+            if prompt:
+                prompt_id = str(prompt.get("prompt_id") or "")
+        if not prompt_id:
+            return Outcome(ok=True, resend={SITES_SURFACE: (SIGN_IN_PATH,)})
+        answer = "" if values.get("answer") is None else str(values.get("answer"))
+        await answer_prompt(ask, prompt_id, answer)
+        return Outcome(ok=True, resend={SITES_SURFACE: (SIGN_IN_PATH,)})
+
+
+def _entry_digest(site: SiteEntry) -> str:
+    return hashlib.sha256(site.model_dump_json().encode()).hexdigest()[:16]

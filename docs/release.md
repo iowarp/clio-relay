@@ -7,13 +7,13 @@ a GitHub Release for the tag, and publishes them to PyPI through trusted
 publishing and the `pypi` environment. A pre-release version (PEP 440, such
 as `2.0.0a1` or `2.0.0rc1`) goes to PyPI too, where installers skip it unless
 asked for it by version or with `--prerelease allow`; its GitHub Release is
-marked a pre-release and is never the latest. Nothing else gates publication.
+marked a pre-release and is never the latest.
 
-`ci.yml` runs on pull requests, on `main` and on tags. It runs ruff, pyright
-(held to the error count in `scripts/check_pyright_ratchet.py`), the file
-size and nested class checks, and pytest, and builds the wheel to check its
-entry point. Do not wait on it to cut a release; check it after, and fix any
-failure in the next patch.
+`release.yml` first runs the whole of `ci.yml` on the tagged commit; a red
+tag never builds or publishes. `ci.yml` also runs on pull requests, on pushes
+to `main`, `develop` and `relay_ready`, and in the merge queue. It runs ruff
+and pyright, the contract tests, the journeys on the Docker fixture sites,
+and an install smoke of the built wheel on Linux, Windows and macOS.
 
 ## Version
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import mcp_types
 from fastmcp.tools import FunctionTool, ToolResult
@@ -13,7 +13,7 @@ from fastmcp.utilities.tasks import TaskConfig
 from clio_relay.jarvis_plan import TERMINAL
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.site.graph import SIZED_KEY, sized
-from clio_relay.surface import held_services
+from clio_relay.surface import held_services, last_known
 from clio_relay.surface.endpoints import address
 from clio_relay.surface.progress import observation_line
 from clio_relay.surface.sealed_text import directives
@@ -64,20 +64,30 @@ def text(value: dict[str, Any]) -> str:
     return json.dumps(value, indent=2, sort_keys=True, default=str)
 
 
-def _comments(view: dict[str, Any]) -> str:
-    """Quote what the person said beside their answers, so the model reads it too."""
+def _comments(view: dict[str, Any], *, besides: str | None = None) -> str:
+    """Quote what the person said beside their answers, so the model reads it too.
+
+    ``besides`` is an ask whose comment is already quoted (a decline's own).
+    """
     asks: list[dict[str, Any]] = view.get("asks") or []
     return "".join(
         f'\n\nThe person {ask["state"]} "{ask["message"]}" and said: {ask["comment"]}'
         for ask in asks
-        if ask.get("comment")
+        if ask.get("comment") and ask.get("ask_id") != besides
     )
 
 
-def _held(view: dict[str, Any]) -> str:
-    """Say what relay did with the site's other running services this job asked about."""
+def _held(view: dict[str, Any], *, submitted: bool = True) -> str:
+    """Say what relay did with the site's other running services this job asked about.
+
+    What it did as the job was submitted (``ended`` or ``kept``) is the submit's news:
+    a later reply (a cancel's, a describe's) passes ``submitted=False`` and leaves it
+    out; the choice stays in ``result.running_services_choice``.
+    """
     result: dict[str, Any] = view.get("result") or {}
     choice: dict[str, Any] = result.get(held_services.KEY) or {}
+    if not submitted and choice.get("outcome") in held_services.AT_SUBMIT:
+        return ""
     return f"\n{choice['said']}" if choice.get("said") else ""
 
 
@@ -117,25 +127,32 @@ def _sealed(view: dict[str, Any]) -> str:
     return line
 
 
-def _summary(view: dict[str, Any]) -> str:
+def _summary(view: dict[str, Any], *, submitted: bool = True) -> str:
     declined: dict[str, Any] | None = view.get("declined")
     if declined:
+        said = f"\nThe person said: {declined['comment']}" if declined.get("comment") else ""
         return (
             (
                 f"Operation {view['operation_id']} on {view['site']} was declined: "
-                f"{declined['question']}\n{declined['not_done']}"
+                f"{declined['question']}\n{declined['not_done']}{said}"
             )
             + _held(view)
-            + _comments(view)
+            + _comments(view, besides=declined.get("ask_id") if said else None)
         )
     result: dict[str, Any] = view.get("result") or {}
     end: dict[str, Any] = result.get("end") or {}
+    block: dict[str, Any] | None = view.get("last_known")
     line = f"Operation {view['operation_id']} on {view['site']} "
     if end and OperationState(view["state"]).final:
         line += f"{end['headline']} ({view['state']}"
-        if view.get("exit_code") is not None:
+        own = end.get("application_exit_code")
+        if view.get("exit_code") is not None and own is not None and own != view["exit_code"]:
+            line += f", JARVIS's exit code {view['exit_code']}, the application's {own}"
+        elif view.get("exit_code") is not None:
             line += f", exit code {view['exit_code']}"
         line += f"). {end['sentence']}"
+    elif block:
+        line += last_known.lead(view["state"], block, view.get("updated_at"))
     else:
         line += f"is {view['state']}"
         if view.get("exit_code") is not None:
@@ -144,7 +161,7 @@ def _summary(view: dict[str, Any]) -> str:
         if failed:
             line += f", but its step {failed.get('package') or 'in the pipeline'} failed"
         line += "."
-    line += _held(view)
+    line += _held(view, submitted=submitted)
     line += _sealed(view)
     if not OperationState(view["state"]).final:
         seen = observation_line(view)
@@ -155,15 +172,27 @@ def _summary(view: dict[str, Any]) -> str:
     if ports and OperationState(view["state"]).final:
         line += "\nIts endpoint is closed: the service has ended."
         ports = []
+    if ports and block:
+        line += "\nIts address, as last seen:"
     for port in ports:
         line += f"\n{port['name']}: {address(port)}"
-    if ports and view["state"] == OperationState.RUNNING.value:
+    if ports and block:
+        line += (
+            "\nWhether the service still answers there can't be told until the site is "
+            "reached again."
+        )
+    elif ports and view["state"] == OperationState.RUNNING.value:
         line += (
             f"\nThe service is ready and keeps running until cancel(operation="
             f"{view['operation_id']!r}) or its job ends; describe(job=...) follows it."
         )
         line += _computing(view)
-    line += logs_text(result.get("logs") or {}, view["site"])
+    raw_logs = result.get("logs")
+    logs: dict[str, Any] = cast(dict[str, Any], raw_logs) if isinstance(raw_logs, dict) else {}
+    line += logs_text(logs, view["site"])
+    install_log = result.get("install_log")
+    if isinstance(install_log, str) and install_log and "install log" not in logs:
+        line += f"\n\nInstall log: {install_log}."
     unreachable: dict[str, Any] = result.get("service_error") or {}
     if unreachable:
         line += (
@@ -180,12 +209,12 @@ _APPLICATION = {"completed": "finished", "failed": "failed", "cancelled": "was c
 
 
 def logs_text(logs: dict[str, Any], site: str) -> str:
-    """Show the end of each log a job wrote, and where the rest of it is.
+    """Show the start and end of each log a job wrote, and where the rest of it is.
 
     ``logs`` maps a stream (stdout, stderr, the install log) to a window from
-    :func:`clio_relay.surface.outputs.window`. A window shows a file's end; a
-    longer file says its whole size, its path and the ``files_read`` call that
-    reads the rest, so nothing it holds is out of the agent's reach.
+    :func:`clio_relay.surface.outputs.window`. A window shows a file's start and
+    end; a longer file says its whole size, its path and the ``files_read`` call
+    that reads the part between, so nothing it holds is out of the agent's reach.
     """
     line = ""
     for stream, found in logs.items():
@@ -195,11 +224,22 @@ def logs_text(logs: dict[str, Any], site: str) -> str:
             int(shown.get("size") or 0),
             int(shown.get("from") or 0),
         )
+        head = shown.get("head")
+        head_to = int(shown.get("head_to") or 0)
         if not size:
             line += f"\n\n{stream}: empty ({path})."
             continue
         if not start:
             line += f"\n\n{stream} ({path}, {size} bytes, whole):\n{shown.get('text') or ''}"
+            continue
+        if isinstance(head, str) and head_to:
+            line += (
+                f"\n\n{stream}: its first {head_to} and last {size - start} of {size} bytes. "
+                f"The whole file is {path}; "
+                f'files_read(site="{site}", op="read", path="{path}", offset={head_to}, '
+                f"limit={start - head_to}) reads the part between, up to 4 MiB a call:\n"
+                f"{head}\n[… {start - head_to} bytes …]\n{shown.get('text') or ''}"
+            )
             continue
         line += (
             f"\n\n{stream}: its last {size - start} of {size} bytes. The whole file is {path}; "
@@ -249,26 +289,35 @@ def _computing(view: dict[str, Any]) -> str:
     )
 
 
-def operation_result(view: dict[str, Any]) -> ToolResult:
+def operation_result(view: dict[str, Any], *, submitted: bool = True) -> ToolResult:
     """Render an operation. A failed job is an error result; a cancelled or declined one is not.
 
     So is a service relay could not bring to the desktop, though its job runs on.
+    ``submitted`` is False for a reply that did not start or submit the job (a
+    cancel's, a describe's): it leaves out what was done as the job was submitted.
     """
     result: dict[str, Any] = view.get("result") or {}
     unreachable = bool(result.get("service_error")) and not result.get("ready_at")
     return ToolResult(
-        content=[mcp_types.TextContent(type="text", text=_summary(view))],
+        content=[mcp_types.TextContent(type="text", text=_summary(view, submitted=submitted))],
         structured_content=view,
         meta={OPERATION_META: view["operation_id"]},
         is_error=view["state"] == OperationState.FAILED.value or unreachable,
     )
 
 
-def record_result(service: RelayService, record: OperationRecord) -> ToolResult:
+def record_result(
+    service: RelayService, record: OperationRecord, *, submitted: bool = True
+) -> ToolResult:
     """Render an operation, with a service's panel data in ``_meta`` only (RL22)."""
-    result = operation_result(service.view(record))
+    result = operation_result(service.view(record), submitted=submitted)
     if record.kind == "serve":
         ui = service.serve_hook.ui_data(record)
         if ui is not None:
             result.meta = {**(result.meta or {}), SERVICE_META: ui}
     return result
+
+
+def cancel_result(service: RelayService, record: OperationRecord) -> ToolResult:
+    """Render a cancel's or stop's reply: it did not submit the job (``submitted=False``)."""
+    return record_result(service, record, submitted=False)

@@ -56,6 +56,8 @@ FIELD = "running_services"
 END = "end them when this job is submitted"
 KEEP = "keep them running"
 ABOUT = "services_asked_about"
+AT_SUBMIT = ("ended", "kept")
+"""The outcomes relay settles as the job is submitted."""
 
 
 def state_of(record: OperationRecord) -> dict[str, Any]:
@@ -99,8 +101,8 @@ def _said(outcome: str, ended: list[str], left: list[str], chosen: str | None) -
     if outcome == "pending":
         one = len(left) == 1
         return (
-            f"Relay asked whether to end {_them(left)} when this job is submitted; "
-            f"relay has ended nothing yet, so {'it is' if one else 'they are'} left running."
+            f"The person was asked whether to end {_them(left)} when this job is submitted; "
+            f"nothing has been ended yet, so {'it is' if one else 'they are'} left running."
         )
     if outcome in ("declined", "cancelled", "not_submitted"):
         why = {
@@ -108,14 +110,14 @@ def _said(outcome: str, ended: list[str], left: list[str], chosen: str | None) -
             "cancelled": "This job was cancelled before it was submitted",
             "not_submitted": "This job ended before it was submitted",
         }[outcome]
-        return f"{why}, so relay ended nothing and {_running(left)}."
+        return f"{why}, so nothing was ended and {_running(left)}."
     if chosen == "end":
-        done = f"Relay ended {_them(ended)} as this job was submitted, as the person chose"
+        done = f"Ended {_them(ended)} as this job was submitted, as the person chose"
         if not ended:
             done = "The person chose to end them as this job was submitted"
         return done + (f", but could not end {_them(left)}, so {_running(left)}." if left else ".")
     basis = "as the person chose" if chosen == "keep" else "the default, as nobody chose otherwise"
-    return f"Relay left {_them(left)} running, {basis}."
+    return f"Left {_them(left)} running, {basis}."
 
 
 def _settled(
@@ -213,15 +215,32 @@ def described(record: OperationRecord) -> str:
     steps = [
         str(cast(dict[str, Any], step).get("name"))
         for step in [job.get("package"), *cast(list[Any], job.get("packages") or [])]
-        if isinstance(step, dict)
+        if isinstance(step, dict) and cast(dict[str, Any], step).get("name")
     ]
     what = ", ".join(steps) or str(job.get("executable") or "a service")
     nodes = _nodes(record)
-    held = f", holding {nodes} node{'s' if nodes != 1 else ''}" if nodes else ""
+    details: list[str] = []
+    if nodes:
+        details.append(f"holding {nodes} node{'s' if nodes != 1 else ''}")
     result = record.result or {}
     if str(result.get("observation_failed_at") or "") > str(result.get("observed_at") or ""):
-        held += ", though relay could not check it just now"
-    return f"{record.operation_id} ({what}{held}, up since {record.created_at:%H:%M} UTC)"
+        details.append("though it could not be checked just now")
+    details.append(_since(record))
+    return f"{what} ({', '.join(details)})"
+
+
+def _since(record: OperationRecord) -> str:
+    """Since when the service holds its nodes: the scheduler's start, never its submit.
+
+    The operation's own creation is when it was asked for, before any card,
+    queue or install; a service not started yet says it was submitted then.
+    """
+    from clio_relay.surface.job_card import started
+
+    found = started(record)
+    if found is None:
+        return f"submitted {record.created_at:%H:%M} UTC, not started yet"
+    return f"up since {found:%H:%M} UTC"
 
 
 class Held(NamedTuple):
@@ -258,10 +277,10 @@ async def question(service: RelayService, site: SiteEntry, record: OperationReco
     if others:
         many = len(others) > 1
         theirs = (
-            f"{'Services' if many else 'A service'} another caller of relay's started "
+            f"{'Services' if many else 'A service'} another caller started "
             f"(another conversation, say) {'run' if many else 'runs'} on {site.title} too: "
             f"{_listed(others)}. {'They are' if many else 'It is'} that caller's to end, "
-            f"so relay leaves {'them' if many else 'it'} running."
+            f"so {'they are' if many else 'it is'} left running."
         )
     if not own:
         return Held(theirs, [])

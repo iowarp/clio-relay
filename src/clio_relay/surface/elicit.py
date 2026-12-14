@@ -51,8 +51,9 @@ DECLINED_KEY = "declined"
 
 
 def declined_text(outcome: dict[str, Any]) -> str:
-    """The line a person reads for a ``declined`` outcome."""
-    return f"Declined: {outcome['question']}\n{outcome['not_done']}"
+    """The line a person reads for a ``declined`` outcome, with what they said beside it."""
+    said = f"\nThe person said: {outcome['comment']}" if outcome.get("comment") else ""
+    return f"Declined: {outcome['question']}\n{outcome['not_done']}{said}"
 
 
 def refusal_result(refusal: Refusal) -> ToolResult:
@@ -160,6 +161,17 @@ def request_reads_ask_meta(rc: Any) -> bool:
 def elicit_request(ask: Ask, pages: Pages, *, reads_meta: bool) -> mcp_types.ElicitRequest:
     """Return the elicitation for one ask, worded for whether the client reads its ``_meta``."""
     if ask.kind == "url":
+        prompt_builder = getattr(pages, "ssh_prompt_schema", None)
+        if callable(prompt_builder):
+            prompt_form = cast("tuple[str, dict[str, Any]] | None", prompt_builder(ask))
+            if prompt_form is not None:
+                prompt_message, prompt_schema = prompt_form
+                return mcp_types.ElicitRequest(
+                    params=mcp_types.ElicitRequestFormParams(
+                        message=prompt_message,
+                        requested_schema=prompt_schema,
+                    )
+                )
         return mcp_types.ElicitRequest(
             params=mcp_types.ElicitRequestURLParams(
                 message=short_ask(ask, reads_meta=reads_meta).message,

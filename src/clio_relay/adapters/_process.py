@@ -74,12 +74,15 @@ async def run_bounded(
     runs until it ends; after ``stall_s`` with no output, ``on_stall`` is called,
     then again every ``stall_s`` while it stays quiet, so the status never goes
     stale. Cancelling the caller kills the process group. A missing
-    executable is exit code 127.
+    executable is exit code 127. On Windows a ``cmd`` builtin no program shadows
+    runs in ``cmd``, by the rule a job's supervisor follows
+    (:func:`clio_relay.programs.cmd_builtin`).
     """
     started = time.monotonic()
     stdout = _Sink(max_output_bytes)
     stderr = _Sink(max_output_bytes)
-    program = programs.resolved(argv, env)
+    builtin = programs.cmd_builtin(argv, env)
+    program = argv if builtin is not None else programs.resolved(argv, env)
     if program is None:
         return ExecResult(
             argv=argv,
@@ -88,16 +91,29 @@ async def run_bounded(
             stderr=f"{argv[0] if argv else ''}: command not found",
             duration_s=time.monotonic() - started,
         )
+    feed = asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL
+    child_env = dict(env) if env is not None else None
     try:
-        process = await asyncio.create_subprocess_exec(
-            *program,
-            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            env=dict(env) if env is not None else None,
-            start_new_session=POSIX,
-        )
+        if builtin is not None:
+            # ``cmd /c "<line>"``: the line is passed to ``cmd`` as written, not quoted for C.
+            process = await asyncio.create_subprocess_shell(
+                builtin,
+                stdin=feed,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=cwd,
+                env=child_env,
+            )
+        else:
+            process = await asyncio.create_subprocess_exec(
+                *program,
+                stdin=feed,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=cwd,
+                env=child_env,
+                start_new_session=POSIX,
+            )
     except FileNotFoundError:
         return ExecResult(
             argv=argv,

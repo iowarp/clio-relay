@@ -16,7 +16,7 @@ from typing import Any
 
 from clio_relay.adapters.base import CleansSite
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import JobSpec
+from clio_relay.jobs.spec import JobSpec, param_strings
 
 
 def relay_dir(adapter: Any) -> str | None:
@@ -46,7 +46,8 @@ def job_paths(job: JobSpec) -> list[str]:
     """Return the site paths a job names: its packages' parameters, directory and streams."""
     named = [job.directory, job.stdin_path, job.stdout_path, job.stderr_path]
     for step in job.steps():
-        named += [value for value in step.parameters.values() if isinstance(value, str)]
+        for value in step.parameters.values():
+            named += param_strings(value)
     return [
         path.strip()
         for path in named
@@ -64,7 +65,7 @@ def refuse_relay_state(adapter: Any, job: JobSpec, site_id: str) -> None:
     if outputs and under(outputs if outputs.startswith(("/", "~")) else f"~/{outputs}", targets):
         raise Refusal(
             RefusalReason.INVALID_SPEC,
-            f"{site_id}'s outputs_dir {outputs} is inside relay's own directories "
+            f"{site_id}'s outputs_dir {outputs} is inside the site directories "
             f"({', '.join(targets)}), which site clean deletes. Set it to a directory outside them",
             site=site_id,
             outputs_dir=outputs,
@@ -75,7 +76,7 @@ def refuse_relay_state(adapter: Any, job: JobSpec, site_id: str) -> None:
     instead = f" Use the site's outputs directory, {outputs}, instead." if outputs else ""
     raise Refusal(
         RefusalReason.INVALID_SPEC,
-        f"the job names {', '.join(inside)}, inside relay's own directories on {site_id} "
+        f"the job names {', '.join(inside)}, inside the site directories on {site_id} "
         f"({', '.join(targets)}), which site clean deletes. A run's inputs and outputs "
         f"belong outside them.{instead}",
         site=site_id,

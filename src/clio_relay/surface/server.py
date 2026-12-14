@@ -56,6 +56,7 @@ from clio_relay.surface import (
     instructions,
     job_card,
     job_watch,
+    last_known,
     step_wait,
 )
 from clio_relay.surface.a2ui import install as install_compute_tab
@@ -95,6 +96,7 @@ from clio_relay.surface.results import CHANGE as _CHANGE
 from clio_relay.surface.results import (
     OPERATION_META,
     TASK_POLL_INTERVAL_MS,
+    cancel_result,
     operation_result,
     record_result,
     task_optional,
@@ -115,6 +117,8 @@ _CONFIRMS: dict[str, Any] = {job_card.CONFIRM_META: job_card.CONFIRM_TOOL}
 TASK_TOOLS = frozenset({"run", "serve", "install"})
 _NOT_A_START = ("cancel", "resume", "service", "stop")
 _INLINE_ROUNDS = 16
+CARD_LOOK_S = 5.0
+"""How fresh a job's state must be for the card a cancel or stop ask carries."""
 
 _TASK_VERSIONS = frozenset(MODERN_PROTOCOL_VERSIONS)
 _text = text
@@ -195,6 +199,9 @@ class RelayTasksExtension(ServerExtension):
             if self.service.outstanding(record):
                 return "waiting for the person to answer"
             return "waiting for a sign-in to finish"
+        block = None if record.state.final else last_known.last_known(record.result)
+        if block is not None:
+            return last_known.status_line(record.state.value, block, record.updated_at)
         if service_ready(record):
             note = progress_message(record)
             return f"the service is running: {endpoint_summary(record)}" + (
@@ -205,7 +212,7 @@ class RelayTasksExtension(ServerExtension):
             shown = record.state.value if record.state.final or service_done(record) else "starting"
             return f"the service is {shown}: {latest}"
         note = latest_note(record)
-        return f"relay operation is {record.state.value}" + (f": {note}" if note else "")
+        return f"the operation is {record.state.value}" + (f": {note}" if note else "")
 
     def _fields(self, record: OperationRecord) -> dict[str, Any]:
         return {
@@ -280,7 +287,14 @@ class RelayTasksExtension(ServerExtension):
             # its asks and their answers live on the record, which still stands.
             logger.exception("refreshing task %s", params.task_id)
             record = self._record(params.task_id)
-        return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
+        from clio_relay.surface.a2ui import i18n
+        from clio_relay.surface.a2ui.protocol import meta_locale
+
+        spoken = i18n.use(meta_locale(ctx.meta))
+        try:
+            return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
+        finally:
+            i18n.reset(spoken)
 
     async def _update(
         self, ctx: ServerRequestContext[Any, Any], params: UpdateTaskParams
@@ -384,7 +398,7 @@ class RelayServer:
         )
         refusal = Refusal(
             RefusalReason.NEEDS_SIGN_IN if url_only else RefusalReason.NEEDS_APPROVAL,
-            "relay needs the person before it can go on. Open the page, or run "
+            "This needs the person before it can go on. Open the page, or run "
             f"`clio-relay asks answer`, then {again}",
             operation_id=record.operation_id,
             asks=shown,
@@ -509,11 +523,16 @@ class RelayServer:
         left the confirm to relay or the call ends a running job on a guarded site.
 
         A pilot's cancel asks nothing: the person's yes to the pilot covered its end.
+        The job is looked at first, so the card the ask carries is the scheduler's
+        live state, not the state of the last look.
         """
         record = self.service.operation(operation_id)
+        if not record.state.final:
+            await job_watch.current(self.service, record.site, stale_s=CARD_LOOK_S)
+            record = self.service.operation(operation_id)
         guarded = confirm.guarded_end(self.service, record)
         if (not flagged and not guarded) or record.state.final or confirm.covered_by_run(record):
-            result = record_result(self.service, await self.service.cancel(operation_id))
+            result = cancel_result(self.service, await self.service.cancel(operation_id))
             if flagged:
                 result.meta = job_card.not_needed(result.meta)
             return result
@@ -530,7 +549,7 @@ class RelayServer:
 
         again = f"call {'serve with stop' if verb == 'stop' else 'run with cancel'} again"
         done = await confirm.with_person(ctx, self.service, call, again=again)
-        return record_result(self.service, done) if isinstance(done, OperationRecord) else done
+        return cancel_result(self.service, done) if isinstance(done, OperationRecord) else done
 
     def _service_op(self, operation_id: str) -> OperationRecord:
         record = self.service.operation(operation_id)

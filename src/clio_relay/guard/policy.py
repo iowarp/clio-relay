@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -61,11 +62,10 @@ DESCRIBE_TIMEOUT_S = 60.0
 PROCEED = (
     "Pick a JARVIS package for the work: describe(site=...) lists the packages the "
     "site's JARVIS root holds, with their parameters. Call run with "
-    "`package: {name, parameters}` instead of an executable; relay pins the digest the "
+    "`package: {name, parameters}` instead of an executable; the run pins the digest the "
     "site holds of it. For a package the site does not have yet (a new one written "
-    "with the JARVIS package skill), copy its repository to the site with files and "
-    f"register it with {ADD_COMMAND}. The person reviews each package once, by its "
-    "digest, before it runs."
+    f"with the JARVIS package skill), {ADD_COMMAND}. The person reviews each package "
+    "once, by its digest, before it runs."
 )
 
 
@@ -86,14 +86,17 @@ def _package_lines(package: PackageRef, entry: PackageEntry) -> list[str]:
         lines.append(f"  ... and {len(files) - _MAX_LISTED_FILES} more")
     if entry.requires:
         lines.append(
-            "Python requirements (its repository's pyproject.toml), which relay installs "
+            "Python requirements (its repository's pyproject.toml), which are installed "
             "into JARVIS's Python once approved, before JARVIS checks it: "
             + ", ".join(entry.requires)
         )
     else:
         lines.append("Python requirements: none declared beyond jarvis-cd")
     if package.parameters:
-        shown = ", ".join(f"{key}={value}" for key, value in sorted(package.parameters.items()))
+        shown = ", ".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value)}"
+            for key, value in sorted(package.parameters.items())
+        )
         lines.append(f"Parameters for this run: {shown}")
     return lines
 
@@ -281,8 +284,8 @@ class Guard:
                 raise Refusal(
                     RefusalReason.INPUT_MISSING,
                     f"{site.title}'s JARVIS root has no {package.name} at digest {sha256}, so "
-                    "nobody can review what would run. describe(site=...) lists what it holds; "
-                    f"add a package with {ADD_COMMAND}, then run again",
+                    "nobody can review what would run. describe(site=...) lists what it holds. "
+                    f"To add the package, {ADD_COMMAND}, and run again",
                     digest=sha256,
                     package=package.name,
                 )
@@ -391,18 +394,10 @@ class Guard:
     # price
 
     async def price(self, site: SiteEntry, spec: JobSpec) -> Charge:
-        duration = spec.attributes.duration
-        node_hours = spec.node_hours()
-        charge = Charge(
-            site=site.id,
-            queue=spec.attributes.queue_name,
-            account=spec.attributes.account,
-            nodes=spec.resources.nodes(),
-            ranks_per_node=spec.resources.ranks_per_node(),
-            ranks=spec.resources.process_count,
-            walltime_s=None if duration is None else duration.total_seconds(),
-            node_hours=None if node_hours is None else round(node_hours, 4),
-        )
+        from clio_relay.site import pricing
+
+        info = await self.site_info(site)
+        charge = pricing.charge(site.id, spec, info=info)
         priced = await self._adapter_price(site, spec)
         if priced is None:
             return charge

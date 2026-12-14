@@ -32,12 +32,20 @@ import socket
 import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from clio_relay import jarvis_exits, jarvis_plan, jarvis_remote, jarvis_submit, site_outputs
+from clio_relay import (
+    jarvis_exits,
+    jarvis_plan,
+    jarvis_remote,
+    jarvis_submit,
+    processes,
+    site_outputs,
+)
 from clio_relay.adapters._files import LocalFileAccess
 from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
@@ -140,7 +148,7 @@ class LocalConfig(BaseModel):
         ),
     )
     work_dir: str | None = Field(
-        default=None, description="Where job directories go. Defaults to relay's state directory"
+        default=None, description="Where job directories go. Defaults to the state directory"
     )
     outputs_dir: str | None = Field(default=None, description=site_outputs.HELP)
     submit_timeout_s: float = Field(default=60, gt=0)
@@ -171,28 +179,6 @@ _PSIJ_STATES = {
     "FAILED": JobState.FAILED,
     "CANCELED": JobState.CANCELLED,
 }
-
-
-def pid_alive(pid: object) -> bool:
-    """Say whether process ``pid`` still runs (a zombie does not)."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if not POSIX:
-        from clio_relay.shutdown import probe_windows  # noqa: PLC0415
-
-        # A process relay cannot open (another user, a sandbox) counts as alive.
-        return probe_windows(pid)[0] != "gone"
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    with contextlib.suppress(OSError):
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        if stat.rsplit(")", 1)[-1].split()[0] == "Z":
-            return False
-    return True
 
 
 class LocalAdapter(BaseAdapter[LocalConfig]):
@@ -226,6 +212,19 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             found = await self._describe_posix()
             if found is not None:
                 return found
+        return await self._plain(scheduler)
+
+    async def look(self) -> SiteInfo:
+        """Look at this host: JARVIS's scheduler facts alone on POSIX, as ``ssh`` does."""
+        if POSIX:
+            found = await self._describe_posix(scheduler_only=True)
+            if found is not None:
+                facts = {key: found.facts.get(key) for key in ("host", "os", "machine", "home")}
+                facts["look"] = "The scheduler's facts only; describe reads the rest"
+                return found.model_copy(update={"facts": facts})
+        return await self._plain(self.scheduler())
+
+    async def _plain(self, scheduler: SchedulerName | None) -> SiteInfo:
         queues: list[str] = []
         if scheduler == "slurm":
             result = await run_bounded(
@@ -249,17 +248,22 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             verbs=sorted(self.implements),
         )
 
-    async def _describe_posix(self) -> SiteInfo | None:
+    async def _describe_posix(self, *, scheduler_only: bool = False) -> SiteInfo | None:
         """Describe this host with the ``ssh`` adapter's script, as a worker site does.
 
         It reads JARVIS's ``sched info`` (else ``sinfo``), the resource graph
         and the MPI, so a site relay's worker reaches has the same facts as one
-        reached over ``ssh``. ``None`` when the script cannot run here.
+        reached over ``ssh``; ``scheduler_only`` reads the scheduler's facts
+        alone. ``None`` when the script cannot run here.
         """
         from clio_relay.site import describing, scripts  # noqa: PLC0415
 
         script = scripts.describe_script(
-            self.config.scheduler, self._home(), self.config.jarvis, self.config.jarvis_graph
+            self.config.scheduler,
+            self._home(),
+            self.config.jarvis,
+            self.config.jarvis_graph,
+            scheduler_only=scheduler_only,
         )
         result = await run_bounded(
             ["sh", "-c", script], timeout_s=DESCRIBE_TIMEOUT_S, max_output_bytes=1 << 20
@@ -417,6 +421,44 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         r, site, w = result, self.context.title, self.config.install_walltime_s
         jarvis_exits.refuse(
             r.exit_code, r.stdout, r.stderr, spec=spec, site=site, install_walltime_s=w
+        )
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        job_dir = self._job_dir(operation_id)
+
+        def _ready() -> None:
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / jarvis_submit.SCRIPT_FILE).write_text(jarvis_submit.SITE_SCRIPT, "utf-8")
+
+        await asyncio.to_thread(_ready)
+        document = self._jarvis_document(spec, job_dir, operation_id)
+        argv = shlex.split(
+            jarvis_submit.install_command(
+                site_outputs.with_outputs(spec, self.config.outputs_dir),
+                operation_id=operation_id,
+                jarvis=self.config.jarvis,
+                answers=answers,
+                pipeline=jarvis_submit.install_pipeline(
+                    document, self.config.install_walltime_s, answers
+                ),
+                home=self._home(),
+                graph=self.config.jarvis_graph,
+                plan=True,
+            )
+        )
+        result = await run_bounded(
+            argv, timeout_s=self.config.submit_timeout_s, max_output_bytes=1 << 20, cwd=job_dir
+        )
+        return jarvis_exits.planned(
+            result.exit_code,
+            result.stdout,
+            result.stderr,
+            spec=spec,
+            site=self.context.title,
+            install_walltime_s=self.config.install_walltime_s,
         )
 
     async def install(
@@ -716,6 +758,8 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             states = Path(execution) / jarvis_plan.STATES_FILE
             found = await asyncio.to_thread(jarvis_plan.read, states, jarvis_plan.component_states)
             status.components = found or []
+            if status.state.final and status.ended_at is None:
+                status.ended_at = jarvis_submit.scheduler_end_time(record, status.components)
         if not status.state.final or handle.data.get("install"):
             return status
         snapshot = jarvis_submit.parse_document(
@@ -756,12 +800,14 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 scheduler=scheduler,
             ) from exc
         observed = found.get(native_id)
-        exit_code = self._batch_exit_code(handle)
+        exit_code, ended_at = self._batch_exit_info(handle)
         cancelled = Path(handle.data["job_dir"], "cancel").exists()
         if observed is None:
             if exit_code is not None:
                 state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
-                return JobStatus(state=state, exit_code=exit_code, native_state="gone")
+                return JobStatus(
+                    state=state, exit_code=exit_code, native_state="gone", ended_at=ended_at
+                )
             if cancelled:
                 return JobStatus(state=JobState.CANCELLED, native_state="gone")
             # The scheduler forgot the job and it left no exit code: there is
@@ -771,7 +817,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
                 native_state="unknown",
                 message=(
                     f"{argv[0]} no longer lists job {native_id} and it wrote no exit code, "
-                    "so relay cannot tell how it ended; cancel ends the operation"
+                    "so there is no telling how it ended; cancel ends the operation"
                 ),
             )
         state = _PSIJ_STATES.get(observed.state.name, JobState.RUNNING)
@@ -784,6 +830,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             exit_code=exit_code if state.final else None,
             native_state=observed.state.name,
             message=observed.message,
+            ended_at=ended_at if state.final else None,
             scheduler_end=queue_end(
                 scheduler, native_id, result.stdout, observed.state.name, observed.message
             )
@@ -792,10 +839,20 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         )
 
     @staticmethod
-    def _batch_exit_code(handle: JobHandle) -> int | None:
+    def _batch_exit_info(handle: JobHandle) -> tuple[int | None, datetime | None]:
         path = Path(handle.data["script_dir"], f"{handle.native_id}.ec")
-        with contextlib.suppress(FileNotFoundError, ValueError):
-            return int(path.read_text(encoding="utf-8").strip())
+        with contextlib.suppress(FileNotFoundError, ValueError, OSError):
+            code = int(path.read_text(encoding="utf-8").strip())
+            return code, datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+        return None, None
+
+    @staticmethod
+    def _iso_time(value: object) -> datetime | None:
+        if not isinstance(value, str) or not value:
+            return None
+        with contextlib.suppress(ValueError):
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         return None
 
     def _supervised_status(self, handle: JobHandle) -> JobStatus:
@@ -803,7 +860,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except FileNotFoundError:
-            if pid_alive(handle.data.get("supervisor_pid")):
+            if processes.alive(handle.data.get("supervisor_pid")):
                 return JobStatus(state=JobState.QUEUED, native_state="starting")
             return JobStatus(
                 state=JobState.FAILED,
@@ -818,7 +875,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             job_state = JobState(name)
         except ValueError:
             job_state = JobState.RUNNING
-        if not job_state.final and not pid_alive(state.get("supervisor_pid")):
+        if not job_state.final and not processes.alive(state.get("supervisor_pid")):
             return JobStatus(
                 state=JobState.FAILED,
                 native_state="lost",
@@ -828,6 +885,8 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             state=job_state,
             exit_code=exit_code if isinstance(exit_code, int) else None,
             native_state=name,
+            started_at=self._iso_time(state.get("started_at")),
+            ended_at=self._iso_time(state.get("ended_at")) if job_state.final else None,
         )
 
     def _outputs(self, handle: JobHandle) -> list[OutputRef]:
@@ -900,6 +959,9 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
 
     @staticmethod
     def _signal_supervised(job_dir: Path) -> None:
+        # On Windows the supervisor sees the cancel file and stops the child's tree itself.
+        if not POSIX:
+            return
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
@@ -908,10 +970,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         if not isinstance(child, int):
             return
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            if POSIX:
-                os.killpg(child, signal.SIGTERM)
-            else:
-                os.kill(child, signal.SIGTERM)
+            os.killpg(child, signal.SIGTERM)
 
     async def exec(
         self,

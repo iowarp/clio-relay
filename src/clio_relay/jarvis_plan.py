@@ -81,6 +81,7 @@ _KEPT = (
     "sources",
     "components",
     "couplings",
+    "install_job",
     "execution_id",
     "component_states",
     "warnings",
@@ -168,8 +169,8 @@ def planned(exit_code: int | str | None, output: str) -> dict[str, Any] | None:
 
 
 NO_PLAN_ASKS = (
-    "Relay asked the person nothing and submitted nothing: a yes submits the plan the "
-    "person saw, so relay raises no approval without one. Call again once JARVIS plans it"
+    "Nobody was asked and nothing was submitted: a yes submits the plan the person saw, "
+    "so no approval is raised without one. Call again once JARVIS plans it"
 )
 
 
@@ -306,10 +307,7 @@ def _script_changes(old: object, new: object) -> list[str]:
     now = cast(dict[str, Any], new) if isinstance(new, dict) else {}
     if was.get("sha256") == now.get("sha256"):
         return []
-    line = (
-        f"The batch script changed (sha256 {str(was.get('sha256'))[:12]}, "
-        f"now {str(now.get('sha256'))[:12]})"
-    )
+    line = "The batch script changed"
     texts = was.get("text"), now.get("text")
     if not all(isinstance(text, str) for text in texts):
         return [line]
@@ -329,7 +327,8 @@ def _script_changes(old: object, new: object) -> list[str]:
 def component_states(text: str) -> list[dict[str, Any]]:
     """Fold JARVIS's ``jarvis.job.v1`` lines into each component's latest state, in order.
 
-    A component's first terminal line wins, as JARVIS's own rule says.
+    A component's first terminal line wins, as JARVIS's own rule says. ``clock`` is
+    the host whose clock wrote the line's ``at`` (JARVIS's ``clock``), when it says.
     """
     folded: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
@@ -349,12 +348,14 @@ def component_states(text: str) -> list[dict[str, Any]]:
         if folded.get(component, {}).get("state") in TERMINAL:
             continue
         hosts = entry.get("hosts")
+        clock = entry.get("clock")
         folded[component] = {
             "component": component,
             "package": entry.get("package"),
             "state": entry.get("state"),
             "hosts": [str(h) for h in cast(list[Any], hosts)] if isinstance(hosts, list) else None,
             "at": entry.get("at"),
+            "clock": clock if isinstance(clock, str) and clock else None,
             "reason": entry.get("reason"),
         }
     return list(folded.values())
@@ -428,6 +429,13 @@ def _settled_at_launch(details: Mapping[str, Any]) -> bool:
     )
 
 
+def _plain_site_fact_message(issue: Mapping[str, Any]) -> str | None:
+    """Plain, localized person-facing summary for any ``site_fact_uncertain`` issue."""
+    from clio_relay.site_facts import plain_message
+
+    return plain_message(issue)
+
+
 def _split_message(
     issue: Mapping[str, Any], details: Mapping[str, Any], message: object
 ) -> tuple[str | None, str | None]:
@@ -437,11 +445,16 @@ def _split_message(
     sentence that names one of the issue's own fields (``details.probes``) is
     guidance for the agent, which can read those fields; the person sees the rest.
     """
+    from clio_relay.surface.a2ui.i18n import _
+
     text = str(message) if message else ""
+    plain = _plain_site_fact_message(issue)
     person = issue.get("person_message") or details.get("person_message")
     guidance = issue.get("agent_guidance") or details.get("agent_guidance")
+    if plain:
+        return plain, str(guidance or text) or None
     if person:
-        return str(person), str(guidance) if guidance else None
+        return _(str(person)), str(guidance) if guidance else None
     sentences = _SENTENCE_END.split(text.strip()) if text.strip() else []
     kept = [s for s in sentences if not _FIELD_NAME.search(s)]
     agent = [s for s in sentences if _FIELD_NAME.search(s)]
@@ -450,7 +463,7 @@ def _split_message(
     line = " ".join(kept) or None
     if line and agent and line[-1] not in ".!?":
         line += "."
-    return line, " ".join(agent) or None
+    return (_(line) if line else None), " ".join(agent) or None
 
 
 def _ids(found: object) -> set[str]:

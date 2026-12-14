@@ -96,12 +96,13 @@ def _message(site: SiteEntry, command: list[str], plan: ExecPlan) -> str:
             f"{PLAN_TIMEOUT_S:.0f} s; the work runs in the scheduler's job, not on the login node."
         )
     else:
-        question = f"Run {with_article(plan.kind)} plan on {site.title}'s login node?"
+        question = f"Run a command on {site.title}'s login node?"
         runs = f"It runs once, at low priority, for at most {PLAN_TIMEOUT_S:.0f} s."
     return (
         f"{question} {plan.summary}\n\n"
-        f"The site is guarded, so relay asks before a command that is not read-only. {runs} "
-        f"Command (sha256 {argv_digest(command)[:16]}):\n{shown}"
+        "The site is guarded, so a command that is not read-only asks for your approval first. "
+        f"{runs}\n\n"
+        f"- Command: {shown}"
     )
 
 
@@ -162,20 +163,24 @@ async def approve(
     card = snapshot(service, site, command, plan)
     shown = shown_command(command)
     yes = (
-        f"Relay runs this once on {site.title}'s login node, which submits "
+        f"Runs once on {site.title}'s login node, which submits "
         f"{with_article(plan.kind)} job: {shown}"
         if plan.submits
-        else f"Relay runs this once on {site.title}'s login node: {shown}"
+        else f"Runs once on {site.title}'s login node: {shown}"
     )
     return await confirm.one_shot(
         service,
         site,
         binding=_binding(site, command, plan),
         message=_message(site, command, plan),
-        title=f"Run {with_article(plan.kind)} plan on {site.title}",
+        title=(
+            f"Submit {with_article(plan.kind)} job from {site.title}"
+            if plan.submits
+            else f"Run a command on {site.title}"
+        ),
         yes=yes,
         plain=not typed,
-        not_done="Relay did not run the command.",
+        not_done="The command did not run.",
         meta={job_card.JOB_META: card} if card else None,
     )
 

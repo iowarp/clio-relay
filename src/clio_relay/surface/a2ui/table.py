@@ -1,7 +1,7 @@
 """The Compute page, for a client that renders relay's catalog (RL32).
 
 Laid out like CLIO's Settings > Tools. Under the page's heading, a line says what
-the page is for, with Add endpoint beside it. Then one ``clio.choice-table.v1``
+the page is for, with Add site beside it. Then one ``clio.choice-table.v1``
 lists the person's endpoints, with its column headers even when there are none,
 and above them a row of the defaults new endpoints start with, picked in place.
 Each endpoint's row has inline Protocol, Security and Spending pickers, its
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from clio_relay.surface.a2ui.components import TABLE, Tree, event
+from clio_relay.surface.a2ui.components import PICKER, TABLE, Tree, bound, event
 from clio_relay.surface.a2ui.dialog import (
     ADD,
     DialogInputs,
@@ -30,14 +30,19 @@ from clio_relay.surface.a2ui.dialog import (
     add_trigger,
     dialog_flags,
 )
+from clio_relay.surface.a2ui.dialog_saved import ssh_config_picker
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form
 from clio_relay.surface.a2ui.i18n import _
+from clio_relay.surface.a2ui.newsite import SAVED_HOST
 from clio_relay.surface.a2ui.site_dialogs import (
     edit_data,
     edit_dialog,
     sign_in_dialog,
+    ssh_sign_in_data,
+    ssh_sign_in_dialog,
 )
 from clio_relay.surface.a2ui.surfaces import (
+    ADD_SUBJECT,
     CONFIRM_REMOVE,
     CONNECT_SITE,
     DEFAULTS,
@@ -45,6 +50,7 @@ from clio_relay.surface.a2ui.surfaces import (
     EDIT_DIALOG,
     EDIT_SITE,
     HOST_SIGN_IN,
+    OPEN_DIALOG,
     PROBE_SITE,
     PROTOCOLS,
     SECURITY,
@@ -54,6 +60,8 @@ from clio_relay.surface.a2ui.surfaces import (
     SPEND_HELP,
     SiteView,
     TabState,
+    can_connect,
+    last_known_note,
     probe_text,
     protocol_label,
     protocol_order,
@@ -81,8 +89,14 @@ _SECURITY_LOOK = {"guarded": ("lock", "positive"), "open": ("lockOpen", "warning
 _STATUS = {
     "ready": ("Ready", "Answers and needs nothing from you", "check", "positive"),
     "needs_sign_in": ("Sign-in needed", "Connect it from the row's menu", "warning", "warning"),
-    "unavailable": ("Unavailable", "Relay cannot reach it now", "error", "negative"),
-    "checking": ("Checking", "Relay is reading its state now", "refresh", "neutral"),
+    "unavailable": ("Unavailable", "Cannot reach it now", "error", "negative"),
+    "reconnecting": (
+        "Reconnecting",
+        "Relay is bringing it back by itself; no sign-in needed",
+        "refresh",
+        "warning",
+    ),
+    "checking": ("Checking", "Checking its state now", "refresh", "neutral"),
 }
 
 
@@ -139,7 +153,7 @@ def _columns(
         {
             "id": "protocol",
             "title": _("Protocol"),
-            "help": _("How relay reaches the endpoint."),
+            "help": _("How this computer connects to the site."),
             "options": protocols,
         },
         {"id": "security", "title": _("Security"), "help": _(SECURITY_HELP), "options": security},
@@ -157,7 +171,9 @@ def _caption(view: SiteView) -> str | None:
     """Return the row's second line: what the status needs, and the last test."""
     parts: list[str] = []
     state = str(view.status.get("state", ""))
-    if state == "needs_sign_in" and view.status.get("provider"):
+    if note := last_known_note(view):
+        parts.append(note)
+    elif state == "needs_sign_in" and view.status.get("provider"):
         parts.append(_("Needs your {provider} sign-in", provider=str(view.status["provider"])))
     elif state != "ready" and view.status.get("detail"):
         parts.append(str(view.status["detail"]))
@@ -170,8 +186,7 @@ def _caption(view: SiteView) -> str | None:
 def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
     site = view.site
     items: list[dict[str, Any]] = []
-    signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
-    if view.status.get("state") == "needs_sign_in" or signed_out:
+    if can_connect(view):
         if view.host_sign_in:
             action = event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
         else:
@@ -259,23 +274,23 @@ def endpoints_surface(
     found = inputs or DialogInputs()
     adding = add_dialog(tree, state, forms, tokens, found, add_trigger(tree, tokens))
     lead = tree.text(
-        "page-lead", _("Where relay runs jobs and services for your conversations."), "caption"
+        "page-lead", _("Where jobs and services run for your conversations."), "caption"
     )
     children = [tree.row("page-head", [lead, adding], align="center", justify="spaceBetween")]
     children.append(
         tree.add(
             "endpoints",
             TABLE,
-            label=_("Endpoints"),
+            label=_("Sites"),
             columns=_columns(forms, views, state),
             rows=[_row(view, state, tokens) for view in views],
             defaults={
-                "title": _("Defaults for new endpoints"),
+                "title": _("Defaults for new sites"),
                 "values": {column: state.default(column) for column in DEFAULTS},
                 "context": {"token": tokens.mint(SET_VALUE, DEFAULTS_SUBJECT)},
             },
             onChoose=event(SET_VALUE, {}),
-            empty=_("No endpoints yet"),
+            empty=_("No sites yet"),
         )
     )
     data: dict[str, Any] = {
@@ -283,13 +298,36 @@ def endpoints_surface(
         ADD.strip("/"): add_data(state, forms),
         "drafts": {},
     }
+    ssh_config = [item for item in found.saved if item.key.startswith(SAVED_HOST)]
+    if ssh_config:
+        children.append(tree.divider("ssh-config-divider"))
+        children.append(
+            tree.add(
+                "ssh-config-hosts",
+                PICKER,
+                label=_("SSH config hosts"),
+                value=bound("/sshConfig"),
+                onPick=event(
+                    OPEN_DIALOG,
+                    {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT), "value": bound("/sshConfig")},
+                ),
+                **ssh_config_picker(ssh_config, rich=found.rich),
+            )
+        )
+        data["sshConfig"] = ""
     editing = _open_view(views, state, EDIT_DIALOG)
     if editing is not None:
         children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
         data["drafts"][editing.site.id] = edit_data(editing, state, forms)
     signing = _open_view(views, state, SIGN_IN_DIALOG)
+    ssh_info = state.sign_in_status.get(signing.site.id) if signing is not None else None
     link = state.links.get(signing.site.id) if signing is not None else None
-    if signing is not None and link:
+    if signing is not None and ssh_info is not None:
+        children.append(ssh_sign_in_dialog(tree, signing, ssh_info, tokens))
+        data["signin"] = ssh_sign_in_data(ssh_info)
+    elif signing is not None and link:
         children.append(sign_in_dialog(tree, signing, link, tokens))
+    else:
+        data["dialogs"]["signin"] = False
     tree.column("root", children)
     return tree.components, data

@@ -170,7 +170,7 @@ def parse(raw: dict[str, Any]) -> Config:
     """Build a ``Config`` from parsed TOML whose templates are already filled."""
     raw = dict(raw)
     if raw.pop("proxies", None):
-        raise ConfigError("relay's frp visitor only runs visitors, not proxies")
+        raise ConfigError("this frp visitor only runs visitors, not proxies")
     entries: object = raw.pop("visitors", [])
     if not isinstance(entries, list):
         raise ConfigError("visitors must be a list of [[visitors]] tables")
@@ -195,7 +195,7 @@ def _server(common: dict[str, Any]) -> Server:
     protocol = str(common.get("transport.protocol", "tcp"))
     if protocol not in PROTOCOLS:
         raise ConfigError(
-            f"transport.protocol {protocol!r} is not supported; relay's frp visitor speaks "
+            f"transport.protocol {protocol!r} is not supported; this frp visitor speaks "
             + ", ".join(PROTOCOLS)
         )
     if common.get("log.to", "console") != "console":
@@ -247,7 +247,7 @@ def _visitor(entry: dict[str, Any]) -> Visitor:
     protocol = str(entry.get("protocol", "quic"))
     if protocol != "quic":
         raise ConfigError(
-            f"visitor {name!r}: protocol {protocol!r} is not supported; relay's frp visitor "
+            f"visitor {name!r}: protocol {protocol!r} is not supported; this frp visitor "
             "carries the direct path over quic"
         )
     if _bool(entry, "transport.useCompression", False):
@@ -305,7 +305,7 @@ def _refuse_unknown(entry: dict[str, Any], allowed: set[str], prefix: str) -> No
             continue
         if key in _NOT_YET:
             raise ConfigError(f"{prefix}{key}: {_NOT_YET[key]} is not supported yet")
-        raise ConfigError(f"{prefix}{key} is not a setting relay's frp visitor knows")
+        raise ConfigError(f"{prefix}{key} is not a setting this frp visitor knows")
 
 
 def _flatten(table: dict[str, Any], prefix: str = "") -> dict[str, Any]:

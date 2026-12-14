@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from clio_relay import catalog
+from clio_relay.adapters import registry
 from clio_relay.adapters.base import SiteInfo
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.catalog import CatalogSite
@@ -102,6 +103,84 @@ def _protocol(add: dict[str, Any]) -> str:
     return str(add.get("protocol") or "")
 
 
+def _norm_place(value: str | None) -> str:
+    return value.strip().lower().rstrip(".") if value else ""
+
+
+def _site_places(entry: SiteEntry) -> tuple[set[str], set[str]]:
+    """Return ``(places, adapters)`` a saved site reaches across its adapter and alternatives."""
+    places: set[str] = set()
+    adapters: set[str] = {entry.adapter, *entry.alternatives}
+    for adapter, config in ((entry.adapter, entry.config), *entry.alternatives.items()):
+        reach = registry.reaches(adapter, config)
+        if reach is not None:
+            place = _norm_place(reach.host)
+            if place:
+                places.add(place)
+        if adapter in SSH_REACHED:
+            profile = str(config.get("ssh_profile") or "").strip()
+            if profile:
+                places.add(_norm_place(profile))
+    return places, adapters
+
+
+def _catalog_places(group: CatalogSite) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(places, ids, adapters)`` that identify a catalog site across all its ways."""
+    places: set[str] = set()
+    ids: set[str] = {group.id.lower()}
+    adapters: set[str] = set()
+    address = _norm_place(group.address)
+    if address:
+        places.add(address)
+    for way in group.ways:
+        ids.add(way.entry.lower())
+        adapters.add(way.adapter)
+        try:
+            entry = catalog.site(way.entry)
+        except Refusal:
+            continue
+        entry_address = _norm_place(entry.address)
+        if entry_address:
+            places.add(entry_address)
+        for adapter, config in ((entry.adapter, entry.config), *entry.alternatives.items()):
+            reach = registry.reaches(adapter, config)
+            if reach is not None:
+                place = _norm_place(reach.host)
+                if place:
+                    places.add(place)
+    return places, ids, adapters
+
+
+def catalog_matches(
+    sites: Iterable[CatalogSite], saved_sites: Iterable[SiteEntry]
+) -> dict[str, SiteEntry]:
+    """Map each catalog site id to an already-saved site that reaches it, if any.
+
+    Matches across every adapter and protocol via ``registry.reaches``, normalized
+    hostnames/addresses, ``local`` adapter identity, or catalog site ids.
+    """
+    saved_list = list(saved_sites)
+    if not saved_list:
+        return {}
+    indexed = [(entry, *_site_places(entry)) for entry in saved_list]
+    matched: dict[str, SiteEntry] = {}
+    for group in sites:
+        places, ids, adapters = _catalog_places(group)
+        found = next(
+            (
+                entry
+                for entry, entry_places, entry_adapters in indexed
+                if (places and not places.isdisjoint(entry_places))
+                or ("local" in adapters and "local" in entry_adapters)
+                or entry.id.lower() in ids
+            ),
+            None,
+        )
+        if found is not None:
+            matched[group.id] = found
+    return matched
+
+
 @dataclass(frozen=True)
 class SavedItem:
     """One computer the Saved tab offers."""
@@ -118,9 +197,9 @@ class SavedItem:
 
 
 # The Saved tab's groups, in order: what CLIO saved, the person's own file, removed endpoints.
-CLIO_GROUP = "Saved in CLIO"
+CLIO_GROUP = "Saved here"
 CONFIG_GROUP = "From ~/.ssh/config"
-REMOVED_GROUP = "Removed from relay"
+REMOVED_GROUP = "Removed sites"
 
 
 def _when(at: str, now: datetime) -> str:
@@ -222,23 +301,43 @@ SSH_REACHED = ("ssh", "worker")
 """Protocols that reach a site through one of the person's own ssh hosts."""
 
 
-def own_alias(address: str | None, environ: dict[str, str] | None = None) -> str | None:
-    """Return the person's ssh host for ``address``: the alias whose HostName it is.
+def own_alias(
+    address: str | None,
+    environ: dict[str, str] | None = None,
+    *,
+    names: Iterable[str] = (),
+) -> str | None:
+    """Return the person's ssh host for ``address``: an alias whose HostName it is.
 
     The catalog names a facility's address, never a person's alias, so an alias in
     ``~/.ssh/config`` (or CLIO's saved hosts) that connects there is used for it.
+    When several do, the choice is the same every time: CLIO's saved hosts first;
+    then an alias that is the site's own name (one of ``names``, such as its id,
+    or the address's first label); then one ssh reaches directly over one that
+    needs a ``ProxyCommand``, a local program that may not run on this computer;
+    then file order.
     """
     if not address:
         return None
-    wanted = address.strip().lower()
+    wanted = address.strip().lower().rstrip(".")
     try:
         clio, others = saved.known_hosts(environ)
     except OSError:
         return None
-    for host in (*clio, *others):
-        if (host.hostname or host.alias).strip().lower() == wanted:
-            return host.alias
-    return None
+    own = {name.strip().lower() for name in (*names, wanted.partition(".")[0]) if name.strip()}
+    found = [
+        (group, host)
+        for group, listed in enumerate((clio, others))
+        for host in listed
+        if (host.hostname or host.alias).strip().lower().rstrip(".") == wanted
+    ]
+    if not found:
+        return None
+    _, best = min(
+        found,
+        key=lambda item: (item[0], item[1].alias.lower() not in own, item[1].proxy),
+    )
+    return best.alias
 
 
 def with_alias(adapter: str, config: dict[str, Any], alias: str | None) -> dict[str, Any]:
@@ -351,16 +450,22 @@ def build(
         way = group.way(str(add.get("protocol") or "") or None)
         source = catalog.site(way.entry)
         listed = source.to_site(None, way.adapter)
-        alias = own_alias(group.address, environ)
+        alias = own_alias(group.address, environ, names=(group.id, group.name))
         base = with_alias(way.adapter, listed.config, alias)
-        others = {
-            name: with_alias(name, other, alias) for name, other in listed.alternatives.items()
-        }
-        if others != listed.alternatives:
-            changes = {"alternatives": others} | changes
         config = _config(
             forms.get(way.adapter), base, as_dict(config_drafts.get(way.adapter)), errors
         )
+        # Carry the SSH host the person actually chose (and tested) to SSH-reached alternatives,
+        # not the initial ~/.ssh/config prefill guess.
+        chosen_alias = (
+            str(config.get("ssh_profile") or "").strip() if way.adapter in SSH_REACHED else ""
+        ) or alias
+        others = {
+            name: with_alias(name, other, chosen_alias)
+            for name, other in listed.alternatives.items()
+        }
+        if others != listed.alternatives:
+            changes = {"alternatives": others} | changes
         facts = [
             (_("Site"), ", ".join(part for part in (group.name, group.address) if part)),
             (_("Protocol"), _detail(way.adapter, config)),
@@ -449,7 +554,7 @@ def _refused(exc: ValidationError | Refusal) -> dict[str, str]:
         found = located(exc.data.get("errors"), "config.", set())
         return found or {"add": exc.message}
     found = located(exc.errors(include_url=False), "config.", set())
-    return found or {"add": _("Relay cannot use these settings")}
+    return found or {"add": _("Cannot use these cluster connection settings")}
 
 
 def ready_line(title: str, adapter: str, info: SiteInfo | None, seconds: float) -> str:

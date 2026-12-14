@@ -33,14 +33,10 @@ def _duration(seconds: float) -> str:
     return f"{hours} h" if rest == 0 else f"{hours} h {rest} min"
 
 
-def node_hours_text(value: float) -> str:
-    """Say a node-hour count the way a person reads it: ``1 node-hour``, ``about 0.17 node-hours``.
-
-    Two significant digits under one, one decimal under ten, whole numbers above;
-    a rounded count says "about".
-    """
+def _hours_text(value: float, unit: str) -> str:
+    """Say an hour count the way a person reads it: ``1 node-hour``, ``about 0.17 core-hours``."""
     if 0 < value < 0.01:
-        return "under 0.01 node-hours"
+        return f"under 0.01 {unit}s"
     if value >= 10:
         shown = f"{round(value):d}"
     elif value >= 1:
@@ -48,15 +44,84 @@ def node_hours_text(value: float) -> str:
     else:
         shown = f"{value:.2g}"
     about = "" if math.isclose(float(shown), value, rel_tol=1e-9) else "about "
-    return f"{about}{shown} node-hour{'' if shown == '1' else 's'}"
+    return f"{about}{shown} {unit}{'' if shown == '1' else 's'}"
+
+
+def node_hours_text(value: float) -> str:
+    """Say a node-hour count the way a person reads it: ``1 node-hour``, ``about 0.17 node-hours``.
+
+    Two significant digits under one, one decimal under ten, whole numbers above;
+    a rounded count says "about".
+    """
+    return _hours_text(value, "node-hour")
+
+
+def _shared_where(charge: Charge) -> str:
+    """Describe the cores a shared job holds (e.g. ``1 of 20 cores`` or ``1 core``)."""
+    claimed = charge.cores_claimed
+    if claimed is None:
+        return _plural(charge.nodes, "node")
+    if charge.cores_per_node is not None:
+        total = charge.nodes * charge.cores_per_node
+        where = f"{claimed} of {total} cores"
+        if charge.nodes > 1:
+            where += f" across {_plural(charge.nodes, 'node')}"
+        return where
+    where = _plural(claimed, "core")
+    if charge.nodes > 1:
+        where += f" on {_plural(charge.nodes, 'node')}"
+    return where
+
+
+def node_cores_text(charge: Charge) -> str | None:
+    """Say what one node holds in the person's terms: ``20 cores`` or ``20 cores (40 threads)``.
+
+    None when the resource graph does not say the node's physical cores.
+    """
+    cores = charge.cores_per_node
+    if cores is None:
+        return None
+    threads = charge.threads_per_node
+    text = _plural(cores, "core")
+    if threads is not None and threads > cores:
+        text += f" ({threads} threads)"
+    return text
 
 
 def cost_text(charge: Charge) -> str | None:
-    """Say a job's most use in words: ``up to 10 min on 1 node (about 0.17 node-hours)``."""
-    if charge.walltime_s is None or charge.node_hours is None:
+    """Say a job's most use in words, phrased in what the job actually holds."""
+    if charge.walltime_s is None:
         return None
+    duration = _duration(charge.walltime_s)
+    if (
+        charge.unit == "core-hours"
+        and charge.amount is not None
+        and charge.cores_claimed is not None
+    ):
+        where = _shared_where(charge)
+        core_part = _hours_text(charge.amount, "core-hour")
+        if charge.node_hours is not None:
+            nh_part = node_hours_text(charge.node_hours)
+            return f"up to {duration} on {where} ({core_part}, {nh_part})"
+        return f"up to {duration} on {where} ({core_part})"
+    if charge.node_hours is None:
+        return None
+    if charge.exclusive:
+        nodes = "1 whole node" if charge.nodes == 1 else f"{charge.nodes} whole nodes"
+        held = node_cores_text(charge)
+        if held is None:
+            return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
+        nodes += f" of {held}" if charge.nodes == 1 else f" of {held} each"
+        return f"up to {duration} on {nodes}, {node_hours_text(charge.node_hours)}"
+    if charge.billing == "per_node" and charge.cores_claimed is not None:
+        where = _shared_where(charge)
+        source = charge.billing_source or "site resource graph"
+        return (
+            f"up to {duration} on {where} "
+            f"({node_hours_text(charge.node_hours)}; site charges per node, per {source})"
+        )
     nodes = _plural(charge.nodes, "node")
-    return f"up to {_duration(charge.walltime_s)} on {nodes} ({node_hours_text(charge.node_hours)})"
+    return f"up to {duration} on {nodes} ({node_hours_text(charge.node_hours)})"
 
 
 def _plural(count: int, word: str) -> str:
@@ -122,7 +187,8 @@ def approval_message(
 ) -> str:
     """Say what the person approves when the price needs an approval.
 
-    The first line is the question. Short lines follow with what the job asks
+    The first line is the question, and it names the cost, so neither the
+    yes nor the evidence repeats it. Short lines follow with what the job asks
     the scheduler for (nodes, ranks per node, cores per rank, whole nodes when
     ``exclusive``, memory), then ``sizing``: how the job's Slurm CPUs per rank
     are sized (:func:`~clio_relay.site.graph.sized`), or why that is not known
@@ -138,7 +204,7 @@ def approval_message(
     """
     known = (cost := cost_text(charge)) is not None
     if known:
-        title = f"{action} on {site.title}? It may use {cost}."
+        title = f"{action} on {site.title} for {cost}?"
     else:
         title = f"{action} on {site.title}? It sets no walltime, so its cost is unknown."
     nodes = f"- Nodes: {charge.nodes}"
@@ -153,15 +219,32 @@ def approval_message(
         nodes += f", {_plural(charge.threads_per_rank, 'core')} per rank"
     if charge.memory_mb is not None:
         nodes += f", {charge.memory_mb:g} MB per node"
-    if exclusive:
+    is_exclusive = exclusive or charge.exclusive
+    if is_exclusive:
         nodes += ", whole nodes (exclusive)"
+        held = node_cores_text(charge)
+        if held is not None:
+            nodes += f" of {held} each"
     if charge.walltime_s is None:
         walltime = "- Walltime: none set, so the scheduler's default limit applies"
     else:
         walltime = f"- Walltime: {_duration(charge.walltime_s)}"
-        if charge.node_hours is not None:
+        if charge.unit == "core-hours" and charge.amount is not None:
+            walltime += f", up to {_hours_text(charge.amount, 'core-hour')}"
+            if charge.node_hours is not None:
+                walltime += f" ({node_hours_text(charge.node_hours)}) in all"
+            else:
+                walltime += " in all"
+        elif charge.node_hours is not None:
             walltime += f", up to {node_hours_text(charge.node_hours)} in all"
-    if charge.amount is not None and charge.unit != "node-hours":
+            if (
+                not is_exclusive
+                and charge.billing == "per_node"
+                and charge.cores_claimed is not None
+            ):
+                source = charge.billing_source or "site resource graph"
+                walltime += f" (site charges shared jobs per node, per {source})"
+    if charge.amount is not None and charge.unit not in ("node-hours", "core-hours"):
         walltime += f"; up to {charge.amount:g} {charge.unit}"
     queue = f"- Queue: {charge.queue or 'the scheduler default'}"
     if charge.account:
@@ -169,12 +252,12 @@ def approval_message(
     ask = site.spend.ask
     if isinstance(ask, str) or not known:
         why = (
-            "Relay asks before every job here."
+            "Every job here asks for your approval."
             if ask == "always"
-            else "Relay asks when it cannot tell a job's cost."
+            else "A job whose cost is unknown asks for your approval."
         )
     else:
-        why = f"Relay asks above {ask:g} node-hours here."
+        why = f"A job above {ask:g} node-hours here asks for your approval."
     change = "Change this under Spending on the Compute page."
     return "\n".join(
         [
@@ -233,7 +316,7 @@ async def review_asks(
                     message=review["message"],
                     binding=binding,
                     title=_review_title(review["binding"], site),
-                    yes="Relay runs what was reviewed.",
+                    yes="Only what was reviewed runs.",
                     no="Nothing runs and nothing is spent.",
                     plain=False,
                 )

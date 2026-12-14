@@ -4,9 +4,9 @@ Each output gets relay's provenance block under ``metadata["provenance"]``
 unless it brought its own. A view descriptor under ``metadata["view"]`` is
 checked against the shared schema; one that does not match is taken off the
 output, and the reasons go under ``metadata["view_problems"]`` so a client
-can tell why the output has no view. :func:`log_windows` is the end of an
-ended job's stdout and stderr, each with where its whole file is, which relay
-keeps with the operation.
+can tell why the output has no view. :func:`log_windows` is the start and end
+of an ended job's stdout and stderr, each with where its whole file is, which
+relay keeps with the operation: the application's own words, as it wrote them.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from clio_relay.serve.provenance import with_provenance
 logger = logging.getLogger(__name__)
 
 VIEW_PROBLEMS_METADATA = "view_problems"
+OUTPUT_HEAD_BYTES = 4 * 1024
 OUTPUT_TAIL_BYTES = 8 * 1024
 
 
@@ -91,7 +92,7 @@ def _stream(status: JobStatus, name: str, suffix: str) -> OutputRef | None:
 
 
 async def log_windows(adapter: BaseAdapter[Any], status: JobStatus) -> dict[str, dict[str, Any]]:
-    """Return the end of an ended job's stdout and stderr, each with where its whole file is.
+    """Return the start and end of an ended job's stdout and stderr, and where each file is.
 
     Each is a :func:`window`. A stream the job did not write, or one the
     adapter cannot read, is left out.
@@ -110,23 +111,41 @@ async def log_windows(adapter: BaseAdapter[Any], status: JobStatus) -> dict[str,
 async def window(
     adapter: BaseAdapter[Any], path: str, size: int | None = None
 ) -> dict[str, Any] | None:
-    """Return the last part of a file on the site, and where the whole file is.
+    """Return the first and last part of a file on the site, and where the whole file is.
 
     ``{"path", "size", "from", "text"}``: ``text`` is the file from byte ``from``
-    to its end, at most :data:`OUTPUT_TAIL_BYTES`. Nothing is cut away: the rest
-    is the same path, read with ``files_read`` by offset. None when the adapter
-    cannot read files or the file is not there.
+    to its end, at most :data:`OUTPUT_TAIL_BYTES`. A file longer than
+    :data:`OUTPUT_HEAD_BYTES` plus that also has ``head``, its start up to byte
+    ``head_to``. Both are cut at line ends and taken by place in the file alone,
+    never by what a line says. Nothing is cut away: the part between is the same
+    path, read with ``files_read`` by offset. None when the adapter cannot read
+    files or the file is not there.
     """
     if "files" not in type(adapter).implements:
         return None
     try:
         files = await adapter.files()
-        size = (await files.stat(path)).size or size
-        start = max(0, (size or 0) - OUTPUT_TAIL_BYTES)
-        data = await files.read(path, offset=start, limit=OUTPUT_TAIL_BYTES)
+        size = (await files.stat(path)).size or size or 0
+        if size <= OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES:
+            head = b""
+            start = 0
+            data = await files.read(path, offset=0, limit=OUTPUT_HEAD_BYTES + OUTPUT_TAIL_BYTES)
+        else:
+            head = await files.read(path, offset=0, limit=OUTPUT_HEAD_BYTES)
+            start = size - OUTPUT_TAIL_BYTES
+            data = await files.read(path, offset=start, limit=OUTPUT_TAIL_BYTES)
     except Exception:
         # The job has ended either way; a window it cannot read must not hold that back.
-        logger.warning("reading the end of %s", path, exc_info=True)
+        logger.warning("reading the ends of %s", path, exc_info=True)
         return None
-    whole = max(size or 0, start + len(data))
-    return {"path": path, "size": whole, "from": start, "text": data.decode("utf-8", "replace")}
+    found: dict[str, Any] = {"path": path}
+    if head:
+        ends = head.rfind(b"\n")
+        head = head[: ends + 1] if ends > 0 else head
+        begins = data.find(b"\n")
+        if 0 <= begins < len(data) - 1:
+            data, start = data[begins + 1 :], start + begins + 1
+        found["head"] = head.decode("utf-8", "replace")
+        found["head_to"] = len(head)
+    whole = max(size, start + len(data))
+    return {**found, "size": whole, "from": start, "text": data.decode("utf-8", "replace")}

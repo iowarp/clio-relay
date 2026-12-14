@@ -5,7 +5,9 @@ macOS and Linux. The person's ``ssh`` still says how to reach the site
 (``profile``: ``ssh -G`` reads their config), and their agent and keys sign in.
 
 - A site with keys signs in silently. Calls share a few connections, opened
-  when needed and opened again when one drops.
+  when needed and opened again when one drops. A call that finds its
+  connection gone before anything ran opens a fresh one once, and otherwise
+  says what ssh said.
 - A site that asks for a code (``interactive_sign_in``) signs in once through
   relay's ask, the way ``ssh`` asks through ``SSH_ASKPASS``. Later calls reuse
   that connection. When it drops, calls refuse with ``needs_sign_in`` and
@@ -164,6 +166,40 @@ class _Client(asyncssh.SSHClient):
         if answer is None:
             self.declined = True
         return answer
+
+
+def _locked(path: str) -> bool:
+    """Return whether a key file needs a passphrase to load."""
+    try:
+        asyncssh.read_private_key(path)
+    except asyncssh.KeyImportError as exc:
+        return "passphrase" in str(exc).lower()
+    except (OSError, ValueError, asyncssh.KeyEncryptionError):
+        return False
+    return False
+
+
+async def _keys(profile: Profile, ask: Ask | None) -> list[Any]:
+    """Return the profile's keys. A locked one is unlocked with the person's passphrase,
+    asked the way ssh asks; declined, it is left out as ssh leaves it out."""
+    if ask is None:
+        return list(profile.identity_files)
+    keys: list[Any] = []
+    for path in profile.identity_files:
+        if not await asyncio.to_thread(_locked, path):
+            keys.append(path)
+            continue
+        for _ in range(SIGN_IN_ATTEMPTS):
+            passphrase = await ask(f"Enter passphrase for key '{path}': ", False)
+            if passphrase is None:
+                break
+            try:
+                key = await asyncio.to_thread(asyncssh.read_private_key, path, passphrase)
+            except (asyncssh.KeyImportError, asyncssh.KeyEncryptionError):
+                continue
+            keys.append(key)
+            break
+    return keys
 
 
 @dataclass
@@ -337,7 +373,7 @@ async def connect(
         "known_hosts": (
             _known_hosts([*profile.known_hosts, *extra_known]) if profile.check_host_keys else None
         ),
-        "client_keys": profile.identity_files,
+        "client_keys": await _keys(profile, ask),
         "client_certs": profile.certificate_files,
         "ignore_encrypted": True,
         "preferred_auth": ",".join(
@@ -376,6 +412,10 @@ async def connect(
 
 class _Busy(Exception):
     """The site refused another channel on a live connection (its ``MaxSessions``)."""
+
+
+class _Gone(Exception):
+    """The connection went before a channel opened on it: nothing ran, so a call may retry."""
 
 
 class Held:
@@ -492,16 +532,20 @@ class Held:
         )
 
     async def _open(self, ask: Ask | None, env: Mapping[str, str] | None = None) -> Conn:
-        self._profile = None
+        """Open a connection. ``ssh -G``'s read holds for a minute; a failed open drops it."""
         profile = await self._resolve()
-        return await connect(
-            profile,
-            ask=ask,
-            timeout_s=self.timeout_s,
-            base=self.base,
-            env=env,
-            capacity=self.channels,
-        )
+        try:
+            return await connect(
+                profile,
+                ask=ask,
+                timeout_s=self.timeout_s,
+                base=self.base,
+                env=env,
+                capacity=self.channels,
+            )
+        except BaseException:
+            self._profile = None
+            raise
 
     async def _sign_in(self, env: Mapping[str, str] | None) -> None:
         if self._signing is None:
@@ -579,6 +623,12 @@ class Held:
                 opened = await self._open(None)
         except SshFailure as failure:
             opened = self._failed(failure.text)
+        except BaseException:
+            # A refusal or a cancelled call must not leave the next call waiting on this open.
+            self._opening = False
+            async with cond:
+                cond.notify_all()
+            raise
         async with cond:
             self._opening = False
             if isinstance(opened, Completed):
@@ -597,6 +647,13 @@ class Held:
             cond.notify_all()
 
     async def _call(self, work: Callable[[Conn], Awaitable[Completed]]) -> Completed:
+        """Run ``work`` on a held connection.
+
+        When the connection went before the call's channel opened, nothing ran:
+        the call opens a fresh connection once (a site that signs in joins one or
+        asks for a sign-in, as ever). If that fails, the call returns ssh's own words.
+        """
+        reconnected = False
         for _attempt in range(BUSY_RETRIES):
             slot = await self._acquire()
             if isinstance(slot, Completed):
@@ -606,6 +663,14 @@ class Held:
             except _Busy:
                 slot.capacity = max(1, slot.active - 1)
                 logger.info("%s refused another channel; using %d", self.destination, slot.capacity)
+            except _Gone:
+                slot.client.lost.set()
+                slot.close()
+                if reconnected:
+                    return self._closed(slot)
+                reconnected = True
+                logger.info("%s: the held connection went; opening a fresh one", self.destination)
+                continue
             finally:
                 await self._release(slot)
             await asyncio.sleep(0.5)
@@ -633,10 +698,10 @@ class Held:
             process = await slot.conn.create_process(command, encoding=None)
         except asyncssh.ChannelOpenError as exc:
             if not slot.alive():
-                return self._closed(slot)
+                raise _Gone() from exc
             raise _Busy() from exc
-        except (asyncssh.Error, OSError):
-            return self._closed(slot)
+        except (asyncssh.Error, OSError) as exc:
+            raise _Gone() from exc
         out = Sink(limit)
         err = Sink(limit, marker)
 
@@ -689,6 +754,7 @@ class Held:
             timed_out=timed_out and not remote,
             duration_s=time.monotonic() - started,
             remote_exit=remote,
+            remote_start=err.started,
         )
 
     async def _sftp(self, slot: Conn, sources: Sequence[Path], destination: str) -> Completed:
@@ -709,7 +775,7 @@ class Held:
                 await sftp.put([str(path) for path in sources], f"{target}/", preserve=True)
         except asyncssh.ChannelOpenError as exc:
             if not slot.alive():
-                return self._closed(slot)
+                raise _Gone() from exc
             raise _Busy() from exc
         except asyncssh.SFTPError as exc:
             return Completed(
@@ -733,10 +799,10 @@ class Held:
             code, err = await mux.tar_upload(slot.conn, sources, destination)
         except asyncssh.ChannelOpenError as exc:
             if not slot.alive():
-                return self._closed(slot)
+                raise _Gone() from exc
             raise _Busy() from exc
-        except (asyncssh.Error, OSError):
-            return self._closed(slot)
+        except (asyncssh.Error, OSError) as exc:
+            raise _Gone() from exc
         if code and not slot.alive():
             host = slot.client.profile.host
             return self._failed(f"lost connection\nConnection to {host} closed by remote host.")

@@ -22,7 +22,12 @@ def pointer(data: dict[str, Any], path: str) -> Any:
 
 
 def rendered_keys(fields: Sequence[Field], prefix: str) -> set[str]:
-    return {prefix + item.key for item in fields}
+    keys: set[str] = set()
+    for item in fields:
+        keys.add(prefix + item.key)
+        if item.children:
+            keys.update(rendered_keys(item.children, f"{prefix}{item.key}."))
+    return keys
 
 
 def located(errors: object, prefix: str, known: set[str]) -> dict[str, str]:
@@ -34,8 +39,13 @@ def located(errors: object, prefix: str, known: set[str]) -> dict[str, str]:
         item = cast(dict[str, Any], raw)
         loc = [str(part) for part in cast(list[Any], item.get("loc") or [])]
         message = str(item.get("msg") or "Not valid")
-        key = f"{prefix}{loc[0]}" if loc else FORM_ERROR
-        if key not in known:
+        dotted = f"{prefix}{'.'.join(loc)}" if loc else FORM_ERROR
+        first_key = f"{prefix}{loc[0]}" if loc else FORM_ERROR
+        if dotted in known:
+            key = dotted
+        elif first_key in known:
+            key = first_key
+        else:
             key, message = FORM_ERROR, f"{' '.join(loc)} {message}".strip()
         found.setdefault(key, message)
     return found
@@ -61,7 +71,7 @@ def spend_ask(raw: Any) -> SpendAsk:
     try:
         value = float(text)
     except ValueError:
-        raise FormError("spend", "Choose when relay asks before it spends") from None
+        raise FormError("spend", "Choose when to ask before spending") from None
     if value <= 0:
         raise FormError("spend", "Enter a number of node-hours above 0")
     return value
@@ -83,7 +93,7 @@ def spend_choice(choice: Any, limit: Any) -> str | float | None:
     try:
         value = float(text)
     except ValueError:
-        raise FormError(SPEND_LIMIT, "Enter the node-hours above which relay asks") from None
+        raise FormError(SPEND_LIMIT, "Enter the node-hours above which to ask") from None
     if value <= 0:
         raise FormError(SPEND_LIMIT, "Enter a number of node-hours above 0")
     return value

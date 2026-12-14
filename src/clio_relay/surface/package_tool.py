@@ -40,6 +40,10 @@ async def packages(
     if not adapter.runs_packages:
         raise not_run_here(adapter.name)
     entries = await service.packages.at_pin(site, adapter, add=add, force=force)
+    if add:
+        from clio_relay.surface import describing
+
+        describing.invalidate_site(service, site.id)
     words = (match or "").lower().split()
     listed = [
         entry.model_dump(mode="json", include=_FIELDS)

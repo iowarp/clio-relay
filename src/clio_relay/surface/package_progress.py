@@ -36,6 +36,7 @@ from clio_relay.jobs.handles import (
 )
 from clio_relay.jobs.records import OperationRecord
 from clio_relay.jobs.spec import JobSpec
+from clio_relay.surface.view_frames import measure_view_frames
 
 logger = logging.getLogger(__name__)
 
@@ -141,15 +142,17 @@ async def _records(files: FileAccess, directory: str) -> list[dict[str, Any]]:
     return [line for tail in tails for line in tail]
 
 
-def _view_output(name: object, view: object) -> OutputRef | None:
+def _view_output(name: object, view: object, execution: str | None = None) -> OutputRef | None:
     shown = _dict(view)
     path = shown.get("path")
     if not isinstance(path, str) or not path:
         return None
+    resolved = jarvis_submit.resolve_view_path(shown, execution)
+    resolved_path = str(resolved.get("path") or path)
     return OutputRef(
-        name=str(name or shown.get("name") or _name(path)),
-        path=path,
-        metadata={VIEW_METADATA: shown},
+        name=str(name or resolved.get("name") or _name(resolved_path)),
+        path=resolved_path,
+        metadata={VIEW_METADATA: resolved},
     )
 
 
@@ -261,15 +264,25 @@ def with_limit(
     return found
 
 
-def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | None:
+def latest_step(
+    lines: list[dict[str, Any]], execution: str, viewed: list[OutputRef] | None = None
+) -> JobProgress | None:
     """Return the latest step the progress records name.
 
     In a pipeline it is the latest line of the package that last named a step, so
     a service beside it (a ``service`` unit with no steps) never hides the run's steps.
+    Its outputs are those with a view descriptor: the one its step line names
+    (``metadata.clio.view``), then ``viewed``, each artifact the packages
+    published with one (``metadata.clio.view`` of a ``jarvis.artifact.v1``), so a
+    package that names its views only in its artifact stream shows them too. With
+    no step line, the published views alone make the progress.
     """
     steps = [line for line in lines if line.get("schema_version") == PROGRESS_SCHEMA]
+    published = [output for output in viewed or [] if output.metadata.get(VIEW_METADATA)]
     if not steps:
-        return None
+        if not published:
+            return None
+        return JobProgress(outputs=published, data={EXECUTION: execution})
 
     def newest(found: list[dict[str, Any]]) -> dict[str, Any]:
         return max(
@@ -282,7 +295,7 @@ def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | No
         [line for line in steps if line.get("package_name") == stepping] if counted else steps
     )
     clio = _dict(_dict(latest.get("metadata")).get("clio"))
-    output = _view_output(clio.get("output"), clio.get("view"))
+    output = _view_output(clio.get("output"), clio.get("view"), execution)
     data: dict[str, Any] = {
         EXECUTION: execution,
         "state": latest.get("state"),
@@ -296,11 +309,13 @@ def latest_step(lines: list[dict[str, Any]], execution: str) -> JobProgress | No
     if pace is not None:
         data[PACE] = pace
     message = latest.get("message")
+    named = [output] if output is not None else []
+    outputs = named + [item for item in published if item.name not in {o.name for o in named}]
     return JobProgress(
         step=_step_of(latest),
         total=total,
         message=message if isinstance(message, str) else None,
-        outputs=[output] if output is not None else [],
+        outputs=outputs,
         data={key: value for key, value in data.items() if value is not None},
     )
 
@@ -350,25 +365,48 @@ def _handle_execution(handle: JobHandle) -> str | None:
     return None
 
 
+async def _with_measured_views(
+    adapter: BaseAdapter[Any],
+    record: OperationRecord,
+    status: JobStatus,
+    files: FileAccess | None = None,
+) -> JobStatus:
+    """Measure frame progress for any viewable outputs already on ``status``."""
+    has_views = any(isinstance(o.metadata.get(VIEW_METADATA), dict) for o in status.outputs)
+    if not has_views:
+        return status
+    if files is None and "files" in type(adapter).implements:
+        try:
+            files = await adapter.files()
+        except Exception as exc:
+            logger.debug("opening files for view frames of %s: %s", record.operation_id, exc)
+            files = None
+    measured = await measure_view_frames(files, status.outputs, previous=record.outputs)
+    update: dict[str, Any] = {"outputs": measured}
+    if status.progress is not None and status.progress.outputs:
+        by_name = {item.name: item for item in measured}
+        progress_outputs = [by_name.get(item.name, item) for item in status.progress.outputs]
+        update["progress"] = status.progress.model_copy(update={"outputs": progress_outputs})
+    return status.model_copy(update=update)
+
+
 async def with_package_progress(
     adapter: BaseAdapter[Any], record: OperationRecord, status: JobStatus
 ) -> JobStatus:
-    """Add a package job's latest step and outputs to ``status`` when it has none.
+    """Add a package job's latest step, outputs and view frame progress to ``status``.
 
     A run and a served job (a serve's ``spec.job``) are read the same way, and the
     pace is set beside that job's own time limit. Reading is best effort: a site
     that cannot be read now leaves ``status`` as the adapter reported it.
     """
     if status.progress is not None or record.handle is None:
-        return status
+        return await _with_measured_views(adapter, record, status)
     spec = package_job(record)
-    if spec is None:
-        return status
-    if "files" not in type(adapter).implements:
-        return status
+    if spec is None or "files" not in type(adapter).implements:
+        return await _with_measured_views(adapter, record, status)
     directory = job_dir(adapter, record.handle)
     if directory is None:
-        return status
+        return await _with_measured_views(adapter, record, status)
     try:
         files = await adapter.files()
         execution = (
@@ -377,7 +415,7 @@ async def with_package_progress(
             or await _execution(files, directory)
         )
         if execution is None:
-            return status
+            return await _with_measured_views(adapter, record, status, files=files)
         steps, artifacts = await asyncio.gather(
             _records(files, posixpath.join(execution, "progress")),
             _records(files, posixpath.join(execution, "artifacts")),
@@ -386,17 +424,22 @@ async def with_package_progress(
         logger.debug("reading the package records of %s: %s", record.operation_id, exc)
         return status
     taken = {output.name for output in status.outputs}
-    added = [
-        output for output in artifact_outputs(artifacts, execution) if output.name not in taken
-    ]
-    update: dict[str, Any] = {"outputs": [*status.outputs, *added]}
-    progress = latest_step(steps, execution)
+    published = artifact_outputs(artifacts, execution)
+    added = [output for output in published if output.name not in taken]
+    measured = await measure_view_frames(files, [*status.outputs, *added], previous=record.outputs)
+    by_name = {item.name: item for item in measured}
+    update: dict[str, Any] = {"outputs": measured}
+    progress = latest_step(steps, execution, [by_name.get(item.name, item) for item in published])
     if progress is not None:
         pace = progress.data.get(PACE)
         if isinstance(pace, dict):
             started = status.started_at or _started(record)
             progress.data[PACE] = with_limit(
                 cast(dict[str, Any], pace), started, _time_limit_s(spec)
+            )
+        if progress.outputs:
+            progress = progress.model_copy(
+                update={"outputs": [by_name.get(item.name, item) for item in progress.outputs]}
             )
         update["progress"] = progress
     return status.model_copy(update=update)

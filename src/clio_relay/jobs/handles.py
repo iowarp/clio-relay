@@ -103,7 +103,20 @@ class JobStatus(BaseModel):
     state: JobState
     exit_code: int | None = None
     message: str | None = None
-    native_state: str | None = None
+    native_state: str | None = Field(
+        default=None,
+        description=(
+            "What the site's scheduler or backend itself calls the job, such as Slurm's CD; "
+            "None when it said nothing"
+        ),
+    )
+    jarvis_state: str | None = Field(
+        default=None,
+        description=(
+            "For a JARVIS job: JARVIS's own execution state (failed for a check that "
+            "exits 3), which can differ from the scheduler's native_state"
+        ),
+    )
     observed_at: datetime = Field(default_factory=utc_now)
     outputs: list[OutputRef] = Field(default_factory=list[OutputRef])
     progress: JobProgress | None = None
@@ -158,6 +171,13 @@ class JobStatus(BaseModel):
             "None while it waits or when the scheduler does not say"
         ),
     )
+    ended_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the job ended, from evidence on the site (scheduler, JARVIS, or "
+            "supervisor records), not when relay observed it"
+        ),
+    )
     bound_ended_at: datetime | None = Field(
         default=None,
         description=(
@@ -191,6 +211,14 @@ class JobStatus(BaseModel):
             "one: at (when) and why"
         ),
     )
+
+    def put_states(self, result: dict[str, Any]) -> None:
+        """Write ``native_state`` and, for a JARVIS job, ``jarvis_state`` into a result."""
+        result["native_state"] = self.native_state
+        if self.jarvis_state is None:
+            result.pop("jarvis_state", None)
+        else:
+            result["jarvis_state"] = self.jarvis_state
 
 
 class ExecResult(BaseModel):
@@ -244,15 +272,27 @@ class Endpoint(BaseModel):
         default=None,
         description="Which protocol carries the desktop ports, and any fallback it is on",
     )
+    rebinds: int = Field(
+        default=0, ge=0, description="How many times relay bound the desktop ports again"
+    )
+    relaunches: int = Field(
+        default=0,
+        ge=0,
+        description="How many times the service's program was started again within its job",
+    )
+
+
+FileKind = Literal["file", "dir", "broken_link", "unreadable", "other"]
 
 
 class FileEntry(BaseModel):
     """One entry of a directory listing."""
 
     path: str
-    kind: Literal["file", "dir", "other"]
+    kind: FileKind
     size: int | None = None
     modified: datetime | None = None
+    mtime_ns: int | None = None
 
 
 @runtime_checkable

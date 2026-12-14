@@ -1,7 +1,8 @@
 """The POSIX ``sh`` scripts the site layer runs on a site's login node.
 
 Each verb is one shell call (over ``ssh``, or where the worker runs) that runs
-one of these scripts with ``sh -s``.
+one of these scripts with ``sh``, sent on standard input (see
+:func:`clio_relay.adapters.ssh.process.framed`).
 They print sections that start with an ``@@name`` line, so one round trip
 returns everything a verb needs. They use only POSIX ``sh`` and the tools every
 Linux and macOS host has.
@@ -38,6 +39,7 @@ from clio_relay.adapters import sched_info
 from clio_relay.jarvis_installs import root_lines
 from clio_relay.jarvis_remote import ENTER_JOB, FRESH
 from clio_relay.login_load import BATCH_HINT_SH
+from clio_relay.site import graph as site_graph
 from clio_relay.site import store
 
 SCHEDULER_COMMANDS: tuple[tuple[str, str], ...] = (
@@ -301,6 +303,10 @@ cd {q(str(directory))} || exit 1
 _LISTING = 'echo "@@outputs"; find . -type f -links 1 -exec wc -c {} + 2>/dev/null\n'
 
 
+def _mtime_expr(target: str) -> str:
+    return f"$(stat -c %Y {target} 2>/dev/null || stat -f %m {target} 2>/dev/null)"
+
+
 def status_script(
     job_dir: str,
     *,
@@ -320,10 +326,15 @@ def status_script(
     body += 'echo "@@inputs"; cat inputs.json 2>/dev/null; echo\n'
     if mode == "scheduler" and status_command is not None and native_id is not None:
         ec = q(native_id + ".ec")
+        nf = q(native_id + ".nodefile")
         body += (
             f"out=$({status_command} 2>&1 </dev/null); rc=$?\n"
             'printf "%s\\n" "@@schedrc $rc"; echo "@@sched"; printf "%s\\n" "$out"\n'
             f'echo "@@ec"; cat {ec} 2>/dev/null; echo\n'
+            f'if [ -s {ec} ]; then printf "%s\\n" "@@ec_mtime {_mtime_expr(ec)}"; '
+            f'elif [ -s signalled ]; then printf "%s\\n" "@@ec_mtime {_mtime_expr("signalled")}"; '
+            "fi\n"
+            f'[ -e {nf} ] && printf "%s\\n" "@@start_mtime {_mtime_expr(nf)}"\n'
             '[ -s signalled ] && printf "%s\\n" "@@signalled $(cat signalled)"\n'
         )
         if accounting_command is not None:
@@ -336,6 +347,8 @@ def status_script(
     else:
         body += (
             'echo "@@exit"; cat exit_code 2>/dev/null; echo\n'
+            f'[ -s exit_code ] && printf "%s\\n" "@@ec_mtime {_mtime_expr("exit_code")}"\n'
+            f'[ -s child_pid ] && printf "%s\\n" "@@start_mtime {_mtime_expr("child_pid")}"\n'
             "pid=$(cat pid 2>/dev/null)\n"
             'if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "@@alive"; fi\n'
             '[ -s child_pid ] && echo "@@started"\n'
@@ -441,6 +454,14 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         + root_lines(home, jarvis, root_expression)
         + 'printf "%s\\n" "@@graph_path $G" "@@graph_source $GS" "@@site_home $SH" '
         '"@@decisions_path $D"\n'
+        'if [ -n "$G" ] && [ -f "$G" ] && [ -r "$G" ]; then\n'
+        '  BP=; [ -x "${JB%/*}/python" ] && BP="${JB%/*}/python"\n'
+        '  [ -z "$BP" ] && BP=$(command -v python3 2>/dev/null || true)\n'
+        '  if [ -n "$BP" ]; then\n'
+        '    echo "@@billing"\n'
+        f'    "$BP" -c {q(site_graph.BILLING_PY)} "$G" </dev/null 2>/dev/null || true\n'
+        "  fi\n"
+        "fi\n"
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
         + jarvis_graph.NO_BUILTIN
         + 'T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"\n'
@@ -539,8 +560,7 @@ def _jarvis_env(home: str, jarvis: str, graph: str = "") -> str:
 # (jarvis_installs), without jarvis-cd's builtin; every call leaves builtin out too.
 _SET_UP = (
     '[ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ] '
-    '|| { echo "relay has not set up JARVIS on this site yet" >&2; exit 69; }\n'
-    + jarvis_graph.NO_BUILTIN
+    '|| { echo "JARVIS is not set up on this site yet" >&2; exit 69; }\n' + jarvis_graph.NO_BUILTIN
 )
 
 
@@ -566,14 +586,18 @@ def jarvis_command(remote_dir: str, jarvis: str = "", graph: str = "") -> list[s
     return ["sh", "-c", script, "jarvis"]
 
 
-def sched_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
+def sched_script(
+    remote_dir: str, jarvis: str = "", graph: str = "", *, scheduler_only: bool = False
+) -> str:
     """Print ``jarvis sched info +json`` under ``@@sched`` when JARVIS is placed.
 
     JARVIS reads the scheduler, the MPI candidates, the network and the site
     skills itself, with light reads only, so it is safe on a login host. Without
-    JARVIS it prints ``@@nosched``.
+    JARVIS it prints ``@@nosched``. ``scheduler_only`` asks JARVIS for the
+    scheduler's facts alone (``+scheduler_only``: no Spack, modules or graph).
     """
     home = remote_dir.rstrip("/") or "/"
+    only = " +scheduler_only" if scheduler_only else ""
     return (
         "(\n"
         + _jarvis_env(home, jarvis, graph)
@@ -584,7 +608,7 @@ def sched_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         + "  "
         + _JARVIS_EXPORTS.replace("\nif", "\n  if")
         + '  echo "@@sched"\n'
-        '  $T "$JB" sched info +json </dev/null 2>&1\n'
+        f'  $T "$JB" sched info{only} +json </dev/null 2>&1\n'
         "else\n"
         '  echo "@@nosched"\n'
         "fi\n"
@@ -593,7 +617,12 @@ def sched_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
 
 
 def describe_script(
-    scheduler: str, remote_dir: str | None = None, jarvis: str = "", graph: str = ""
+    scheduler: str,
+    remote_dir: str | None = None,
+    jarvis: str = "",
+    graph: str = "",
+    *,
+    scheduler_only: bool = False,
 ) -> str:
     """Report the host, JARVIS's site graph and JARVIS's scheduler facts.
 
@@ -601,7 +630,8 @@ def describe_script(
     part :func:`sched_script`, when ``remote_dir`` is given. On Slurm it also
     prints the queue names and the ``sinfo`` lines JARVIS's ``sched info``
     reads (:data:`sched_info.SINFO_FORMAT`), so a site where relay has not
-    placed JARVIS yet still has its partitions.
+    placed JARVIS yet still has its partitions. ``scheduler_only`` is a site
+    look's script: JARVIS's scheduler facts alone, with no graph part.
     """
     queues = (
         'case "$S" in\n'
@@ -611,7 +641,9 @@ def describe_script(
         "esac\n"
     )
     jarvis_part = ""
-    if remote_dir is not None:
+    if remote_dir is not None and scheduler_only:
+        jarvis_part = sched_script(remote_dir, jarvis, graph, scheduler_only=True)
+    elif remote_dir is not None:
         # sched info first: it records the scheduler's cpu proposal the graph part lists.
         jarvis_part = sched_script(remote_dir, jarvis, graph) + graph_script(
             remote_dir, jarvis, graph

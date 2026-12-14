@@ -118,5 +118,6 @@ def chosen(service: RelayService, record: OperationRecord) -> Refusal | None:
         f"{declines.not_done(record)} The person chose the live operation {live}.",
         ask_id=found.ask_id,
         operation_id=record.operation_id,
+        answer=found.answer,
         use_operation_id=live,
     )

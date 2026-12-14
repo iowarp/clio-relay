@@ -3,7 +3,8 @@
 It stops a worker the directory already ran, installs relay with ``uv``, brings
 frpc for an frp link, writes the worker's settings and starts ``clio-relay
 worker site-serve`` detached and light, then prints :data:`READY_MARKER` with the
-worker's directory and ready document.
+worker's directory and ready document. It does all of that under the directory's
+``run/place.lock`` (``flock``), so two placements in one directory never overlap.
 """
 
 from __future__ import annotations
@@ -71,6 +72,16 @@ def script(
         f"D={shell_dir}",
         'mkdir -p "$D/run" "$D/bin" "$D/dist"',
         'D="$(cd "$D" && pwd -P)"',
+        # One placement in a directory at a time, from stopping its worker until the
+        # new one is ready: a worker never starts from relay that another placement
+        # is installing again. A file system with no locks places as before.
+        'exec 9>"$D/run/place.lock"',
+        "if command -v flock >/dev/null 2>&1; then",
+        "  rc=0; flock -w 600 -E 75 9 || rc=$?",
+        '  if [ "$rc" = 75 ]; then',
+        '    echo "another placement in $D did not finish in 600 s" >&2; exit 75',
+        "  fi",
+        "fi",
         # Stop a worker this directory already ran, and its proxy.
         "stop_worker() {",
         '  if [ -f "$1/run/site.pid" ]; then',
@@ -141,6 +152,8 @@ def script(
         "session_owner_token": session_owner_token,
         "frpc": "__FRPC__",
         "link_mode": link.link_mode,
+        "owner_home": link.owner_home or "",
+        "replaced_codes": list(link.replaced_codes),
     }
     if frp:
         registry = ClusterRegistry(clusters={link.cluster: definition})
@@ -165,7 +178,8 @@ def script(
         # In a subshell, so that clio_light's ulimit fallback limits only the worker.
         # A replacement runs this as the old worker's command, which the kernel kills
         # first when memory runs out; the worker itself goes back to the usual score.
-        '( umask "$U"; { echo 0 > /proc/self/oom_score_adj; } 2>/dev/null || :; '
+        # The worker must not hold the placement lock (fd 9) for its life.
+        '( exec 9>&-; umask "$U"; { echo 0 > /proc/self/oom_score_adj; } 2>/dev/null || :; '
         'clio_light setsid nohup "$D/bin/clio-relay" worker site-serve '
         f'--state-dir "$D" --idle-exit-s {config.idle_exit_s} ) '
         '> "$D/run/site.log" 2>&1 < /dev/null &',

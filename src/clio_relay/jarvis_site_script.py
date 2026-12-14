@@ -17,8 +17,8 @@ SITE_SCRIPT = (
 shift 4
 job=$PWD
 fail() { printf '%s\n' "clio-relay jarvis: $2" >&2; exit "$1"; }
-case $mode in submit|plan|install|check|recheck) ;;
-  *) fail 64 "mode $mode is not submit, plan, install, check or recheck" ;;
+case $mode in submit|plan|install|install_plan|check|recheck|recheck_plan) ;;
+  *) fail 64 "unknown mode $mode" ;;
 esac
 printf '%s\n' "$steps" | tr , '\n' \
   | grep -Evq '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+@[0-9a-f]{64}$' \
@@ -29,12 +29,14 @@ printf '%s\n' "$execution" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' \
   || fail 64 "execution id $execution is not a JARVIS id"
 pipeline="$job/relay.pipeline.yaml"
 answers="$job/relay.answers.json"
-if [ "$mode" = install ] || [ "$mode" = recheck ]; then
-  [ $# -ge 1 ] || fail 64 "an $mode needs the answers"
-  printf '%s\n' "$1" > "$answers.tmp" && mv -f "$answers.tmp" "$answers"
-  shift
-  [ $# -eq 0 ] || pipeline="$job/relay.install-pipeline.yaml"
-fi
+case $mode in
+  install|install_plan|recheck|recheck_plan)
+    [ $# -ge 1 ] || fail 64 "an $mode needs the answers"
+    printf '%s\n' "$1" > "$answers.tmp" && mv -f "$answers.tmp" "$answers"
+    shift
+    [ $# -eq 0 ] || pipeline="$job/relay.install-pipeline.yaml"
+    ;;
+esac
 [ $# -eq 0 ] || printf '%s' "$1" > "$pipeline"
 [ -f "$pipeline" ] || fail 66 "the pipeline $pipeline is missing"
 """
@@ -113,7 +115,7 @@ refuse() {
 # relay's pin, by its real path, never through a link another relay could move
 # (jarvis_site.INSTALL_FUNCTIONS), or the one an earlier step of this job used while it is
 # still at the pin, so a job's steps and its stop all run the install it began on.
-[ -n "$site" ] || refuse "" '' "relay has no CLIO site home here"
+[ -n "$site" ] || refuse "" '' "there is no site directory here"
 root=$(cat "$job/relay.root" 2>/dev/null) || root=
 found=$(cat "$job/relay.jarvis" 2>/dev/null) || found=
 if [ -z "$pin" ] || [ -z "$root" ] || [ ! -x "$found" ] \
@@ -131,7 +133,7 @@ if [ -n "$jarvis" ]; then
   [ -f "$found" ] && [ -x "$found" ] \
     || refuse "$found" ',"explicit":true' "the site's jarvis setting $found is not a program"
 else
-  [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "relay has not set up jarvis-cd at $site"
+  [ -f "$found" ] && [ -x "$found" ] || refuse "$found" '' "jarvis-cd is not set up at $site"
 fi
 got=$(head -n 1 "$root/relay.pin" 2>/dev/null) || got=
 [ -z "$pin" ] || [ "$got" = "$pin" ] || refuse "$found" \
@@ -359,6 +361,33 @@ if [ "$mode" = plan ]; then
   [ "$prc" -ne 0 ] || prc=1
   exit "$prc"
 fi
+if [ "$mode" = install_plan ] || [ "$mode" = recheck_plan ]; then
+  base=$execution n=1
+  while [ -e "$shared/executions/$execution" ]; do
+    n=$((n + 1)); execution=$base-$n
+  done
+  check=; [ "$mode" = install_plan ] || check=+check
+  prc=0
+  rm -f "$job/relay.plan.json"
+  if [ -n "$plans" ]; then
+    "$found" ppl install yaml "$pipeline" --answers "$answers" $check +submit +plan \
+      --execution-id "$execution" +json > "$job/relay.plan.json.tmp" || prc=$?
+    if grep -qF '"schema_version":"jarvis.submit-plan.v1"' "$job/relay.plan.json.tmp"; then
+      tail -n 1 "$job/relay.plan.json.tmp" > "$job/relay.plan.json"
+    else
+      rm -f "$job/relay.plan.json"; tail -n 1 "$job/relay.plan.json.tmp" >&2
+    fi
+    rm -f "$job/relay.plan.json.tmp"
+  else
+    prc=1
+  fi
+  if [ -f "$job/relay.plan.json" ]; then
+    cat "$job/relay.plan.json"
+    case $prc in 0|3|4) exit 10 ;; esac
+  fi
+  [ "$prc" -ne 0 ] || prc=1
+  exit "$prc"
+fi
 rc=0
 if [ "$mode" = install ] || [ "$mode" = recheck ]; then
   # Each install round is its own execution, as JARVIS refuses to reuse one.
@@ -367,9 +396,11 @@ if [ "$mode" = install ] || [ "$mode" = recheck ]; then
     n=$((n + 1)); execution=$base-$n
   done
   check=; [ "$mode" = install ] || check=+check
+  sealed=
+  case $bind in sha256:*) sealed=${bind#sha256:} ;; esac
   step install_submit
   out=$("$found" ppl install yaml "$pipeline" --answers "$answers" $check \
-    +submit --execution-id "$execution" +json) || rc=$?
+    +submit --execution-id "$execution" ${sealed:+--plan_sha256 "$sealed"} +json) || rc=$?
   saved=relay.install.json
 else
   # JARVIS checks the pipeline's coupling and rules; relay keeps its answer, and the
@@ -420,7 +451,7 @@ printf '%s\n' "$out" | tail -n 1 > "$job/$saved.tmp"
 mv -f "$job/$saved.tmp" "$job/$saved"
 # The batch script PSI/J wrote for this submit, read back as the site holds it, so
 # relay shows the very file the scheduler was given (relay.batch.json).
-if [ "$saved" = relay.submission.json ]; then
+if [ "$saved" = relay.submission.json ] || [ "$saved" = relay.install.json ]; then
   psij="$shared/executions/$execution/psij"
   written=$(ls -t "$psij"/*/*.job "$psij"/*.job 2>/dev/null | head -n 1) || written=
   if [ -n "$written" ] && [ -f "$written" ]; then

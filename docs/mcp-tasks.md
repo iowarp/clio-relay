@@ -142,6 +142,7 @@ error, with `structuredContent.declined`:
 | `question` | The question, as one sentence |
 | `not_done` | What relay therefore did not do, such as "Relay submitted nothing, so the job did not run." |
 | `use_operation_id` | Only when the person chose a live operation of the same job instead of starting another (see below): that operation |
+| `comment` | Only when the person wrote something beside the decline, such as "Hold the 4 and 8 node peers.": their words. The result text quotes it as "The person said: ..." |
 
 An operation the person declined keeps the state `cancelled`, with `error`
 null, and its job card's outcome is `declined`. Its task completes rather than
@@ -199,7 +200,17 @@ port), `down` (a connection cannot reach the site's end; `event` says since when
 and in the link's own words) or `starting`, and `since` is when that state
 began. Relay writes it the moment the forward sees the change and announces
 `relay://jobs/{operation_id}`, so the person and the agent see a drop at once,
-not at the next look. Any other job's `link` is null.
+not at the next look. A service's `link` also carries `endpoint_note`, its
+endpoint's own line, `rebinds`, how many times relay bound its desktop port
+again, and `relaunches`, how many times its program was started again.
+
+Every other live job's card carries the link that carries relay's calls to its
+site, as of relay's last look at the job (every 30 s while it runs): the same
+keys, with `endpoint_note`, `rebinds` and `relaunches` null. A failed look records the link as
+it stands then; when relay has let the link go, the last one shows `down` from
+that look, so the card never keeps an `up` an earlier look saw. A site
+with no held link (ssh opens a connection per call) and an ended job have a
+null `link`.
 
 A viewer follows that resource and keeps its tab:
 
@@ -214,7 +225,11 @@ A viewer follows that resource and keeps its tab:
 
 Relay does not keep a dropped connection itself open. A service that exits when
 its client goes, as ParaView's `pvserver` does, is started again by its job on
-the same port, and the viewer's reconnect reaches it there.
+the same port, and the viewer's reconnect reaches it there. Any served program
+that exits or crashes once it has been ready is started again the same way,
+within the job's own allocation; the card's `relaunches` counts it and
+`endpoint_note` says so. A program that exits before it is ever ready, or three
+times in a row within a minute of starting, ends the service.
 
 Once the job has ended, `end` says how, from facts rather than log text:
 `how` is `stopped` (a request ended it), `time_limit` (the scheduler says it
@@ -238,16 +253,71 @@ finish within 60 s (exit 124)". It also says how late the job saw the stop
 request when that took 10 s or more, and which packages' `stop()` had
 finished, so an agent sees the cause rather than a stop that reads clean.
 
+A clean stop whose application exits 0 reads "stopped on request, ended
+cleanly". The application ended itself, so the scheduler records a normal end
+(Slurm's COMPLETED, exit 0), and the sentence says so: a person who checks the
+scheduler's own tools sees the same end the card describes. When the
+application exits nonzero after the stop, the headline is "stopped on
+request" and `result.end.application_exit_code` gives its code.
+
 When a pipeline step fails, JARVIS's own records say so: the step's progress
 record (state `failed`, in its words, such as "semba_apps.fdtd exited with
 status 78") and the execution's `outcomes.application.failed_package`. While
 the job still holds its nodes and JARVIS stops the pipeline, the operation's
 message says the step failed, in those words, in place of what it was
 waiting for (a service's ports, say), and `result.failed_step` holds
-`package` and `said`. Once the job ends, a failed end's `sentence` leads with
-the step and JARVIS's error ("Pipeline startup failed at package 'fdtd'…"),
-then the exit code and the scheduler's end; `end.failed_step` keeps it. Runs
-and services, on every adapter and transport, read it the same way.
+`package` and `said`. Once the job ends, a failed end's `sentence` says the
+step failed, then where the application's whole stdout and stderr files are,
+then JARVIS's record labelled as JARVIS's ("JARVIS's record of it: Pipeline
+startup failed at package 'fdtd'…"); `end.failed_step` keeps it. A failure is
+read in the application's own words, by position alone, never by a pattern:
+`end.output` holds each stream's `path`, `size`, `head` (its first 4 KB, to
+`head_to`) and `text` (its last 8 KB, `from` on), or the whole file up to
+12 KB, and the result text shows both ends and the `files_read` call for the
+bytes between. The card's `end.sentence` says only what ended and why, with
+JARVIS's record; where the output is lives only in its typed `end.output`, so a
+host never cuts it out of the words. The operation's `result.end` keeps both:
+`sentence`, the agent's, with the files' paths, and `card_sentence`, the
+card's. Runs and services, on every adapter and transport, read it the same
+way.
+
+The card's times come from different clocks: the scheduler's start, a compute
+node's lines (JARVIS's `clock` on each `components.jsonl` line), or relay's own
+look on this computer. These can be seconds or minutes apart, so `clocks`
+names the clock of each time the card has (`started_at`, `ended_at`,
+`bound_ended_at`): `clock` is `scheduler`, `compute_node` or `here`, `label`
+says it in words, and `host` names a compute node. `health.clock` does the same
+for the health's `since`, and relay's own request times in a sentence read "on
+this computer's clock".
+
+An operation can submit several scheduler jobs: JARVIS's check job, then a
+build job, then its own run or service. The card's `job_id` names the one it
+follows now, and `jobs` lists every one it submitted, oldest first, so a check
+that ended stays on the card after the operation moves on to its next phase.
+Each entry has `job_id`, `kind` (`check`, `install`, `run` or `service`),
+`label`, `phase`, `outcome` (`succeeded`, `needs_decision`, `failed` or
+`cancelled` once it ended), `exit_code`, `jarvis_state`, `native_state`,
+`submitted_at`, `started_at`, `ended_at` with their `clocks`, the install `log`,
+and `current` for the one `job_id` names. `native_state` is the scheduler's own
+word for the job: once it ended, what the scheduler said at its end (Slurm's
+`CD`); while it runs, what the queue last said (PSI/J's `QUEUED` or `ACTIVE`);
+null when the scheduler said nothing. It is never JARVIS's word. `jarvis_state`
+is JARVIS's own execution state, beside `exit_code`. A check that ended needing
+a decision (JARVIS's exit 3) did its job: its outcome is `needs_decision`, its
+record's `state` is `completed`, `jarvis_state` is `failed` with `exit_code` 3,
+and `native_state` is what Slurm said (`CD`). An operation's result carries the
+same two fields for its own job. An entry's
+`started_at` and `ended_at` are always on one clock, so their difference is the
+job's duration: the scheduler's when the site recorded both, else this
+computer's for both (when relay first saw the job running, and when it saw it
+end). The operation record keeps the check and install
+jobs in its `jobs` list; relay appends each one when it submits it and changes
+it only with what it sees of that job.
+
+What relay did with the caller's other running services when a job was
+submitted (ended or kept them, as the person chose) is said once, in the
+submit's reply; a later describe, wait or cancel of that job does not repeat
+it.
 
 On a guarded site, the ask for a command that submits a job carries a card
 too, before any operation exists: `kind` is `exec_plan`, `operation_id` and
@@ -372,7 +442,9 @@ for a planned or ended job. For a live one its `state` is:
 | `failing` | `step_failed` or `component_failed` | JARVIS's records say a step or component failed while the job is still up |
 
 `message` says it in words and `since` is when relay first saw that state, so
-it holds while the state does. A host wakes its agent on a new checkpoint or a
+it holds while the state does. An `unobserved` health also carries `seen_at`,
+relay's last look that worked: the card's phase, steps and endpoint are as of
+then, not current. A host wakes its agent on a new checkpoint or a
 change of `health.state`, and only records the rest of a running job's card,
 such as its step and pace.
 

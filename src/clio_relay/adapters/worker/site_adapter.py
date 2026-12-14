@@ -60,6 +60,9 @@ class SiteAdapter(BaseAdapter[LocalConfig]):
     async def describe(self) -> SiteInfo:
         return await self.site.describe(address=socket.gethostname(), verbs=self.implements)
 
+    async def look(self) -> SiteInfo:
+        return await self.site.look(address=socket.gethostname(), verbs=self.implements)
+
     async def run(self, spec: JobSpec, *, operation_id: str) -> JobHandle:
         return cast(JobHandle, await self.site.submit(spec, operation_id, mode="submit"))
 
@@ -92,6 +95,11 @@ class SiteAdapter(BaseAdapter[LocalConfig]):
         self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
     ) -> JobHandle:
         return await self.site.install(spec, operation_id=operation_id, answers=answers)
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        return await self.site.plan_install(spec, operation_id=operation_id, answers=answers)
 
     async def jarvis_home(self) -> str:
         return self.work_dir.as_posix()

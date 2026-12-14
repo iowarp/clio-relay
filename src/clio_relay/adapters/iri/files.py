@@ -17,20 +17,25 @@ from typing import Any, ClassVar, Literal, cast
 
 from clio_relay.adapters.iri.client import FILE_SIZE_LIMIT, IriClient
 from clio_relay.adapters.site_files import Kind, SiteFiles
-from clio_relay.jobs.handles import FileEntry
+from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 GLOBUS_HINT = "Use the site's globus adapter for larger files."
 _DIR_TYPES = ("d", "dir", "directory")
 _FILE_TYPES = ("-", "f", "file", "regular file")
+_BROKEN_LINK_TYPES = ("broken_link", "invalid_symlink")
 
 
-def _kind(value: object) -> Literal["file", "dir", "other"]:
+def _kind(value: object) -> FileKind:
     text = str(value).lower()
     if text in _DIR_TYPES:
         return "dir"
     if text in _FILE_TYPES:
         return "file"
+    if text in _BROKEN_LINK_TYPES:
+        return "broken_link"
+    if text == "unreadable":
+        return "unreadable"
     return "other"
 
 

@@ -68,14 +68,17 @@ from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
 from clio_relay.surface import (
     callers,
+    describing,
     exec_plan,
     held_services,
     install_op,
     installing,
     interrupted,
+    last_known,
     queue_switch,
     same_run,
     steps_view,
+    submitted_jobs,
 )
 from clio_relay.surface import confirm as confirm_card
 from clio_relay.surface import plan_card as job_plan
@@ -119,6 +122,20 @@ def _job_name(adapter: BaseAdapter[Any], operation_id: str) -> str | None:
         return None
     name = namer(operation_id)
     return name if isinstance(name, str) else None
+
+
+async def _sign_in_needed(adapter: BaseAdapter[Any]) -> object | None:
+    """``adapter``'s sign-in, or a stand-in while relay reconnects the site by itself.
+
+    A site relay is bringing back needs no sign-in yet, nor is it signed in: a sign-in
+    ask on it stays pending until it answers or only a person can bring it back.
+    """
+    try:
+        return await adapter.sign_in_needed()
+    except Refusal as refusal:
+        if refusal.data.get("reconnecting"):
+            return refusal
+        raise
 
 
 class RelayService:
@@ -480,6 +497,26 @@ class RelayService:
                 raise Refusal(
                     RefusalReason.ASK_NOT_FOUND, f"there is no ask {ask_id!r}", ask_id=ask_id
                 )
+            if (
+                ask.kind == "url"
+                and ask.binding.get("mode") in ("askpass", "prompt")
+                and isinstance(content, dict)
+                and content.get("prompt_id")
+            ):
+                prompt_id = str(content["prompt_id"])
+                provider: Any = self.ask_provider
+                runner: Any = getattr(provider, "runner", None)
+                signins: Any = getattr(provider, "signins", None)
+                if runner is not None and signins is not None:
+                    if action == "accept":
+                        if "confirm" in content:
+                            val: str | None = "yes" if content["confirm"] else None
+                        else:
+                            val = str(content.get("answer") or "")
+                        runner.submit(signins.prompt(ask, prompt_id, val)).result(timeout=10)
+                    else:
+                        runner.submit(signins.prompt(ask, prompt_id, None)).result(timeout=10)
+                    return ask
             said = {"comment": comment} if comment else {}
             if action == "accept":
                 state = "accepted" if ask.kind != "approve" or said_yes(content) else "declined"
@@ -523,12 +560,12 @@ class RelayService:
     async def _signed_in(self, ask: Ask, record: OperationRecord) -> bool:
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is None:
+        if await _sign_in_needed(adapter) is None:
             return True
         if not await self.ask_provider.satisfied(ask):
             return False
         await adapter.sign_in_done(ask.answer or {})
-        return await adapter.sign_in_needed() is None
+        return await _sign_in_needed(adapter) is None
 
     async def _signed_in_elsewhere(self, ask: Ask, record: OperationRecord) -> bool:
         """Close a pending sign-in ask the person finished outside relay's page.
@@ -538,7 +575,7 @@ class RelayService:
         """
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is not None:
+        if await _sign_in_needed(adapter) is not None:
             return False
         with self.asks.locked(ask.ask_id):
             stored = self.asks.get(ask.ask_id)
@@ -573,6 +610,7 @@ class RelayService:
                         declines.not_done(record),
                         ask_id=ask.ask_id,
                         operation_id=operation_id,
+                        answer=ask.answer,
                     ),
                 )
                 return self.withdraw(ended, by="decline")
@@ -777,6 +815,11 @@ class RelayService:
 
     async def refresh(self, operation_id: str) -> OperationRecord:
         """Observe an operation's job and record what changed."""
+        return await describing.coalesced_refresh(
+            self, operation_id, lambda: self._refresh_once(operation_id)
+        )
+
+    async def _refresh_once(self, operation_id: str) -> OperationRecord:
         record = self.operation(operation_id)
         if record.state.final or not self.acts_on(record):
             return record
@@ -838,8 +881,7 @@ class RelayService:
         except Exception as exc:
             # One failed look is not the job's end; it stays open and says why.
             logger.warning("observing %s", operation_id, exc_info=True)
-            reason = exc.message if isinstance(exc, Refusal) else f"{type(exc).__name__}: {exc}"
-            return self.observation_failed(operation_id, reason, "job")
+            return self.observation_failed(operation_id, exc, "job", adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status)
         return await queue_switch.consider(self, operation_id, adapter, handle, "job")
@@ -878,25 +920,39 @@ class RelayService:
             ):
                 return self.finish(operation_id, OperationState.FAILED, refusal)
             logger.warning("observing service %s: %s", operation_id, refusal.message)
-            return self.observation_failed(operation_id, refusal.message)
+            return self.observation_failed(operation_id, refusal, adapter=adapter)
         except Exception as exc:
             # One failed look is not the service's end; it stays open and says why.
             logger.warning("observing service %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, f"{type(exc).__name__}: {exc}")
+            return self.observation_failed(operation_id, exc, adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status, endpoint)
         return await queue_switch.consider(self, operation_id, adapter, record.handle, "job")
 
     def observation_failed(
-        self, operation_id: str, error: str, what: str = "service"
+        self,
+        operation_id: str,
+        error: Exception | str,
+        what: str = "service",
+        *,
+        adapter: object = None,
     ) -> OperationRecord:
+        """Record a failed look: the job stays as relay last saw it, marked last known.
+
+        The site's link is recorded as it stands now, so the card never shows a link
+        an earlier look saw up.
+        """
+        reason, why = last_known.failure(error)
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
             if not record.state.final:
                 result = dict(record.result or {})
-                result["message"] = f"relay could not observe the {what}: {error}"
-                result["observation_failed_at"] = utc_now().isoformat()
-                result.setdefault(OBSERVATION_FAILING_SINCE, result["observation_failed_at"])
+                result["message"] = f"The {what} could not be observed: {why}"
+                result[last_known.FAILED_AT] = utc_now().isoformat()
+                result.setdefault(OBSERVATION_FAILING_SINCE, result[last_known.FAILED_AT])
+                result[last_known.REASON] = reason
+                result[last_known.WHY] = why
+                last_known.keep_site_link(result, adapter, error)
                 record.result = result
                 self.operations.put(operation_id, record)
             return record
@@ -930,14 +986,27 @@ class RelayService:
         if status.state.final:
             # MPI, srun and the app name the failing node and say why on stderr only.
             logs = await log_windows(adapter, status)
+            if status.ended_at is None and (cancelled_at := endings.slurm_cancelled_at(logs)):
+                status = status.model_copy(update={"ended_at": cancelled_at})
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
             if record.state.final:
                 return record
             result = dict(record.result or {})
             recorded = cast(dict[str, Any] | None, result.get("progress"))
+            plan_limit = cast(dict[str, Any], result.get("plan") or {}).get("time_limit_s")
+            spec_attrs = cast(dict[str, Any], (record.spec or {}).get("attributes") or {})
+            limit_s = (
+                float(plan_limit)
+                if isinstance(plan_limit, int | float)
+                else float(spec_attrs["duration"])
+                if isinstance(spec_attrs.get("duration"), int | float)
+                else None
+            )
             end = (
-                endings.ending(status, result.get("end_request"), recorded)
+                endings.ending(
+                    status, result.get("end_request"), recorded, logs, time_limit_s=limit_s
+                )
                 if status.state.final
                 else None
             )
@@ -952,13 +1021,14 @@ class RelayService:
                 result.pop("failed_step", None)
             state = _END_TO_OPERATION[end["how"]] if end else _JOB_TO_OPERATION[status.state]
             record.move(state, end["sentence"] if end else status.message)
-            record.exit_code = status.exit_code
+            record.exit_code = None if end and end["how"] == "time_limit" else status.exit_code
             status = marked_status(record, status)
             record.outputs = status.outputs
             result["observed_at"] = status.observed_at.isoformat()
-            result["native_state"] = status.native_state
-            result.pop("observation_failed_at", None)
-            result.pop(OBSERVATION_FAILING_SINCE, None)
+            status.put_states(result)
+            for key in last_known.KEYS:
+                result.pop(key, None)
+            last_known.keep_site_link(result, adapter)
             if status.progress is not None:
                 result["progress"] = status.progress.model_dump(mode="json")
             if status.control is not None:
@@ -980,7 +1050,7 @@ class RelayService:
                 # An install job's logs, kept before the run, stay beside the run's own.
                 result["logs"] = {**(result.get("logs") or {}), **logs}
             kept = ("issues", "site_facts", "service_error", "components", "outcomes")
-            for key in (*kept, "started_at", "bound_ended_at"):
+            for key in (*kept, "started_at", "ended_at", "bound_ended_at"):
                 result.pop(key, None)
                 if getattr(status, key):
                     result[key] = status.model_dump(mode="json", include={key})[key]
@@ -1040,6 +1110,7 @@ class RelayService:
             adapter = self.adapter_named(self.site(record.site), record.adapter)
             status = await adapter.cancel(install)
             if status.state.final:
+                submitted_jobs.keep_end(self, operation_id, install, status)
                 return self.finish(operation_id, OperationState.CANCELLED, None)
             return await installing.refresh_install(self, operation_id, adapter, install)
         if not started:
@@ -1048,6 +1119,10 @@ class RelayService:
             return self.finish(operation_id, OperationState.CANCELLED, None)
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
+        if record.kind != "serve" and record.handle is not None:
+            current = await adapter.status(record.handle)
+            if current.state.final:
+                return await self._apply(operation_id, adapter, current)
         if record.kind == "serve" or record.handle is not None:
             self._request_end(operation_id, "cancel")
         if record.kind == "serve":
@@ -1137,6 +1212,8 @@ class RelayService:
         finally:
             if approved is not None:
                 exec_plan.used(self, approved)
+            if not read_only:
+                describing.invalidate_site(self, site.id)
         shown = result.model_dump(mode="json")
         shown["argv"] = list(command)
         if light:
@@ -1158,6 +1235,9 @@ class RelayService:
             "site": record.site,
             "adapter": record.adapter,
             "state": record.state.value,
+            # Set when relay's latest look failed: the state, progress and endpoint are
+            # as relay last saw them, not current.
+            "last_known": None if record.state.final else last_known.last_known(record.result),
             "native_id": record.handle.native_id if record.handle else None,
             "exit_code": record.exit_code,
             "outputs": [item.model_dump(mode="json") for item in record.outputs],

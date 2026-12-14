@@ -18,7 +18,7 @@ import base64
 import json
 import logging
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 
@@ -77,7 +77,7 @@ class UserConfigKeys(BaseModel):
 
 
 class StartConfig(BaseModel):
-    """How relay starts the person's own endpoint when it is offline."""
+    """How the person's own endpoint is started when it is offline."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -131,13 +131,14 @@ class GlobusConfig(BaseModel):
         default="/~/", description="Directory on the collection that relative paths start from"
     )
     local_collection: str | None = Field(
-        default=None, pattern=UUID_PATTERN, description="A collection on relay's own machine"
+        default=None, pattern=UUID_PATTERN, description="A collection on this computer"
     )
     local_path: str | None = Field(
         default=None, description="Path of local_dir as that collection shows it"
     )
     local_dir: str | None = Field(
-        default=None, description="Directory on relay's machine that the local collection shares"
+        default=None,
+        description="Directory on this computer that the local collection shares",
     )
     start: StartConfig | None = Field(
         default=None, description="Start the person's own endpoint when it is offline"
@@ -224,7 +225,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
     def _sign_in(self, state: str) -> SignInNeed:
         return SignInNeed(
             provider="globus",
-            message="Sign in to Globus so relay can use the site's Compute endpoint and collection",
+            message="Sign in to Globus to use the site's Compute endpoint and collection",
             reason="your earlier Globus sign-in has expired" if state == "expired" else None,
         )
 
@@ -424,6 +425,12 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
             for item in cast(list[dict[str, Any]], result.get("outputs") or [])
         ]
         exit_code = result.get("exit_code")
+        ended_raw = result.get("ended_at")
+        ended_at = (
+            datetime.fromtimestamp(ended_raw, tz=UTC)
+            if isinstance(ended_raw, int | float) and not isinstance(ended_raw, bool)
+            else None
+        )
         message = result.get("message")
         if state == JobState.FAILED and not message:
             message = quoted(str(result.get("stderr_tail") or "")) or None
@@ -432,6 +439,7 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
             exit_code=exit_code if isinstance(exit_code, int) else None,
             native_state=raw_state or info.status,
             message=str(message) if message else None,
+            ended_at=ended_at if state.final else None,
             outputs=outputs,
         )
 

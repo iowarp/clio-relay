@@ -2,7 +2,7 @@
 
 The add dialog keeps its draft in the page's state, so a re-render shows what
 the person picked. Test tries the endpoint the draft stands for without saving
-it; Save endpoint adds it only when the last test passed on that same draft.
+it; Save site adds it only when the last test passed on that same draft.
 Adding and removing raise a toast with Undo, and a removed endpoint stays
 offered in the Saved tab.
 """
@@ -15,6 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from clio_relay import catalog
+from clio_relay.adapters.worker.config import save_rendezvous_token
 from clio_relay.identity.probe import try_site
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
@@ -29,6 +30,7 @@ from clio_relay.surface.a2ui.newsite import (
     SSH_REACHED,
     Built,
     build,
+    catalog_matches,
     draft_key,
     own_alias,
     reaches,
@@ -43,6 +45,7 @@ from clio_relay.surface.a2ui.surfaces import (
     HOST_SIGN_IN,
     REMOVED_KEPT,
     SIGN_IN_DIALOG,
+    SIGN_IN_PATH,
     SITES_SURFACE,
     UNDO,
     UNDO_SUBJECT,
@@ -59,11 +62,37 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TEST_TIMEOUT_S = 90.0
-"""How long Test waits for an endpoint to answer before it calls it unreachable."""
-_DRAFT_KEYS = ("tab", "site", "saved", "savedProtocol", "protocol", "ownProtocol", "own", "config")
+"""How long Test waits for a site to answer before it calls it unreachable."""
+_DRAFT_KEYS = (
+    "tab",
+    "site",
+    "saved",
+    "savedProtocol",
+    "protocol",
+    "ownProtocol",
+    "own",
+    "config",
+)
 _PICKED = {"site", "saved", "protocol", "ownProtocol"}
-DIALOG_PATHS = ("/dialogs", "/add")
+DIALOG_PATHS = ("/dialogs", "/add", SIGN_IN_PATH, "/sshConfig")
 """The page's dialog data, sent again after every action since a component update has none."""
+
+
+def extract_worker_token(adapter: str, config: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Remove a pasted rendezvous token from a worker config before storing ``sites.yaml``."""
+    if adapter != "worker":
+        return config, None
+    rendezvous = as_dict(config.get("rendezvous"))
+    if not rendezvous:
+        return config, None
+    raw = rendezvous.get("token")
+    if not isinstance(raw, str) or not raw.strip():
+        if "token" not in rendezvous:
+            return config, None
+        clean = {k: v for k, v in rendezvous.items() if k != "token"}
+        return {**config, "rendezvous": clean}, None
+    clean = {k: v for k, v in rendezvous.items() if k != "token"}
+    return {**config, "rendezvous": clean}, raw.strip()
 
 
 def _outcome(ok: bool, toast: dict[str, Any] | None = None) -> Outcome:
@@ -95,11 +124,14 @@ class DialogActions:
     def _set_defaults(self, values: dict[str, Any]) -> Outcome:
         raise NotImplementedError
 
-    def _taken(self) -> list[str]:
+    def _saved_sites(self) -> list[SiteEntry]:
         try:
-            return [site.id for site in self.service.sites.list()]
+            return list(self.service.sites.list())
         except Refusal:
             return []
+
+    def _taken(self) -> list[str]:
+        return [site.id for site in self._saved_sites()]
 
     def dialog_inputs(self) -> DialogInputs:
         """Return what the dialogs list: the catalog's sites and the Saved tab's computers."""
@@ -108,7 +140,12 @@ class DialogActions:
         except Refusal as refusal:
             logger.warning("reading the catalog for the add dialog: %s", refusal.message)
             sites = []
-        return DialogInputs(sites=sites, saved=saved_items(self.state.removed, self._taken()))
+        saved_sites = self._saved_sites()
+        return DialogInputs(
+            sites=sites,
+            saved=saved_items(self.state.removed, [site.id for site in saved_sites]),
+            added=catalog_matches(sites, saved_sites),
+        )
 
     def toast(
         self, message: str, tone: str = "positive", undo: dict[str, Any] | None = None
@@ -125,9 +162,21 @@ class DialogActions:
 
     # Opening and closing
 
-    async def open_dialog(self, subject: str, _values: dict[str, Any]) -> Outcome:
+    async def open_dialog(self, subject: str, values: dict[str, Any]) -> Outcome:
         if subject == ADD_SUBJECT:
-            if self.state.dialog != ADD_DIALOG:
+            picked = first(values.get("value"))
+            if picked:
+                item = next(
+                    (entry for entry in self.dialog_inputs().saved if entry.key == picked), None
+                )
+                self.state.add = {
+                    "draft": {
+                        "tab": SAVED_TAB,
+                        "saved": picked,
+                        "savedProtocol": item.adapter if item is not None else "",
+                    }
+                }
+            elif self.state.dialog != ADD_DIALOG:
                 self.state.add = {}
             self.state.dialog = ADD_DIALOG
             self.state.errors.pop(ADD_DIALOG, None)
@@ -164,6 +213,18 @@ class DialogActions:
 
     async def pick(self, _subject: str, values: dict[str, Any]) -> Outcome:
         column = str(values.get("column") or "")
+        if column.startswith("config:"):
+            parts = column.split(":", 2)
+            if len(parts) != 3 or not parts[1] or not parts[2]:
+                return _outcome(False)
+            _, adapter, field_key = parts
+            draft = self._set_draft(values)
+            configs = as_dict(draft.get("config"))
+            current = as_dict(configs.get(adapter))
+            draft["config"] = configs | {adapter: current | {field_key: first(values.get("value"))}}
+            self._forget_test()
+            self.state.errors.pop(ADD_DIALOG, None)
+            return _outcome(True)
         if column not in _PICKED:
             return _outcome(False)
         draft = self._set_draft(values)
@@ -199,16 +260,29 @@ class DialogActions:
             return []
 
     def _prefill_alias(self, draft: dict[str, Any]) -> None:
-        """Fill the chosen protocol's ssh host with the person's own alias for the site."""
+        """Fill the chosen protocol's ssh host with a host already entered or the person's alias."""
         protocol = str(draft.get("protocol") or "")
         if protocol not in SSH_REACHED:
             return
-        found = {site.id: site for site in self.dialog_inputs().sites}
-        group = found.get(str(draft.get("site") or ""))
-        alias = own_alias(group.address if group is not None else None)
         configs = as_dict(draft.get("config"))
         current = as_dict(configs.get(protocol))
-        if alias and not current.get("ssh_profile"):
+        if current.get("ssh_profile"):
+            return
+        entered = next(
+            (
+                str(as_dict(configs.get(other)).get("ssh_profile") or "").strip()
+                for other in SSH_REACHED
+                if other != protocol
+            ),
+            "",
+        )
+        found = {site.id: site for site in self.dialog_inputs().sites}
+        group = found.get(str(draft.get("site") or ""))
+        alias = entered or own_alias(
+            group.address if group is not None else None,
+            names=(group.id, group.name) if group is not None else (),
+        )
+        if alias:
             draft["config"] = configs | {protocol: current | {"ssh_profile": alias}}
 
     async def back(self, _subject: str, values: dict[str, Any]) -> Outcome:
@@ -240,7 +314,7 @@ class DialogActions:
         started = time.monotonic()
         try:
             state, detail, info = await asyncio.wait_for(
-                try_site(entry, self.service.paths), TEST_TIMEOUT_S
+                try_site(entry, self.service.paths, once=True), TEST_TIMEOUT_S
             )
         except TimeoutError:
             state, detail, info = "unreachable", None, None
@@ -277,7 +351,7 @@ class DialogActions:
         elif state == "missing_allocation":
             test["line"] = _("Reached {site}, but this account has no allocation", site=built.title)
         elif state == "not_configured":
-            test["line"] = _("Relay cannot use these {protocol} settings", protocol=protocol)
+            test["line"] = _("Cannot use these {protocol} settings", protocol=protocol)
             if detail:
                 test["detail"] = sentence(detail)
         else:
@@ -301,21 +375,35 @@ class DialogActions:
         if built.entry is None:
             self.state.errors[ADD_DIALOG] = built.errors
             return _outcome(False)
+        entry = built.entry
+        clean_config, pasted_token = extract_worker_token(entry.adapter, entry.config)
+        clean_alts: dict[str, dict[str, Any]] = {}
+        for alt_name, alt_cfg in entry.alternatives.items():
+            cleaned, alt_token = extract_worker_token(alt_name, alt_cfg)
+            clean_alts[alt_name] = cleaned
+            if alt_token and not pasted_token:
+                pasted_token = alt_token
+        if pasted_token is not None or clean_config is not entry.config:
+            entry = entry.model_copy(update={"config": clean_config, "alternatives": clean_alts})
         try:
-            added = self.service.sites.add(built.entry)
+            added = self.service.sites.add(entry)
         except Refusal as refusal:
             existing = str(refusal.data.get("existing") or "")
             if existing:
                 try:
-                    return await self._update_instead(self.service.sites.get(existing), built.entry)
+                    return await self._update_instead(
+                        self.service.sites.get(existing), entry, pasted_token
+                    )
                 except Refusal:
                     pass
             if refusal.reason is RefusalReason.SITE_EXISTS:
-                message = _("An endpoint named {id} exists", id=built.entry.id)
+                message = _("A site named {id} exists", id=entry.id)
             else:
                 message = sentence(refusal.message)
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: message}
             return _outcome(False)
+        if pasted_token:
+            save_rendezvous_token(self.service.paths.adapter_dir(added.id, "worker"), pasted_token)
         picked = str(draft.get("saved") or "")
         if draft.get("tab") == SAVED_TAB and picked.startswith(REMOVED):
             self._unremember(added.id)
@@ -330,7 +418,9 @@ class DialogActions:
         tone = "positive" if message == done else "warning"
         return _outcome(True, self.toast(message, tone, {"kind": "added", "id": added.id}))
 
-    async def _update_instead(self, dup: SiteEntry, entry: SiteEntry) -> Outcome:
+    async def _update_instead(
+        self, dup: SiteEntry, entry: SiteEntry, pasted_token: str | None = None
+    ) -> Outcome:
         """Offer to update ``dup``, which ``entry`` repeats; on the second Save, update it."""
         marked = as_dict(self.state.add.get("duplicate"))
         if marked.get("id") != dup.id:
@@ -344,6 +434,10 @@ class DialogActions:
         except Refusal as refusal:
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: sentence(refusal.message)}
             return _outcome(False)
+        if pasted_token:
+            save_rendezvous_token(
+                self.service.paths.adapter_dir(updated.id, "worker"), pasted_token
+            )
         self.state.add = {}
         self.state.errors.pop(ADD_DIALOG, None)
         self.state.dialog = ""

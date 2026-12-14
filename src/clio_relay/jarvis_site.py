@@ -29,13 +29,14 @@ from typing import Any, NamedTuple, cast
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
-JARVIS_PIN = "3daf51821ee7f96f25a4d4732855e71bc4f74e7e"
-"""The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: one graph per site)."""
+JARVIS_PIN = "9f03f04c4c99f91c955eacc8d6d7958ab198040d"
+"""The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: every ended scheduler
+job's ``metadata.scheduler_end`` carries the scheduler's own ``ended_at``)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "6a1e931e0a1341c024e3accdd28d7fa763ab257f"
-"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: a pvserver
-start that takes long is watched rather than cut off, and its end says why)."""
+CLIO_JARVIS_REF = "789a74359f2c6d1517ec4ea59636132a4cc68faa"
+"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: exit 0
+without a declared ``done_pattern`` records typed unfinished evidence and incomplete outputs)."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
 """The site's JARVIS state under the CLIO site home: config (pipelines), private and the
@@ -78,7 +79,7 @@ def refuse_builtin(name: str) -> None:
     if name.partition(".")[0] == JARVIS_BUILTIN:
         raise Refusal(
             RefusalReason.POLICY_REFUSED,
-            f"{name} is one of jarvis-cd's builtin packages, which relay does not run. Read "
+            f"{name} is one of jarvis-cd's builtin packages, which are not run here. Read "
             "it only as a reference, and use a clio-jarvis package for the application or "
             "write a generic one with the jarvis-package skill",
             package=name,
@@ -128,10 +129,10 @@ def root_sentence(site: str, unset: Unset) -> str:
     want = pin_words(unset.want)
     if unset.at:
         return (
-            f"{site} has JARVIS at {pin_words(unset.at)}, not at this relay's {want}; relay "
-            "sets its own up beside it and leaves that one as it is"
+            f"{site} has JARVIS at {pin_words(unset.at)}, not at the pinned {want}; one "
+            "is set up beside it and that one is left as it is"
         )
-    return f"{site} has no JARVIS root that relay set up; relay sets one up at {want}"
+    return f"{site} has no JARVIS root set up for these jobs; one is set up at {want}"
 
 
 INSTALL_FUNCTIONS = r"""relay_install() (
@@ -252,7 +253,7 @@ except ImportError:
     try:
         import tomli as tomllib
     except ImportError:
-        print("this Python has no tomllib, so relay checks no requirements of " + path,
+        print("this Python has no tomllib, so no requirements are checked of " + path,
               file=sys.stderr)
         sys.exit(0)
 with open(path, "rb") as f:
@@ -302,7 +303,7 @@ relay_requires() (
   home=$1 dir=$2 mode=$3 program=$4 named=$5
   [ -f "$dir/pyproject.toml" ] || exit 0
   py=$(relay_python "$home" "$program" "$named") || {
-    printf '%s\n' "relay finds no Python for $program, so it reads no requirements of $dir" >&2
+    printf '%s\n' "no Python found for $program, so no requirements of $dir are read" >&2
     exit 0
   }
   "$py" -c "$relay_requires_py" "$dir/pyproject.toml" "$mode"
@@ -314,14 +315,14 @@ relay_requirements() (
   if [ -n "$named" ]; then
     printf '%s %s %s\n' "the site's JARVIS $program lacks the Python requirements of" \
       "${dir##*/}: $(printf '%s' "$missing" | tr '\n' ' ')" \
-      "Install them there, or remove the site's jarvis setting so relay uses its own." >&2
+      "Install them there, or remove the site's jarvis setting to use the pinned one." >&2
     exit 1
   fi
   py=$(relay_python "$home" "$program" "$named")
   wanted=$(relay_requires "$home" "$dir" all "$program" "$named") || exit 1
   uv=$(command -v uv 2>/dev/null) || uv="$home/bin/uv"
   [ -x "$uv" ] || {
-    printf '%s\n' "relay has no uv to install ${dir##*/}'s requirements" >&2
+    printf '%s\n' "no uv to install ${dir##*/}'s requirements" >&2
     exit 1
   }
   old=$IFS
@@ -463,7 +464,7 @@ def parse_packages(text: str) -> list[dict[str, Any]] | Unset:
         raise Refusal(
             RefusalReason.UNREACHABLE,
             "the site's jarvis printed no document for `jarvis repo list +json`; "
-            "set the site up again so its jarvis-cd is at relay's pin",
+            "set the site up again so its jarvis-cd is at the pinned version",
         )
     described = _described(listing)
     for each in found:
@@ -496,7 +497,8 @@ def _described(text: str) -> dict[str, dict[str, Any]]:
         raise Refusal(
             RefusalReason.UNREACHABLE,
             f"the site's `jarvis repo list +json` document is {schema or 'not an object'!s}, "
-            "not jarvis.repos.v1; set the site up again so its jarvis-cd is at relay's pin",
+            "not jarvis.repos.v1; set the site up again so its jarvis-cd is at the "
+            "pinned version",
         )
     document = cast(dict[str, Any], document)
     found: dict[str, dict[str, Any]] = {}

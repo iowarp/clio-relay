@@ -195,6 +195,11 @@ async def _file_op(adapter: SiteAdapter, op: str, body: dict[str, Any]) -> Any:
         return await files.stage(_decode(body.get("data")))
     if op == "has":
         return await files.has(_text(body, "digest"))
+    if op == "sha256":
+        summer = cast(
+            "Callable[[str], Awaitable[str | None]] | None", getattr(files, "sha256", None)
+        )
+        return await summer(_text(body, "path")) if summer is not None else None
     raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"unknown file operation {op!r}")
 
 
@@ -210,7 +215,8 @@ def register_adapter_routes(
     @app.post(f"{prefix}/describe", dependencies=[auth_dependency])
     async def adapter_describe(body: dict[str, Any] = _BODY) -> dict[str, Any]:
         async def action() -> Any:
-            info = await _site_adapter(ctx, body).describe()
+            adapter = _site_adapter(ctx, body)
+            info = await (adapter.look() if body.get("look") is True else adapter.describe())
             return info.model_dump(mode="json")
 
         return await _answer(action)
@@ -280,6 +286,24 @@ def register_adapter_routes(
         async def action() -> Any:
             handle = _handle(body)
             await _job_adapter(ctx, body, handle).move_queue(handle, _text(body, "queue_name"))
+
+        return await _answer(action)
+
+    @app.post(f"{prefix}/plan-install", dependencies=[auth_dependency])
+    async def adapter_plan_install(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            try:
+                spec = JobSpec.model_validate(body.get("spec"))
+            except ValidationError as exc:
+                raise Refusal(RefusalReason.INVALID_SPEC, str(exc)) from exc
+            answers = body.get("answers")
+            if not isinstance(answers, dict):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "answers must be an object")
+            return await _site_adapter(ctx, body).plan_install(
+                spec,
+                operation_id=_text(body, "operation_id"),
+                answers=cast(dict[str, Any], answers),
+            )
 
         return await _answer(action)
 

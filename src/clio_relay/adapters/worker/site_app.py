@@ -42,6 +42,8 @@ class SiteSettings:
     port: int
     # Asks site-serve to exit; jobs run detached from it, so they keep running.
     on_shutdown: Callable[[], None] | None = field(default=None, compare=False)
+    owner_home: str = ""
+    replaced_codes: tuple[str, ...] = ()
 
 
 def site_app(settings: SiteSettings) -> FastAPI:
@@ -94,6 +96,8 @@ def site_app(settings: SiteSettings) -> FastAPI:
             "worker_protocol": WORKER_PROTOCOL,
             "relay_code": relay_code(),
             "relay_version": clio_relay.__version__,
+            "owner_home": settings.owner_home,
+            "replaced_codes": list(settings.replaced_codes),
             "execs_running": sum(
                 1
                 for entry in getattr(app.state, "running_execs", {}).values()

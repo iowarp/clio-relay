@@ -43,13 +43,14 @@ class SshHost:
     """Whether ssh reaches the host through a ``ProxyCommand``."""
 
 
-_READ = ("hostname", "user", "port", "identityfile", "proxyjump")
+_READ = ("hostname", "user", "port", "identityfile", "proxyjump", "proxycommand")
 
 
 def _host(alias: str, facts: dict[str, str]) -> SshHost:
     port = facts.get("port", "")
     key = facts.get("identityfile", "")
     jump = facts.get("proxyjump", "")
+    proxy = facts.get("proxycommand", "")
     return SshHost(
         alias=alias,
         hostname=facts.get("hostname"),
@@ -57,6 +58,7 @@ def _host(alias: str, facts: dict[str, str]) -> SshHost:
         port=int(port) if port.isdigit() else None,
         key=os.path.basename(key.replace("\\", "/")) or None,
         jump=None if not jump or jump.lower() == "none" else jump,
+        proxy=bool(proxy) and proxy.lower() != "none",
     )
 
 

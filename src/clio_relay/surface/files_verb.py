@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,7 +20,7 @@ from fastmcp.tools import InputRequiredToolResult, ToolResult
 from clio_relay import site_writes
 from clio_relay.adapters.hooks import Ask, ask_detail
 from clio_relay.jobs.file_rules import CHUNK_BYTES, part_path
-from clio_relay.jobs.handles import FileAccess
+from clio_relay.jobs.handles import FileAccess, FileEntry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.elicit import (
@@ -38,7 +39,7 @@ from clio_relay.surface.files_approval import (
     approve,
     used,
 )
-from clio_relay.surface.files_transfer import download, upload
+from clio_relay.surface.files_transfer import Progress, download, upload
 from clio_relay.surface.service import RelayService
 
 MAX_INLINE_BYTES = CHUNK_BYTES
@@ -90,13 +91,13 @@ class FilesArgs:
 
 
 async def files_call(
-    service: RelayService, site: str, args: FilesArgs
+    service: RelayService, site: str, args: FilesArgs, progress: Progress | None = None
 ) -> tuple[dict[str, Any], str]:
     """Do one files op and return its structured result and text. Refuses on error."""
     if args.path and args.path.startswith("relay://"):
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS,
-            "relay:// names a relay resource, not a file on the site; describe(site=...) "
+            "relay:// names an MCP resource, not a file on the site; describe(site=...) "
             "returns the site's guide as skill.text",
             path=args.path,
         )
@@ -107,7 +108,7 @@ async def files_call(
     replaced = await _replaces(access, args)
     deleting = await _deleting(service, site, access, args)
     try:
-        structured, text = await _dispatch(access, args)
+        structured, text = await _dispatch(access, args, progress)
     except Exception:
         if args.op == "upload" and args.path:
             await _left_part(service, site, access, args.path)
@@ -201,13 +202,22 @@ async def _approved(
     return await approve(service, entry, args.op, args.path, action, recursive=args.recursive)
 
 
-async def _dispatch(access: FileAccess, args: FilesArgs) -> tuple[dict[str, Any], str]:
+def _list_line(item: FileEntry) -> str:
+    line = f"{item.kind[0]} {item.size or 0:>12} {item.path}"
+    if item.kind in ("broken_link", "unreadable"):
+        return f"{line} ({item.kind.replace('_', ' ')})"
+    return line
+
+
+async def _dispatch(
+    access: FileAccess, args: FilesArgs, progress: Progress | None = None
+) -> tuple[dict[str, Any], str]:
     op, path, offset = args.op, args.path, args.offset
     structured: dict[str, Any]
     if op == "list":
         listing = await access.list(path or "")
         structured = {"entries": [item.model_dump(mode="json") for item in listing]}
-        text = "\n".join(f"{item.kind[0]} {item.size or 0:>12} {item.path}" for item in listing)
+        text = "\n".join(_list_line(item) for item in listing)
     elif op == "stat":
         stat = await access.stat(_need(path, "path"))
         structured = stat.model_dump(mode="json")
@@ -245,7 +255,7 @@ async def _dispatch(access: FileAccess, args: FilesArgs) -> tuple[dict[str, Any]
         structured = {"sha256": staged, "size": len(data)}
         text = f"staged {len(data)} bytes as {staged}"
     elif op in {"upload", "download"}:
-        return await _transfer(access, args)
+        return await _transfer(access, args, progress)
     elif op == "delete":
         target = _need(path, "path")
         await access.delete(target, recursive=args.recursive)
@@ -258,16 +268,49 @@ async def _dispatch(access: FileAccess, args: FilesArgs) -> tuple[dict[str, Any]
     return structured, text
 
 
-async def _transfer(access: FileAccess, args: FilesArgs) -> tuple[dict[str, Any], str]:
+async def _transfer(
+    access: FileAccess, args: FilesArgs, progress: Progress | None = None
+) -> tuple[dict[str, Any], str]:
     path = _need(args.path, "path")
     if args.op == "upload":
-        moved = await upload(access, args.local_path, path, overwrite=args.overwrite)
+        moved = await upload(
+            access, args.local_path, path, overwrite=args.overwrite, progress=progress
+        )
         text = f"uploaded {moved['local_path']} to {moved['path']}"
     else:
-        moved = await download(access, path, args.local_path, overwrite=args.overwrite)
+        moved = await download(
+            access, path, args.local_path, overwrite=args.overwrite, progress=progress
+        )
         text = f"downloaded {moved['path']} to {moved['local_path']}"
+        if moved.get("resumed_at"):
+            text += f", resumed at byte {moved['resumed_at']}"
     text += f": {moved['size']} bytes, SHA-256 {moved['sha256']} (checked: {moved['verified']})"
     return moved, text
+
+
+_PROGRESS_EVERY_S = 5.0
+
+
+def _moved(ctx: Context) -> Progress:
+    """Report a transfer's bytes as MCP progress, at most every few seconds.
+
+    A client that sent a progress token shows how far a long upload or
+    download got; a report that cannot be sent never stops the transfer.
+    """
+    last = [0.0]
+
+    async def report(done: int, total: int | None) -> None:
+        now = time.monotonic()
+        if now - last[0] < _PROGRESS_EVERY_S and done != total:
+            return
+        last[0] = now
+        of = f" of {total / 1_048_576:.1f} MiB" if total else ""
+        try:
+            await ctx.report_progress(done, total, message=f"{done / 1_048_576:.1f}{of} moved")
+        except Exception:  # noqa: BLE001 - progress is a courtesy to the client
+            logger.debug("files progress was not sent", exc_info=True)
+
+    return report
 
 
 async def files_tool(
@@ -278,7 +321,7 @@ async def files_tool(
         if ctx.request_state and ctx.input_responses is not None:
             _answer(service, site, args, ctx.request_state, ctx.input_responses)
         try:
-            structured, text = await files_call(service, site, args)
+            structured, text = await files_call(service, site, args, _moved(ctx))
         except NeedsPerson as waiting:
             ask = waiting.ask
             if "form" not in elicitation_modes(ctx):
@@ -290,7 +333,7 @@ async def files_tool(
             said = await elicit_inline(ctx, ask, pages)
             answer_response(service, ask.ask_id, said, by="elicitation")
             try:
-                structured, text = await files_call(service, site, args)
+                structured, text = await files_call(service, site, args, _moved(ctx))
             except NeedsPerson as still:
                 return _needs_person(service, still.ask)
     except Refusal as refusal:
@@ -317,8 +360,8 @@ def _answer(
 def _needs_person(service: RelayService, ask: Ask) -> ToolResult:
     refusal = Refusal(
         RefusalReason.NEEDS_APPROVAL,
-        "the site is guarded, so relay asks the person before it deletes or replaces "
-        "a file. Open the page, or run `clio-relay asks answer`, then call files "
+        "the site is guarded, so deleting or replacing a file needs the person's "
+        "approval. Open the page, or run `clio-relay asks answer`, then call files "
         "again with the same arguments",
         ask_id=ask.ask_id,
         asks=[

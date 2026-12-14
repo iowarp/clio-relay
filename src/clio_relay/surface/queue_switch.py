@@ -20,12 +20,13 @@ withdraws it.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from collections.abc import Mapping
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from clio_relay.adapters.base import BaseAdapter
 from clio_relay.adapters.hooks import ChoiceOption
-from clio_relay.jobs.handles import JobHandle
+from clio_relay.jobs.handles import JobHandle, utc_now
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal
 from clio_relay.jobs.spec import JobSpec
@@ -140,7 +141,7 @@ async def consider(
     if record.state != OperationState.QUEUED or handle is None or not can_move(adapter):
         return record
     facts = cast(dict[str, Any], (record.result or {}).get("queue") or {})
-    starts_in = facts.get("starts_in_s")
+    starts_in = _starts_in_s(facts)
     partition = facts.get("partition")
     reason = str(facts.get("reason") or "")
     if not isinstance(starts_in, int) or not isinstance(partition, str):
@@ -183,7 +184,7 @@ async def consider(
                 description=(
                     "Has room now"
                     + (f" ({_room(item)})" if _room(item) else "")
-                    + "; the same job keeps its place in relay and starts when "
+                    + "; the same job keeps its place here and starts when "
                     f"{item['partition']} runs it, under that partition's limits."
                 ),
             )
@@ -204,7 +205,7 @@ async def consider(
         f"{f'It needs {needs} node{_s(needs)}. ' if isinstance(needs, int) else ''}{names} "
         f"{'has' if len(fitting) == 1 else 'have'} room for it now. Keep job "
         f"{handle.native_id} waiting in {partition}, or move it to {there}? Moving keeps "
-        "the job and its place in relay; it starts when that partition runs it."
+        "the job and its place here; it starts when that partition runs it."
     )
     ask = await service.ask_provider.choose(
         site=site,
@@ -261,7 +262,7 @@ async def advance(
     site = service.site(record.site)
     adapter = service.adapter_named(site, record.adapter)
     if handle is None:
-        _resume(service, operation_id, "the job relay asked about is gone", stage="gone")
+        _resume(service, operation_id, "the job the question was about is gone", stage="gone")
         return await service.refresh(operation_id)
     if ask is None or ask.state == "pending":
         try:
@@ -305,3 +306,19 @@ async def advance(
         queue_name=target,
     )
     return await service.refresh(operation_id)
+
+
+def _starts_in_s(facts: Mapping[str, Any]) -> int | None:
+    """Return how many seconds until the scheduler expects the job to start."""
+    raw = facts.get("starts_in_s")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    estimated = facts.get("estimated_start")
+    if not isinstance(estimated, str) or not estimated:
+        return None
+    try:
+        target = datetime.fromisoformat(estimated)
+    except ValueError:
+        return None
+    now = utc_now() if target.tzinfo is not None else datetime.now()
+    return max(0, int((target - now).total_seconds()))

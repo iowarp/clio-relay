@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from clio_relay.adapters.charge import Charge
 from clio_relay.jarvis_report import (
     applied_decisions,
     build_facts,
@@ -17,6 +18,7 @@ from clio_relay.jarvis_report import (
     install_summary,
     site_copy_facts,
 )
+from clio_relay.surface.guarding import cost_text
 
 
 def install_message(
@@ -28,15 +30,19 @@ def install_message(
     walltime: str | None = None,
     run: bool = True,
     settings: Sequence[tuple[str, str]] = (),
+    plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
 ) -> str:
     """Return the approval question for installing the package's software on the site.
 
-    ``walltime`` is the install job's, when the adapter reported it; ``run`` is
-    False for an install ahead of any run, which launches nothing after it. The choices
-    JARVIS replays from its decisions record (:func:`applied_decisions`) are
-    named, so the person sees what is reused without being asked again.
-    ``settings`` are the job's install settings, ``(JARVIS's question, value)``,
-    which JARVIS records for the site with this install.
+    ``walltime`` is the install job's, when the adapter reported it; ``plan`` is
+    JARVIS's planned install job (partition, nodes, cores, walltime, and whether
+    the build time estimate is known). ``run`` is False for an install ahead of
+    any run, which launches nothing after it. The choices JARVIS replays from its
+    decisions record (:func:`applied_decisions`) are named, so the person sees
+    what is reused without being asked again. ``settings`` are the job's install
+    settings, ``(JARVIS's question, value)``, which JARVIS records for the site
+    with this install.
     """
     return _install_message(
         report,
@@ -46,6 +52,8 @@ def install_message(
         walltime=walltime,
         run=run,
         given=_settings_line(settings, site=site),
+        plan=plan,
+        charge=charge,
     )
 
 
@@ -54,6 +62,89 @@ def _settings_line(settings: Sequence[tuple[str, str]], *, site: str) -> str:
         return ""
     named = "; ".join(f"{question} {value}" for question, value in settings)
     return f"With the install setting(s) the agent gives, which JARVIS records for {site}: {named}."
+
+
+def _plan_job_phrase(
+    plan: Mapping[str, Any] | None,
+    walltime: str | None,
+    *,
+    kind: str = "a build job",
+    charge: Charge | None = None,
+) -> str:
+    """Describe JARVIS's planned install or check job using the shared spend wording."""
+    raw_install_job = plan.get("install_job") if plan else None
+    install_job: Mapping[str, Any] = (
+        cast(Mapping[str, Any], raw_install_job) if isinstance(raw_install_job, Mapping) else {}
+    )
+    partition = (
+        install_job.get("partition")
+        or (plan.get("partition") if plan else None)
+        or (charge.queue if charge is not None else None)
+    )
+    cost = cost_text(charge) if charge is not None else None
+    if cost is not None:
+        where = f" on {partition}" if isinstance(partition, str) and partition else ""
+        return f"{kind}{where} for {cost}"
+    if not plan:
+        return f"{kind} of up to {walltime}" if walltime else kind
+    bits: list[str] = []
+    nodes = install_job.get("nodes") or plan.get("nodes")
+    exclusive = install_job.get("exclusive") is True
+    if exclusive:
+        n = nodes if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 0 else 1
+        bits.append("1 whole node" if n == 1 else f"{n} whole nodes")
+    else:
+        cores = install_job.get("cpus_per_task") or install_job.get("ntasks")
+        if isinstance(cores, int) and not isinstance(cores, bool) and cores > 0:
+            bits.append(f"{cores} core" if cores == 1 else f"{cores} cores")
+        if isinstance(nodes, int) and not isinstance(nodes, bool) and nodes > 1:
+            bits.append(f"{nodes} nodes")
+        elif not bits and isinstance(nodes, int) and not isinstance(nodes, bool) and nodes == 1:
+            bits.append("1 node")
+    if isinstance(partition, str) and partition:
+        bits.append(f"on {partition}")
+    time_text = install_job.get("time") or plan.get("time") or walltime
+    if isinstance(time_text, str) and time_text:
+        bits.append(f"up to {time_text}")
+    return f"{kind} ({', '.join(bits)})" if bits else kind
+
+
+def check_message(
+    *,
+    site: str,
+    package: str,
+    walltime: str | None = None,
+    run: bool = True,
+    plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
+) -> str:
+    """Return the approval question for submitting a JARVIS dependency check job."""
+    job = _plan_job_phrase(plan, walltime, kind="a dependency check job", charge=charge)
+    after = f"before {package} runs" if run else f"for {package} (nothing runs after it)"
+    return (
+        f"JARVIS has no recorded software check for {package} on {site} yet. "
+        f"It runs {job} {after} that builds nothing; if software is missing, the build "
+        f"follows as its own job on one whole node with its own approval ask. "
+        f"Submit the dependency check job on {site}?"
+    )
+
+
+def check_meanings(
+    *, site: str, package: str, run: bool = True, charge: Charge | None = None
+) -> tuple[str, str, str]:
+    """Return the dependency-check approval's title and what Approve and Decline each do."""
+    then = f", then continues with {package}." if run else "; nothing runs after it."
+    stops = f" and {package} does not run." if run else "."
+    cost = cost_text(charge) if charge is not None else None
+    using = f" ({cost})" if cost else ""
+    return (
+        f"Dependency check for {package} on {site}",
+        (
+            f"JARVIS submits a dependency check job on {site}{using} (builds nothing; "
+            f"any build follows as its own job with its own ask){then}"
+        ),
+        f"No job is submitted on {site}{stops}",
+    )
 
 
 def _install_message(
@@ -65,6 +156,8 @@ def _install_message(
     walltime: str | None,
     run: bool,
     given: str,
+    plan: Mapping[str, Any] | None = None,
+    charge: Charge | None = None,
 ) -> str:
     summary = install_summary(report, names)
     applied = applied_decisions(report)
@@ -103,16 +196,32 @@ def _install_message(
         parts.append(f"JARVIS has {asked} question(s) for you after this.")
     if reuse:
         parts.append(reuse.strip())
-    job = f"an install job of up to {walltime}" if walltime else "an install job"
+    job = _plan_job_phrase(plan, walltime, charge=charge)
     parts.append(_where_built(report, site=site, job=job, last=last))
-    if _build_choice(report) != "login_limited" and any(
+    raw_install_job = plan.get("install_job") if plan else None
+    install_job: Mapping[str, Any] = (
+        cast(Mapping[str, Any], raw_install_job) if isinstance(raw_install_job, Mapping) else {}
+    )
+    raw_estimate = install_job.get("time_estimate")
+    estimate: Mapping[str, Any] = (
+        cast(Mapping[str, Any], raw_estimate) if isinstance(raw_estimate, Mapping) else {}
+    )
+    unmeasured = estimate.get("measured") is False or any(
         item.get("measured") is False for item in found
-    ):
-        parts.append(
-            f"JARVIS has not timed every part of this build on {site}, so its job asks for "
-            "the partition's longest time; the build may take more than one job, and each "
-            "job keeps what it built, so installing again builds only the rest."
-        )
+    )
+    if _build_choice(report) != "login_limited" and unmeasured:
+        if plan and isinstance(plan.get("time"), str) and estimate.get("source") != "partition_max":
+            parts.append(
+                f"The build time estimate on {site} is unknown, so the job uses the "
+                f"requested {plan['time']} time limit; each job keeps what it built, "
+                "so installing again builds only the rest."
+            )
+        else:
+            parts.append(
+                f"JARVIS has not timed every part of this build on {site}, so its job asks for "
+                "the partition's longest time; the build may take more than one job, and each "
+                "job keeps what it built, so installing again builds only the rest."
+            )
     parts.append(f"Install the software {package} needs on {site}?")
     return " ".join(parts)
 
@@ -205,6 +314,7 @@ def install_meanings(
     package: str,
     names: Mapping[str, str] | None = None,
     run: bool = True,
+    charge: Charge | None = None,
 ) -> tuple[str, str, str]:
     """Return the install approval's title and what Approve and Decline each do.
 
@@ -228,9 +338,11 @@ def install_meanings(
             actions.append(f"builds {what} with Spack{took}")
         else:
             actions.append(f"installs {what} with {item['method']}")
+    cost = cost_text(charge) if charge is not None else None
+    using = f" ({cost})" if cost else ""
     return (
         f"Software for {package} on {site}",
-        f"JARVIS {_joined(actions)} on {site}{_where_short(report)}{then}",
+        f"JARVIS {_joined(actions)} on {site}{_where_short(report)}{using}{then}",
         f"Nothing is built or installed on {site}{stops}",
     )
 

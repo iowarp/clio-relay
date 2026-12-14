@@ -83,8 +83,8 @@ async def approve(
         ask = found[0]
     else:
         message = (
-            f"{action} on {site.title}? The site is guarded, so relay asks before it "
-            "deletes or replaces a file."
+            f"{action} on {site.title}? The site is guarded, so deleting or "
+            "replacing a file asks for your approval first."
         )
         ask = await service.ask_provider.approve(
             site=site,
@@ -93,12 +93,11 @@ async def approve(
             binding=binding,
             title=f"{action} on {site.title}",
             yes=(
-                f"Relay deletes {path}{' and everything under it' if recursive else ''} "
-                f"on {site.title}."
+                f"Deletes {path}{' and everything under it' if recursive else ''} on {site.title}."
                 if op == "delete"
-                else f"Relay replaces {path} on {site.title}."
+                else f"Replaces {path} on {site.title}."
             ),
-            no=f"Relay leaves {path} as it was.",
+            no=f"Leaves {path} as it was.",
         )
     if ask.state == "pending":
         raise NeedsPerson(ask)
@@ -106,8 +105,9 @@ async def approve(
         used(service, ask)
         raise declined(
             f"{action} on {site.title}?",
-            f"Relay left {path} as it was.",
+            f"Left {path} as it was.",
             ask_id=ask.ask_id,
+            answer=ask.answer,
             site=site.id,
             path=path,
         )
