@@ -9,11 +9,13 @@ is compiled or downloaded: pip makes a venv and installs the local wheel, and
 JARVIS writes its install marker there.
 
 The run finds ``clio-fx-marker`` on the PATH JARVIS set for the pipeline (the
-venv's bin) and has it write ``output``.
+venv's bin) and has it write ``output``, then adds the ``grids`` list and the
+``decomposition`` map it was given, as a real app's per-rank layout would be.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -54,6 +56,18 @@ class FxMarker(Application):
                 "default": "",
             },
             {
+                "name": "grids",
+                "msg": "The grid each rank gets, as a list of [nx, ny]",
+                "type": list,
+                "default": [],
+            },
+            {
+                "name": "decomposition",
+                "msg": "How the domain is split, as a map of axis to rank count",
+                "type": dict,
+                "default": {},
+            },
+            {
                 "name": "install_methods",
                 "msg": "pip from the wheels beside pkg.py, or conda",
                 "type": list,
@@ -70,6 +84,10 @@ class FxMarker(Application):
             raise ValueError(f"fx_marker needs an absolute output path, not {output!r}")
         env = {**os.environ, **self.mod_env}
         subprocess.run([self._command(env), output], env=env, check=True)
+        record = json.loads(Path(output).read_text(encoding="utf-8"))
+        record["grids"] = self.config.get("grids")
+        record["decomposition"] = self.config.get("decomposition")
+        Path(output).write_text(json.dumps(record) + "\n", encoding="utf-8")
 
     def stop(self) -> None:
         pass
