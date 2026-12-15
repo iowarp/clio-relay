@@ -304,7 +304,13 @@ def serve_site(state_dir: Path, *, idle_exit_s: float = IDLE_EXIT_S) -> None:
     # Relay keeps idle streams for 60 s, so the site must keep them longer.
     server = uvicorn.Server(
         uvicorn.Config(
-            activity, host="127.0.0.1", port=port, access_log=False, timeout_keep_alive=300
+            activity,
+            host="127.0.0.1",
+            port=port,
+            access_log=False,
+            timeout_keep_alive=300,
+            ws_ping_interval=10.0,
+            ws_ping_timeout=20.0,
         )
     )
     serving = server

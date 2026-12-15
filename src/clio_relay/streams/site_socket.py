@@ -27,7 +27,13 @@ from typing import Any, Final, cast
 
 from clio_relay.streams.errors import StreamLinkDownError, StreamProtocolError
 from clio_relay.streams.scoping import SiteStreamScope
-from clio_relay.streams.wire import MAX_FRAME_BYTES, MessageFrame, decode_frame, encode_frame
+from clio_relay.streams.wire import (
+    HEARTBEAT_TIMEOUT_S,
+    MAX_FRAME_BYTES,
+    MessageFrame,
+    decode_frame,
+    encode_frame,
+)
 
 READY_MARKER: Final[str] = "CLIO_RELAY_STREAM_READY "
 
@@ -182,29 +188,38 @@ class SiteSocketMux:
                 self._drop_client(cid)
 
     async def close(self) -> None:
-        """Close the listening socket, drop all clients, and unlink the socket path."""
+        """Close the listening socket, drop all clients, and remove the socket and empty dirs."""
         if self._closed:
             return
         self._closed = True
         server, self._server = self._server, None
         if server is not None:
             server.close()
-            with contextlib.suppress(OSError):
-                await server.wait_closed()
         for cid in list(self._clients):
-            self._drop_client(cid)
+            self._drop_client(cid, abort=True)
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*self._tasks, return_exceptions=True), timeout=2.0
+                )
         self._tasks.clear()
         self._pending.clear()
+        if server is not None:
+            with contextlib.suppress(OSError, TimeoutError):
+                await asyncio.wait_for(server.wait_closed(), timeout=2.0)
         with contextlib.suppress(OSError):
             self.socket_path.unlink()
+        parent = self.socket_path.parent
         with contextlib.suppress(OSError):
-            self.socket_path.parent.rmdir()
+            parent.rmdir()
+        grand = parent.parent
+        if grand.name == "clio-relay" or grand.name.startswith("clio-relay-"):
+            with contextlib.suppress(OSError):
+                grand.rmdir()
 
-    def _drop_client(self, client_id: int) -> None:
+    def _drop_client(self, client_id: int, *, abort: bool = False) -> None:
         writer = self._clients.pop(client_id, None)
         for corr, owner in list(self._pending.items()):
             if owner == client_id:
@@ -212,6 +227,11 @@ class SiteSocketMux:
         if writer is not None:
             with contextlib.suppress(OSError):
                 writer.close()
+            if abort:
+                transport = getattr(writer, "transport", None)
+                if transport is not None:
+                    with contextlib.suppress(OSError):
+                        transport.abort()
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -256,11 +276,19 @@ REMOTE_SOCKET_BRIDGE_SCRIPT: Final[str] = r"""
 import asyncio, contextlib, json, os, signal, socket, struct, sys
 
 READY_MARKER = "CLIO_RELAY_STREAM_READY "
+PONG_LINE = b'{"_relay_heartbeat":"pong"}\n'
+PR_SET_PDEATHSIG = 1
+
+def set_pdeathsig():
+    with contextlib.suppress(Exception):
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 def parse_args(argv):
     scope_key = ""
     socket_path = ""
     max_bytes = 1048576
+    heartbeat_timeout = 30.0
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -270,9 +298,11 @@ def parse_args(argv):
             socket_path = argv[i + 1]; i += 2
         elif a == "--max-bytes" and i + 1 < len(argv):
             max_bytes = int(argv[i + 1]); i += 2
+        elif a == "--heartbeat-timeout" and i + 1 < len(argv):
+            heartbeat_timeout = float(argv[i + 1]); i += 2
         else:
             i += 1
-    return scope_key, socket_path, max_bytes
+    return scope_key, socket_path, max_bytes, heartbeat_timeout
 
 def resolve_path(scope_key, explicit):
     if explicit:
@@ -318,17 +348,33 @@ def bind_unix(path):
         raise
     return sock
 
+def cleanup_paths(path):
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+    parent = os.path.dirname(path)
+    with contextlib.suppress(OSError):
+        os.rmdir(parent)
+    grand = os.path.dirname(parent)
+    base = os.path.basename(grand)
+    if base == "clio-relay" or base.startswith("clio-relay-"):
+        with contextlib.suppress(OSError):
+            os.rmdir(grand)
+
 async def main():
-    scope_key, explicit, max_bytes = parse_args(sys.argv[1:])
+    initial_ppid = os.getppid()
+    with contextlib.suppress(AttributeError, ValueError, OSError):
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    scope_key, explicit, max_bytes, heartbeat_timeout = parse_args(sys.argv[1:])
     path = resolve_path(scope_key, explicit)
     clients = {}
+    client_tasks = set()
     pending = {}
     next_id = 0
     closed = False
     stdout_lock = asyncio.Lock()
     stop_event = asyncio.Event()
 
-    def drop_client(cid):
+    def drop_client(cid, abort=False):
         w = clients.pop(cid, None)
         for corr, owner in list(pending.items()):
             if owner == cid:
@@ -336,17 +382,31 @@ async def main():
         if w is not None:
             with contextlib.suppress(OSError):
                 w.close()
+            if abort:
+                tr = getattr(w, "transport", None)
+                if tr is not None:
+                    with contextlib.suppress(OSError):
+                        tr.abort()
 
     async def write_stdout(line_bytes):
         async with stdout_lock:
-            sys.stdout.buffer.write(line_bytes)
-            sys.stdout.buffer.flush()
+            try:
+                sys.stdout.buffer.write(line_bytes)
+                sys.stdout.buffer.flush()
+            except (BrokenPipeError, OSError):
+                stop_event.set()
+                raise
 
     async def handle_client(reader, writer):
         nonlocal next_id
+        task = asyncio.current_task()
+        if task is not None:
+            client_tasks.add(task)
         sock = writer.get_extra_info("socket")
         if sock is None or not verify_peer(sock):
             writer.close()
+            if task is not None:
+                client_tasks.discard(task)
             return
         next_id += 1
         cid = next_id
@@ -373,30 +433,50 @@ async def main():
                         pending[corr] = cid
                 line = (json.dumps(doc, separators=(",", ":")) + "\n").encode("utf-8")
                 await write_stdout(line)
+        except (asyncio.CancelledError, BrokenPipeError, OSError):
+            pass
         except Exception:
             pass
         finally:
             drop_client(cid)
+            if task is not None:
+                client_tasks.discard(task)
 
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        with contextlib.suppress(NotImplementedError, ValueError):
-            loop.add_signal_handler(sig, stop_event.set)
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            with contextlib.suppress(NotImplementedError, ValueError):
+                loop.add_signal_handler(sig, stop_event.set)
+    set_pdeathsig()
+    if os.getppid() != initial_ppid:
+        return
 
     sock = bind_unix(path)
     server = await asyncio.start_unix_server(handle_client, sock=sock, limit=max_bytes)
 
     stdin_reader = asyncio.StreamReader(limit=max_bytes)
     stdin_proto = asyncio.StreamReaderProtocol(stdin_reader)
-    await loop.connect_read_pipe(lambda: stdin_proto, sys.stdin.buffer)
+    stdin_transport, _ = await loop.connect_read_pipe(lambda: stdin_proto, sys.stdin.buffer)
 
-    sys.stderr.write(READY_MARKER + json.dumps({"socket_path": path}) + "\n")
-    sys.stderr.flush()
+    try:
+        sys.stderr.write(READY_MARKER + json.dumps({"socket_path": path}) + "\n")
+        sys.stderr.flush()
+    except OSError:
+        stop_event.set()
 
     async def pump_stdin():
         try:
             while not stop_event.is_set():
-                raw = await stdin_reader.readline()
+                if heartbeat_timeout > 0:
+                    try:
+                        raw = await asyncio.wait_for(
+                            stdin_reader.readline(), timeout=heartbeat_timeout
+                        )
+                    except TimeoutError:
+                        break
+                else:
+                    raw = await stdin_reader.readline()
                 if not raw:
                     break
                 if len(raw) > max_bytes:
@@ -409,6 +489,14 @@ async def main():
                 except Exception:
                     continue
                 if not isinstance(doc, dict):
+                    continue
+                hb = doc.get("_relay_heartbeat")
+                if hb is not None and "frame_type" not in doc:
+                    if hb == "ping":
+                        try:
+                            await write_stdout(PONG_LINE)
+                        except (BrokenPipeError, OSError):
+                            break
                     continue
                 line = (json.dumps(doc, separators=(",", ":")) + "\n").encode("utf-8")
                 ftype = doc.get("frame_type")
@@ -428,23 +516,39 @@ async def main():
         finally:
             stop_event.set()
 
+    async def watch_parent():
+        while not stop_event.is_set():
+            await asyncio.sleep(2.0)
+            if os.getppid() != initial_ppid:
+                stop_event.set()
+                break
+
     pump_task = asyncio.create_task(pump_stdin())
+    parent_task = asyncio.create_task(watch_parent())
     try:
         await stop_event.wait()
     finally:
         closed = True
-        pump_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await pump_task
+        for t in (pump_task, parent_task):
+            t.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
         server.close()
-        with contextlib.suppress(OSError):
-            await server.wait_closed()
         for cid in list(clients):
-            drop_client(cid)
-        with contextlib.suppress(OSError):
-            os.unlink(path)
-        with contextlib.suppress(OSError):
-            os.rmdir(os.path.dirname(path))
+            drop_client(cid, abort=True)
+        for t in list(client_tasks):
+            t.cancel()
+        if client_tasks:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*client_tasks, return_exceptions=True), timeout=2.0
+                )
+        client_tasks.clear()
+        with contextlib.suppress(OSError, TimeoutError):
+            await asyncio.wait_for(server.wait_closed(), timeout=2.0)
+        with contextlib.suppress(Exception):
+            stdin_transport.close()
+        cleanup_paths(path)
 
 asyncio.run(main())
 """
@@ -459,6 +563,7 @@ def remote_bridge_command(
     *,
     socket_path: str | None = None,
     max_bytes: int = MAX_FRAME_BYTES,
+    heartbeat_timeout_s: float = HEARTBEAT_TIMEOUT_S,
 ) -> str:
     """Build the POSIX shell command that runs the ``0600`` Unix-socket bridge over SSH.
 
@@ -466,7 +571,14 @@ def remote_bridge_command(
     Leaves ``stdin`` and ``stdout`` untouched for pure NDJSON framing.
     """
     runner = f"import base64,zlib;exec(zlib.decompress(base64.b64decode({_COMPRESSED_BRIDGE!r})))"
-    args = ["--scope-key", scope.scope_key, "--max-bytes", str(max_bytes)]
+    args = [
+        "--scope-key",
+        scope.scope_key,
+        "--max-bytes",
+        str(max_bytes),
+        "--heartbeat-timeout",
+        f"{heartbeat_timeout_s:g}",
+    ]
     if socket_path:
         args += ["--socket-path", socket_path]
     quoted_args = " ".join(shlex.quote(arg) for arg in args)

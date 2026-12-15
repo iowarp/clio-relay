@@ -486,6 +486,8 @@ class HeldChannel:
         with contextlib.suppress(asyncssh.Error, OSError):
             self._process.stdin.write_eof()
         with contextlib.suppress(asyncssh.Error, OSError):
+            self._process.terminate()
+        with contextlib.suppress(asyncssh.Error, OSError):
             self._process.close()
         if not self._stderr_task.done():
             self._stderr_task.cancel()

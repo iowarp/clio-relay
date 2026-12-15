@@ -284,7 +284,11 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 stderr_tail=channel.stderr_tail,
             )
 
-        bridge_cmd = remote_bridge_command(scope, socket_path=socket_path)
+        from clio_relay.streams.wire import HEARTBEAT_INTERVAL_S, HEARTBEAT_TIMEOUT_S
+
+        bridge_cmd = remote_bridge_command(
+            scope, socket_path=socket_path, heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S
+        )
         channel = await self.transport.open_stream_channel(
             bridge_cmd, wait_ready=parse_ready_line, timeout_s=timeout_s
         )
@@ -296,6 +300,8 @@ class SshAdapter(BaseAdapter[SshConfig]):
             on_close=channel.close,
             remote_socket_path=channel.ready_value,
             stderr_tail=channel.stderr_tail,
+            heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+            heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
         )
 
     # sign-in
