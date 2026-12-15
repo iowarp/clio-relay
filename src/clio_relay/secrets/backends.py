@@ -493,7 +493,11 @@ def resolve_backend(
         )
 
     # Probe OS keyring for "auto", "keyring", or "os_keyring".
-    raw_kr, label, kr_reason = inspect_os_keyring(scope.service, keyring_module=keyring_module)
+    raw_kr, label, kr_reason = (
+        inspect_os_keyring(scope.service)
+        if keyring_module is None
+        else inspect_os_keyring(scope.service, keyring_module=keyring_module)
+    )
     if raw_kr is not None and label is not None:
         os_backend = OsKeyringBackend(raw_kr, store_label=label)
         return ResolvedSecretBackend(

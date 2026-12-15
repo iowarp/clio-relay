@@ -64,21 +64,21 @@ class _DictKeyring:
 def _install_stub_os_keyring(
     monkeypatch: pytest.MonkeyPatch, raw: _DictKeyring, label: str = "OS Keyring (stub)"
 ) -> None:
-    monkeypatch.setattr(
-        "clio_relay.secrets.backends.inspect_os_keyring",
-        lambda _service=BASE_SERVICE: (raw, label, None),
-    )
+    def _inspect(
+        _service: str = BASE_SERVICE, *, keyring_module: Any | None = None
+    ) -> tuple[_DictKeyring, str, None]:
+        return (raw, label, None)
+
+    monkeypatch.setattr("clio_relay.secrets.backends.inspect_os_keyring", _inspect)
 
 
 def _disable_os_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "clio_relay.secrets.backends.inspect_os_keyring",
-        lambda _service=BASE_SERVICE: (
-            None,
-            "",
-            "the keyring has no usable backend (headless stub)",
-        ),
-    )
+    def _inspect(
+        _service: str = BASE_SERVICE, *, keyring_module: Any | None = None
+    ) -> tuple[None, str, str]:
+        return (None, "", "the keyring has no usable backend (headless stub)")
+
+    monkeypatch.setattr("clio_relay.secrets.backends.inspect_os_keyring", _inspect)
 
 
 def test_large_globus_bundle_chunks_within_utf16_limit_and_gcs_old_generation() -> None:
@@ -217,9 +217,12 @@ def test_legacy_migration_and_rendezvous_token_move(
 
     # Default home migrates legacy OS keyring entry, verifies read-back, and writes a receipt.
     default_dir = tmp_path / "default-home"
-    monkeypatch.setattr(
-        "clio_relay.secrets.scoping.default_config_dir", lambda: default_dir.resolve()
-    )
+    monkeypatch.delenv("CLIO_RELAY_CONFIG_DIR", raising=False)
+
+    def _default_dir(_env: Any = None) -> Path:
+        return default_dir.resolve()
+
+    monkeypatch.setattr("clio_relay.secrets.scoping.default_config_dir", _default_dir)
     default_store = TokenStore(config_dir=default_dir)
     migrated = default_store.get("shared/identity/globus", legacy_names=("identity:globus",))
     assert migrated == {"account": "legacy@facility.org", "tokens": [{"access_token": "old-tok"}]}
