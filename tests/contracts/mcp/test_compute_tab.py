@@ -12,7 +12,9 @@ import asyncio
 from fastmcp import Client
 
 from clio_relay.surface.a2ui import ACTIONS, TAB_URI
-from clio_relay.surface.a2ui.surfaces import REACHES
+from clio_relay.surface.a2ui.dialog import passed
+from clio_relay.surface.a2ui.newsite import draft_key
+from clio_relay.surface.a2ui.surfaces import REACHES, TabState
 from clio_relay.surface.server import create_server
 from clio_relay.surface.settings import RelayPaths
 
@@ -97,3 +99,18 @@ def test_a_token_rendered_by_one_relay_is_spent_by_another_once(
             assert "out of date" in host.text("relay-sites")
 
     asyncio.run(scenario())
+
+
+def test_a_tested_worker_draft_stays_savable_after_its_token_is_scrubbed() -> None:
+    draft = {
+        "tab": "add-catalog",
+        "site": "ares",
+        "protocol": "worker",
+        "config": {"worker": {"ssh_profile": "ares", "rendezvous": {"address": "", "token": ""}}},
+    }
+    state = TabState(
+        add={"draft": draft, "test": {"state": "needs_sign_in", "key": draft_key(draft)}}
+    )
+    read_back = TabState.from_dict(state.to_dict())
+    assert "token" not in read_back.add["draft"]["config"]["worker"]["rendezvous"]
+    assert passed(read_back)

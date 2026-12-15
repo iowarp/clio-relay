@@ -39,6 +39,7 @@ from clio_relay.surface.a2ui.surfaces import (
     SPEND_LIMIT_FIELD,
     protocol_name,
     scheduler_name,
+    scrub_draft_secrets,
 )
 from clio_relay.surface.a2ui.values import as_dict, located, site_values
 
@@ -79,7 +80,12 @@ def shown_fields(form: Form | None) -> tuple[Field, ...]:
 
 
 def draft_key(add: dict[str, Any]) -> str:
-    """Return what a test was run on, so a change after it asks for a new test."""
+    """Return what a test was run on, so a change after it asks for a new test.
+
+    Write-only secrets are left out: the saved draft drops them, and a key that counted
+    them would never match the draft read back, so Save would stay off.
+    """
+    add = scrub_draft_secrets(add)
     tab = str(add.get("tab") or CATALOG_TAB)
     protocol = _protocol(add)
     picked = {
