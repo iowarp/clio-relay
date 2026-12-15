@@ -184,7 +184,12 @@ async def _relay(
         await asyncio.wait({ended, gone}, return_when=asyncio.FIRST_COMPLETED)
         gone.cancel()
         if not ended.done():
-            upstream.close()
+            with contextlib.suppress(asyncssh.Error, OSError):
+                upstream.stdin.write_eof()
+            with contextlib.suppress(asyncssh.Error, OSError):
+                upstream.terminate()
+            with contextlib.suppress(asyncssh.Error, OSError):
+                upstream.close()
             return
         status = upstream.exit_status
         if status is None or status < 0:

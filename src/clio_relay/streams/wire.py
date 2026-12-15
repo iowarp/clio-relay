@@ -8,7 +8,7 @@ grant logic or host-specific semantics.
 from __future__ import annotations
 
 import json
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -18,7 +18,16 @@ DEFAULT_SCHEMA_VERSION: Final[str] = "clio.issuer.v1"
 MAX_FRAME_BYTES: Final[int] = 1_048_576
 REMOTE_SOCKET_ENV: Final[str] = "CLIO_RELAY_ISSUER_SOCK"
 
+HEARTBEAT_INTERVAL_S: Final[float] = 10.0
+HEARTBEAT_TIMEOUT_S: Final[float] = 30.0
+HEARTBEAT_FIELD: Final[str] = "_relay_heartbeat"
+HEARTBEAT_PING_JSON: Final[str] = '{"_relay_heartbeat":"ping"}'
+HEARTBEAT_PONG_JSON: Final[str] = '{"_relay_heartbeat":"pong"}'
+HEARTBEAT_PING_LINE: Final[bytes] = b'{"_relay_heartbeat":"ping"}\n'
+HEARTBEAT_PONG_LINE: Final[bytes] = b'{"_relay_heartbeat":"pong"}\n'
+
 FrameType = Literal["request", "response", "push"]
+HeartbeatKind = Literal["ping", "pong"]
 
 
 class StreamErrorDetail(BaseModel):
@@ -78,6 +87,37 @@ class MessageFrame(BaseModel):
             if self.method is not None or self.error is not None:
                 raise ValueError("push frame cannot carry method or error")
         return self
+
+
+def heartbeat_kind(raw: bytes | str) -> HeartbeatKind | None:
+    """Return ``'ping'`` or ``'pong'`` if ``raw`` is a relay transport heartbeat line."""
+    if isinstance(raw, bytes):
+        if b'"_relay_heartbeat"' not in raw:
+            return None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    else:
+        if '"_relay_heartbeat"' not in raw:
+            return None
+        text = raw
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        parsed: Any = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict) or "frame_type" in parsed:
+        return None
+    mapping = cast(dict[str, Any], parsed)
+    kind = mapping.get(HEARTBEAT_FIELD)
+    if kind == "ping":
+        return "ping"
+    if kind == "pong":
+        return "pong"
+    return None
 
 
 def encode_frame(frame: MessageFrame, *, max_bytes: int = MAX_FRAME_BYTES) -> bytes:

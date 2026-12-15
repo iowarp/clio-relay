@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -20,7 +21,18 @@ from clio_relay.streams.errors import (
 )
 from clio_relay.streams.scoping import SiteStreamScope
 from clio_relay.streams.site_socket import SiteSocketMux
-from clio_relay.streams.wire import MAX_FRAME_BYTES, MessageFrame, decode_frame, encode_frame
+from clio_relay.streams.wire import (
+    HEARTBEAT_PING_JSON,
+    HEARTBEAT_PING_LINE,
+    HEARTBEAT_PONG_JSON,
+    HEARTBEAT_PONG_LINE,
+    HEARTBEAT_TIMEOUT_S,
+    MAX_FRAME_BYTES,
+    MessageFrame,
+    decode_frame,
+    encode_frame,
+    heartbeat_kind,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +126,8 @@ class PipeMessageStream(MessageStream):
         remote_socket_path: str | None = None,
         stderr_tail: Callable[[], str] | None = None,
         max_bytes: int = MAX_FRAME_BYTES,
+        heartbeat_interval_s: float | None = None,
+        heartbeat_timeout_s: float | None = None,
     ) -> None:
         super().__init__(scope, remote_socket_path=remote_socket_path, max_bytes=max_bytes)
         self._read_line = read_line
@@ -122,10 +136,173 @@ class PipeMessageStream(MessageStream):
         self._on_close = on_close
         self._stderr_tail = stderr_tail
         self._send_lock = asyncio.Lock()
+        self._close_called = False
+        self._heartbeat_interval_s = (
+            heartbeat_interval_s
+            if heartbeat_interval_s is not None and heartbeat_interval_s > 0
+            else None
+        )
+        self._heartbeat_timeout_s = (
+            heartbeat_timeout_s
+            if heartbeat_timeout_s is not None and heartbeat_timeout_s > 0
+            else (
+                max(HEARTBEAT_TIMEOUT_S, self._heartbeat_interval_s * 3.0)
+                if self._heartbeat_interval_s is not None
+                else HEARTBEAT_TIMEOUT_S
+            )
+        )
+        self._last_rx = time.monotonic()
+        self._dead_error: StreamLinkDownError | None = None
+        self._rx_queue: asyncio.Queue[MessageFrame | BaseException] = asyncio.Queue()
+        self._reader_task: asyncio.Task[None] | None = None
+        self._heartbeat_task: asyncio.Task[None] | None = None
+        if self._heartbeat_interval_s is not None:
+            self._start_background_tasks()
+
+    def _start_background_tasks(self) -> None:
+        if self._heartbeat_interval_s is None or self._closed or self._reader_task is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._last_rx = time.monotonic()
+        self._reader_task = loop.create_task(self._reader_loop())
+        self._heartbeat_task = loop.create_task(self._heartbeat_loop())
+
+    async def _close_underlying(self) -> None:
+        if self._close_called:
+            return
+        self._close_called = True
+        with contextlib.suppress(Exception):
+            await self._on_close()
+
+    async def _fail_link(self, err: StreamLinkDownError) -> None:
+        if self._dead_error is None:
+            self._dead_error = err
+            self._rx_queue.put_nowait(err)
+        await self._close_underlying()
+
+    async def _write_raw(self, data: bytes) -> None:
+        async with self._send_lock:
+            if self._closed:
+                raise StreamClosedError(
+                    f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+                )
+            if self._dead_error is not None:
+                raise self._dead_error
+            await self._write_bytes(data)
+
+    async def _reader_loop(self) -> None:
+        try:
+            while not self._closed and self._dead_error is None:
+                try:
+                    raw = await self._read_line()
+                except asyncio.CancelledError:
+                    raise
+                except StreamClosedError as exc:
+                    self._rx_queue.put_nowait(exc)
+                    return
+                except StreamLinkDownError as exc:
+                    await self._fail_link(exc)
+                    return
+                except (OSError, ConnectionError, EOFError, RuntimeError) as exc:
+                    if self._closed:
+                        self._rx_queue.put_nowait(
+                            StreamClosedError(
+                                f"message stream for {self.site_id!r} is closed",
+                                site_id=self.site_id,
+                            )
+                        )
+                        return
+                    await self._fail_link(
+                        self._link_down(
+                            f"the active link to {self.site_id!r} dropped while receiving: {exc}"
+                        )
+                    )
+                    return
+                if not raw:
+                    if self._closed:
+                        self._rx_queue.put_nowait(
+                            StreamClosedError(
+                                f"message stream for {self.site_id!r} is closed",
+                                site_id=self.site_id,
+                            )
+                        )
+                    else:
+                        await self._fail_link(
+                            self._link_down(
+                                f"the active link to {self.site_id!r} closed unexpectedly"
+                            )
+                        )
+                    return
+                self._last_rx = time.monotonic()
+                if not raw.strip():
+                    continue
+                hb = heartbeat_kind(raw)
+                if hb == "pong":
+                    continue
+                if hb == "ping":
+                    try:
+                        await self._write_raw(HEARTBEAT_PONG_LINE)
+                    except StreamClosedError:
+                        return
+                    except (OSError, ConnectionError, EOFError, RuntimeError, StreamLinkDownError):
+                        await self._fail_link(
+                            self._link_down(f"failed to reply to heartbeat on {self.site_id!r}")
+                        )
+                        return
+                    continue
+                try:
+                    frame = decode_frame(raw, site_id=self.site_id, max_bytes=self.max_bytes)
+                except StreamProtocolError as exc:
+                    self._rx_queue.put_nowait(exc)
+                    continue
+                self._rx_queue.put_nowait(frame)
+        except asyncio.CancelledError:
+            return
+
+    async def _heartbeat_loop(self) -> None:
+        assert self._heartbeat_interval_s is not None
+        interval = self._heartbeat_interval_s
+        timeout = self._heartbeat_timeout_s
+        try:
+            while not self._closed and self._dead_error is None:
+                await asyncio.sleep(interval)
+                if self._closed or self._dead_error is not None:
+                    return
+                if time.monotonic() - self._last_rx > timeout:
+                    await self._fail_link(
+                        self._link_down(
+                            f"the active link to {self.site_id!r} timed out "
+                            f"after {timeout:g}s without heartbeat"
+                        )
+                    )
+                    return
+                try:
+                    await asyncio.wait_for(
+                        self._write_raw(HEARTBEAT_PING_LINE), timeout=min(interval, 10.0)
+                    )
+                except StreamClosedError:
+                    return
+                except (
+                    TimeoutError,
+                    OSError,
+                    ConnectionError,
+                    EOFError,
+                    RuntimeError,
+                    StreamLinkDownError,
+                ) as exc:
+                    await self._fail_link(
+                        self._link_down(f"heartbeat send failed on {self.site_id!r}: {exc}")
+                    )
+                    return
+        except asyncio.CancelledError:
+            return
 
     @property
     def alive(self) -> bool:
-        return not self._closed and self._is_alive()
+        return not self._closed and self._dead_error is None and self._is_alive()
 
     def _link_down(self, reason: str) -> StreamLinkDownError:
         detail: dict[str, Any] = {"site_id": self.site_id, "adapter": self.scope.adapter}
@@ -140,30 +317,37 @@ class PipeMessageStream(MessageStream):
             raise StreamClosedError(
                 f"message stream for {self.site_id!r} is closed", site_id=self.site_id
             )
+        if self._dead_error is not None:
+            raise self._dead_error
         if not self._is_alive():
             raise self._link_down(f"the active link to {self.site_id!r} is down")
+        self._start_background_tasks()
         encoded = encode_frame(frame, max_bytes=self.max_bytes)
-        async with self._send_lock:
-            if self._closed:
-                raise StreamClosedError(
-                    f"message stream for {self.site_id!r} is closed", site_id=self.site_id
-                )
-            try:
-                await self._write_bytes(encoded)
-            except StreamClosedError:
-                raise
-            except StreamLinkDownError:
-                raise
-            except (OSError, ConnectionError, EOFError, RuntimeError) as exc:
-                raise self._link_down(
-                    f"failed to send message over link to {self.site_id!r}: {exc}"
-                ) from exc
+        try:
+            await self._write_raw(encoded)
+        except StreamClosedError:
+            raise
+        except StreamLinkDownError:
+            raise
+        except (OSError, ConnectionError, EOFError, RuntimeError) as exc:
+            err = self._link_down(f"failed to send message over link to {self.site_id!r}: {exc}")
+            await self._fail_link(err)
+            raise err from exc
 
     async def receive(self, *, timeout_s: float | None = None) -> MessageFrame:
         if self._closed:
             raise StreamClosedError(
                 f"message stream for {self.site_id!r} is closed", site_id=self.site_id
             )
+        if self._heartbeat_interval_s is not None:
+            self._start_background_tasks()
+            coro = self._rx_queue.get()
+            item = await (
+                asyncio.wait_for(coro, timeout=timeout_s) if timeout_s is not None else coro
+            )
+            if isinstance(item, BaseException):
+                raise item
+            return item
         while True:
             try:
                 coro = self._read_line()
@@ -192,14 +376,32 @@ class PipeMessageStream(MessageStream):
                 raise self._link_down(f"the active link to {self.site_id!r} closed unexpectedly")
             if not raw.strip():
                 continue
+            hb = heartbeat_kind(raw)
+            if hb == "pong":
+                continue
+            if hb == "ping":
+                with contextlib.suppress(Exception):
+                    await self._write_raw(HEARTBEAT_PONG_LINE)
+                continue
             return decode_frame(raw, site_id=self.site_id, max_bytes=self.max_bytes)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        with contextlib.suppress(Exception):
-            await self._on_close()
+        self._rx_queue.put_nowait(
+            StreamClosedError(
+                f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+            )
+        )
+        for task in (self._heartbeat_task, self._reader_task):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        self._heartbeat_task = None
+        self._reader_task = None
+        await self._close_underlying()
 
 
 class WebSocketMessageStream(MessageStream):
@@ -218,16 +420,173 @@ class WebSocketMessageStream(MessageStream):
         link_alive: Callable[[], bool] | None = None,
         on_close: Callable[[], Awaitable[None]] | None = None,
         max_bytes: int = MAX_FRAME_BYTES,
+        heartbeat_interval_s: float | None = None,
+        heartbeat_timeout_s: float | None = None,
     ) -> None:
         super().__init__(scope, remote_socket_path=remote_socket_path, max_bytes=max_bytes)
         self._ws = websocket
         self._link_alive = link_alive
         self._on_close = on_close
         self._send_lock = asyncio.Lock()
+        self._close_called = False
+        self._heartbeat_interval_s = (
+            heartbeat_interval_s
+            if heartbeat_interval_s is not None and heartbeat_interval_s > 0
+            else None
+        )
+        self._heartbeat_timeout_s = (
+            heartbeat_timeout_s
+            if heartbeat_timeout_s is not None and heartbeat_timeout_s > 0
+            else (
+                max(HEARTBEAT_TIMEOUT_S, self._heartbeat_interval_s * 3.0)
+                if self._heartbeat_interval_s is not None
+                else HEARTBEAT_TIMEOUT_S
+            )
+        )
+        self._last_rx = time.monotonic()
+        self._dead_error: StreamLinkDownError | None = None
+        self._rx_queue: asyncio.Queue[MessageFrame | BaseException] = asyncio.Queue()
+        self._reader_task: asyncio.Task[None] | None = None
+        self._heartbeat_task: asyncio.Task[None] | None = None
+        if self._heartbeat_interval_s is not None:
+            self._start_background_tasks()
+
+    def _start_background_tasks(self) -> None:
+        if self._heartbeat_interval_s is None or self._closed or self._reader_task is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._last_rx = time.monotonic()
+        self._reader_task = loop.create_task(self._reader_loop())
+        self._heartbeat_task = loop.create_task(self._heartbeat_loop())
+
+    async def _close_underlying(self) -> None:
+        if self._close_called:
+            return
+        self._close_called = True
+        with contextlib.suppress(Exception):
+            await self._ws.close()
+        if self._on_close is not None:
+            with contextlib.suppress(Exception):
+                await self._on_close()
+
+    async def _fail_link(self, err: StreamLinkDownError) -> None:
+        if self._dead_error is None:
+            self._dead_error = err
+            self._rx_queue.put_nowait(err)
+        await self._close_underlying()
+
+    async def _send_text(self, payload: str) -> None:
+        async with self._send_lock:
+            if self._closed:
+                raise StreamClosedError(
+                    f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+                )
+            if self._dead_error is not None:
+                raise self._dead_error
+            await self._ws.send(payload)
+
+    async def _reader_loop(self) -> None:
+        try:
+            while not self._closed and self._dead_error is None:
+                try:
+                    raw = await self._ws.recv()
+                except asyncio.CancelledError:
+                    raise
+                except (ConnectionClosed, WebSocketException, OSError) as exc:
+                    if self._closed:
+                        self._rx_queue.put_nowait(
+                            StreamClosedError(
+                                f"message stream for {self.site_id!r} is closed",
+                                site_id=self.site_id,
+                            )
+                        )
+                        return
+                    await self._fail_link(
+                        StreamLinkDownError(
+                            f"the worker link to {self.site_id!r} dropped while receiving: {exc}",
+                            site_id=self.site_id,
+                        )
+                    )
+                    return
+                self._last_rx = time.monotonic()
+                hb = heartbeat_kind(raw)
+                if hb == "pong":
+                    continue
+                if hb == "ping":
+                    try:
+                        await self._send_text(HEARTBEAT_PONG_JSON)
+                    except (
+                        ConnectionClosed,
+                        WebSocketException,
+                        OSError,
+                        StreamLinkDownError,
+                    ) as exc:
+                        await self._fail_link(
+                            StreamLinkDownError(
+                                f"worker heartbeat reply failed on {self.site_id!r}: {exc}",
+                                site_id=self.site_id,
+                            )
+                        )
+                        return
+                    except StreamClosedError:
+                        return
+                    continue
+                try:
+                    frame = decode_frame(raw, site_id=self.site_id, max_bytes=self.max_bytes)
+                except StreamProtocolError as exc:
+                    self._rx_queue.put_nowait(exc)
+                    continue
+                self._rx_queue.put_nowait(frame)
+        except asyncio.CancelledError:
+            return
+
+    async def _heartbeat_loop(self) -> None:
+        assert self._heartbeat_interval_s is not None
+        interval = self._heartbeat_interval_s
+        timeout = self._heartbeat_timeout_s
+        try:
+            while not self._closed and self._dead_error is None:
+                await asyncio.sleep(interval)
+                if self._closed or self._dead_error is not None:
+                    return
+                if time.monotonic() - self._last_rx > timeout:
+                    await self._fail_link(
+                        StreamLinkDownError(
+                            f"the worker link to {self.site_id!r} timed out "
+                            f"after {timeout:g}s without heartbeat",
+                            site_id=self.site_id,
+                        )
+                    )
+                    return
+                try:
+                    await asyncio.wait_for(
+                        self._send_text(HEARTBEAT_PING_JSON), timeout=min(interval, 10.0)
+                    )
+                except StreamClosedError:
+                    return
+                except (
+                    TimeoutError,
+                    ConnectionClosed,
+                    WebSocketException,
+                    OSError,
+                    StreamLinkDownError,
+                ) as exc:
+                    await self._fail_link(
+                        StreamLinkDownError(
+                            f"worker heartbeat send failed on {self.site_id!r}: {exc}",
+                            site_id=self.site_id,
+                        )
+                    )
+                    return
+        except asyncio.CancelledError:
+            return
 
     @property
     def alive(self) -> bool:
-        if self._closed:
+        if self._closed or self._dead_error is not None:
             return False
         if self._link_alive is not None and not self._link_alive():
             return False
@@ -238,53 +597,86 @@ class WebSocketMessageStream(MessageStream):
             raise StreamClosedError(
                 f"message stream for {self.site_id!r} is closed", site_id=self.site_id
             )
+        if self._dead_error is not None:
+            raise self._dead_error
         if not self.alive:
             raise StreamLinkDownError(
                 f"the active worker link to {self.site_id!r} is down",
                 site_id=self.site_id,
             )
+        self._start_background_tasks()
         payload = encode_frame(frame, max_bytes=self.max_bytes).decode("utf-8").rstrip("\n")
-        async with self._send_lock:
-            try:
-                await self._ws.send(payload)
-            except (ConnectionClosed, WebSocketException, OSError) as exc:
-                raise StreamLinkDownError(
-                    f"the worker link to {self.site_id!r} dropped while sending: {exc}",
-                    site_id=self.site_id,
-                ) from exc
+        try:
+            await self._send_text(payload)
+        except StreamClosedError:
+            raise
+        except StreamLinkDownError:
+            raise
+        except (ConnectionClosed, WebSocketException, OSError) as exc:
+            err = StreamLinkDownError(
+                f"the worker link to {self.site_id!r} dropped while sending: {exc}",
+                site_id=self.site_id,
+            )
+            await self._fail_link(err)
+            raise err from exc
 
     async def receive(self, *, timeout_s: float | None = None) -> MessageFrame:
         if self._closed:
             raise StreamClosedError(
                 f"message stream for {self.site_id!r} is closed", site_id=self.site_id
             )
-        try:
-            coro = self._ws.recv()
-            raw = await (
+        if self._heartbeat_interval_s is not None:
+            self._start_background_tasks()
+            coro = self._rx_queue.get()
+            item = await (
                 asyncio.wait_for(coro, timeout=timeout_s) if timeout_s is not None else coro
             )
-        except TimeoutError:
-            raise
-        except (ConnectionClosed, WebSocketException, OSError) as exc:
-            if self._closed:
-                raise StreamClosedError(
-                    f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+            if isinstance(item, BaseException):
+                raise item
+            return item
+        while True:
+            try:
+                coro = self._ws.recv()
+                raw = await (
+                    asyncio.wait_for(coro, timeout=timeout_s) if timeout_s is not None else coro
+                )
+            except TimeoutError:
+                raise
+            except (ConnectionClosed, WebSocketException, OSError) as exc:
+                if self._closed:
+                    raise StreamClosedError(
+                        f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+                    ) from exc
+                raise StreamLinkDownError(
+                    f"the worker link to {self.site_id!r} dropped while receiving: {exc}",
+                    site_id=self.site_id,
                 ) from exc
-            raise StreamLinkDownError(
-                f"the worker link to {self.site_id!r} dropped while receiving: {exc}",
-                site_id=self.site_id,
-            ) from exc
-        return decode_frame(raw, site_id=self.site_id, max_bytes=self.max_bytes)
+            hb = heartbeat_kind(raw)
+            if hb == "pong":
+                continue
+            if hb == "ping":
+                with contextlib.suppress(Exception):
+                    await self._send_text(HEARTBEAT_PONG_JSON)
+                continue
+            return decode_frame(raw, site_id=self.site_id, max_bytes=self.max_bytes)
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        with contextlib.suppress(Exception):
-            await self._ws.close()
-        if self._on_close is not None:
-            with contextlib.suppress(Exception):
-                await self._on_close()
+        self._rx_queue.put_nowait(
+            StreamClosedError(
+                f"message stream for {self.site_id!r} is closed", site_id=self.site_id
+            )
+        )
+        for task in (self._heartbeat_task, self._reader_task):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        self._heartbeat_task = None
+        self._reader_task = None
+        await self._close_underlying()
 
 
 class LocalSocketMessageStream(MessageStream):

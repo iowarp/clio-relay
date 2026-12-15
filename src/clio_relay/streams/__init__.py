@@ -38,6 +38,8 @@ from clio_relay.streams.site_socket import (
 )
 from clio_relay.streams.wire import (
     DEFAULT_SCHEMA_VERSION,
+    HEARTBEAT_INTERVAL_S,
+    HEARTBEAT_TIMEOUT_S,
     MAX_FRAME_BYTES,
     REMOTE_SOCKET_ENV,
     FrameType,
@@ -45,11 +47,14 @@ from clio_relay.streams.wire import (
     StreamErrorDetail,
     decode_frame,
     encode_frame,
+    heartbeat_kind,
     transport_error_response,
 )
 
 __all__ = [
     "DEFAULT_SCHEMA_VERSION",
+    "HEARTBEAT_INTERVAL_S",
+    "HEARTBEAT_TIMEOUT_S",
     "MAX_FRAME_BYTES",
     "READY_MARKER",
     "REMOTE_SOCKET_BRIDGE_SCRIPT",
@@ -78,6 +83,7 @@ __all__ = [
     "WebSocketUpstreamBridge",
     "decode_frame",
     "encode_frame",
+    "heartbeat_kind",
     "mount_stream_routes",
     "parse_ready_line",
     "remote_bridge_command",

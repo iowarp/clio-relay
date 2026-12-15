@@ -363,7 +363,11 @@ class WorkerConnection:
         from clio_relay.streams.channel import WebSocketMessageStream
         from clio_relay.streams.errors import StreamLinkDownError
         from clio_relay.streams.routes import STREAM_SOCKET_HEADER
-        from clio_relay.streams.wire import MAX_FRAME_BYTES
+        from clio_relay.streams.wire import (
+            HEARTBEAT_INTERVAL_S,
+            HEARTBEAT_TIMEOUT_S,
+            MAX_FRAME_BYTES,
+        )
 
         endpoint, link = self._endpoint, self._link
         if endpoint is None or link is None or not link.alive():
@@ -381,7 +385,10 @@ class WorkerConnection:
 
         raw_sock = opened.socket
         raw_sock.setblocking(False)
-        params: dict[str, str] = {"scope_key": str(scope.scope_key)}
+        params: dict[str, str] = {
+            "scope_key": str(scope.scope_key),
+            "heartbeat_timeout_s": f"{HEARTBEAT_TIMEOUT_S:g}",
+        }
         if socket_path:
             params["socket_path"] = socket_path
         query = urllib.parse.urlencode(params)
@@ -398,6 +405,8 @@ class WorkerConnection:
                 additional_headers=headers,
                 open_timeout=timeout_s,
                 max_size=MAX_FRAME_BYTES,
+                ping_interval=HEARTBEAT_INTERVAL_S,
+                ping_timeout=20.0,
             )
         except (OSError, TimeoutError, WebSocketException) as exc:
             with contextlib.suppress(OSError):
@@ -422,6 +431,8 @@ class WorkerConnection:
             remote_socket_path=remote_sock,
             link_alive=lambda: self.connected,
             max_bytes=MAX_FRAME_BYTES,
+            heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+            heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
         )
 
     def close(self, *, at_exit: bool = False) -> None:  # noqa: ARG002 - same call at exit

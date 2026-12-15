@@ -126,7 +126,13 @@ def site_app(settings: SiteSettings) -> FastAPI:
         from clio_relay.streams.routes import STREAM_SOCKET_HEADER
         from clio_relay.streams.scoping import SiteStreamScope
         from clio_relay.streams.site_socket import SiteSocketMux, resolve_site_socket_path
-        from clio_relay.streams.wire import MessageFrame, decode_frame
+        from clio_relay.streams.wire import (
+            HEARTBEAT_PONG_JSON,
+            HEARTBEAT_TIMEOUT_S,
+            MessageFrame,
+            decode_frame,
+            heartbeat_kind,
+        )
 
         auth_header = websocket.headers.get("authorization") or ""
         scheme, _, token = auth_header.partition(" ")
@@ -144,6 +150,11 @@ def site_app(settings: SiteSettings) -> FastAPI:
 
         scope_key = (websocket.query_params.get("scope_key") or settings.session_id[:12]).strip()
         explicit_socket = websocket.query_params.get("socket_path") or None
+        raw_hb = websocket.query_params.get("heartbeat_timeout_s")
+        try:
+            heartbeat_timeout_s = float(raw_hb) if raw_hb is not None else HEARTBEAT_TIMEOUT_S
+        except ValueError:
+            heartbeat_timeout_s = HEARTBEAT_TIMEOUT_S
         scope = SiteStreamScope(
             home_scope=settings.owner_home or "worker",
             site_id=settings.cluster,
@@ -153,9 +164,17 @@ def site_app(settings: SiteSettings) -> FastAPI:
         target_path = resolve_site_socket_path(scope, explicit_socket)
         ws_lock = asyncio.Lock()
 
-        async def forward_to_workstation(frame: MessageFrame) -> None:
+        async def send_ws(text: str) -> None:
             async with ws_lock:
-                await websocket.send_text(frame.model_dump_json())
+                await websocket.send_text(text)
+
+        async def forward_to_workstation(frame: MessageFrame) -> None:
+            try:
+                await send_ws(frame.model_dump_json())
+            except Exception:  # noqa: BLE001 - broken workstation link triggers teardown
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1011, reason="upstream link closed")
+                raise
 
         mux = SiteSocketMux(
             target_path,
@@ -173,14 +192,30 @@ def site_app(settings: SiteSettings) -> FastAPI:
         )
         try:
             while True:
-                raw = await websocket.receive_text()
+                if heartbeat_timeout_s > 0:
+                    try:
+                        raw = await asyncio.wait_for(
+                            websocket.receive_text(), timeout=heartbeat_timeout_s
+                        )
+                    except TimeoutError:
+                        with contextlib.suppress(Exception):
+                            await websocket.close(code=1001, reason="heartbeat timeout")
+                        break
+                else:
+                    raw = await websocket.receive_text()
+                hb = heartbeat_kind(raw)
+                if hb == "ping":
+                    await send_ws(HEARTBEAT_PONG_JSON)
+                    continue
+                if hb == "pong":
+                    continue
                 frame = decode_frame(raw, site_id=settings.cluster)
                 await mux.deliver(frame)
-        except WebSocketDisconnect:
-            pass
         except StreamProtocolError as exc:
             with contextlib.suppress(Exception):
                 await websocket.close(code=1003, reason=str(exc)[:120])
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            pass
         finally:
             await mux.close()
 
