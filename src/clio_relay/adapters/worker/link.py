@@ -21,6 +21,7 @@ sign-in; only a worker it cannot reach any more asks for one.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -32,7 +33,7 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import clio_relay
 from clio_relay.control_channel import ChannelDropped, ChannelEndpoint
@@ -341,6 +342,87 @@ class WorkerConnection:
                 self._return_stream(stream)
             else:
                 stream.close()
+
+    async def open_stream(
+        self,
+        scope: Any,
+        *,
+        socket_path: str | None = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a bidirectional :class:`WebSocketMessageStream` over this worker's active link.
+
+        Works identically across ``ssh``, ``stcp``, and ``xtcp`` links and fails
+        closed with :class:`StreamLinkDownError` when the link is not up.
+        """
+        import asyncio
+
+        from websockets.asyncio.client import connect as ws_connect
+        from websockets.exceptions import WebSocketException
+
+        from clio_relay.streams.channel import WebSocketMessageStream
+        from clio_relay.streams.errors import StreamLinkDownError
+        from clio_relay.streams.routes import STREAM_SOCKET_HEADER
+        from clio_relay.streams.wire import MAX_FRAME_BYTES
+
+        endpoint, link = self._endpoint, self._link
+        if endpoint is None or link is None or not link.alive():
+            raise StreamLinkDownError(
+                f"the active worker link to {self._cluster!r} is down",
+                site_id=scope.site_id,
+            )
+        try:
+            opened = await asyncio.to_thread(link.open, timeout_s=min(timeout_s, 15.0))
+        except (OSError, LinkFailed) as exc:
+            raise StreamLinkDownError(
+                f"could not open stream channel over worker link to {self._cluster!r}: {exc}",
+                site_id=scope.site_id,
+            ) from exc
+
+        raw_sock = opened.socket
+        raw_sock.setblocking(False)
+        params: dict[str, str] = {"scope_key": str(scope.scope_key)}
+        if socket_path:
+            params["socket_path"] = socket_path
+        query = urllib.parse.urlencode(params)
+        uri = f"ws://{endpoint.host}:{endpoint.port}/adapter/stream?{query}"
+        headers = {
+            "Authorization": f"Bearer {self._api_token}",
+            OWNER_SESSION_ID_HEADER: self._session_id,
+            SESSION_GENERATION_ID_HEADER: self._generation_id,
+        }
+        try:
+            ws = await ws_connect(
+                uri,
+                sock=raw_sock,
+                additional_headers=headers,
+                open_timeout=timeout_s,
+                max_size=MAX_FRAME_BYTES,
+            )
+        except (OSError, TimeoutError, WebSocketException) as exc:
+            with contextlib.suppress(OSError):
+                raw_sock.close()
+            raise StreamLinkDownError(
+                f"worker stream handshake to {self._cluster!r} failed: {exc}",
+                site_id=scope.site_id,
+            ) from exc
+
+        remote_sock: str | None = None
+        response = getattr(ws, "response", None)
+        if response is not None:
+            resp_headers = getattr(response, "headers", None)
+            if resp_headers is not None:
+                found = resp_headers.get(STREAM_SOCKET_HEADER)
+                if isinstance(found, str) and found:
+                    remote_sock = found
+
+        return WebSocketMessageStream(
+            scope,
+            ws,
+            remote_socket_path=remote_sock,
+            link_alive=lambda: self.connected,
+            max_bytes=MAX_FRAME_BYTES,
+        )
 
     def close(self, *, at_exit: bool = False) -> None:  # noqa: ARG002 - same call at exit
         """Release the streams and the link, also while ``connect`` is still bringing it up."""

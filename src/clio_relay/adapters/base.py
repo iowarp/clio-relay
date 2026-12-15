@@ -125,7 +125,10 @@ from clio_relay.jobs.stopping import StopTracker, stop_budget_from
 from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from clio_relay.sites.models import SiteEntry
+    from clio_relay.streams.channel import MessageStream
 
 Verb = Literal["describe", "run", "exec", "files", "serve"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
@@ -590,6 +593,21 @@ class BaseAdapter[ConfigT: BaseModel]:
 
     async def serve(self, spec: ServiceSpec, *, operation_id: str) -> Endpoint:
         raise not_implemented(self.name, "serve", self.not_offered.get("serve"))
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional framed message stream over this site's active link.
+
+        Every adapter exposes this method; adapters without an active site link
+        refuse with ``verb_not_implemented`` rather than silently falling back.
+        """
+        del socket_path, command, timeout_s
+        raise not_implemented(self.name, "stream")
 
     async def stop(self, handle: JobHandle) -> JobStatus:
         """Ask a running job to end cleanly (``jarvis execution stop``), and return its status."""

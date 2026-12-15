@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any, cast
 
@@ -66,6 +67,8 @@ from clio_relay.packages import (
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
+from clio_relay.streams.bridge import WebSocketUpstreamBridge
+from clio_relay.streams.channel import MessageStream, StreamRegistry
 from clio_relay.surface import (
     callers,
     describing,
@@ -170,11 +173,13 @@ class RelayService:
         self.guard = cast(GuardHook, hook_factory("guard", DefaultGuard)(context))
         self.serve_hook = cast(ServeHook, hook_factory("serve", StubServe)(context))
         self._adapters: dict[tuple[str, str, str, str, str], BaseAdapter[Any]] = {}
+        self.streams = StreamRegistry()
         self.offered_plans: dict[tuple[str, str], dict[str, Any]] = {}
         """Commands relay offered in ``describe``, by site and argv digest (:mod:`exec_plan`)."""
 
     async def close(self) -> None:
-        """Release the hooks."""
+        """Release active message streams and hooks."""
+        await self.streams.close_all()
         await self.ask_provider.close()
         await self.serve_hook.close()
         self.lease.release()
@@ -231,6 +236,112 @@ class RelayService:
             site=site.id,
             adapter=name,
         )
+
+    async def open_stream(
+        self,
+        site_id: str,
+        *,
+        adapter: str | None = None,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional message stream over ``site_id``'s active relay link.
+
+        Uses the uniform :meth:`BaseAdapter.open_stream` contract across adapters.
+        When ``adapter`` is omitted, tries the site's configured adapters in order,
+        advancing only past adapters that explicitly refuse with
+        ``verb_not_implemented`` (never falling back on link or sign-in errors).
+        """
+        site = self.site(site_id)
+        if adapter is not None:
+            chosen = self.adapter_named(site, adapter)
+            stream = await chosen.open_stream(
+                socket_path=socket_path,
+                command=command,
+                timeout_s=timeout_s,
+            )
+            self.streams.register(stream)
+            return stream
+
+        first_refusal: Refusal | None = None
+        for name, config in [(site.adapter, site.config), *site.alternatives.items()]:
+            try:
+                candidate = self._build(site, name, config)
+            except Refusal as exc:
+                if first_refusal is None:
+                    first_refusal = exc
+                continue
+            try:
+                stream = await candidate.open_stream(
+                    socket_path=socket_path,
+                    command=command,
+                    timeout_s=timeout_s,
+                )
+            except Refusal as exc:
+                if exc.reason == RefusalReason.VERB_NOT_IMPLEMENTED:
+                    if first_refusal is None:
+                        first_refusal = exc
+                    continue
+                raise
+            self.streams.register(stream)
+            return stream
+
+        if first_refusal is not None:
+            raise first_refusal
+        raise Refusal(
+            RefusalReason.ADAPTER_UNAVAILABLE,
+            f"{site.id!r} has no adapter configured for message streams",
+            site=site.id,
+        )
+
+    async def bridge_stream(
+        self,
+        site_id: str,
+        *,
+        upstream_url: str,
+        bearer_token: str | None = None,
+        adapter: str | None = None,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> WebSocketUpstreamBridge:
+        """Open a site stream and attach it to a workstation WebSocket upstream."""
+        import urllib.parse
+
+        parsed = urllib.parse.urlsplit(upstream_url)
+        query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if not any(key == "target_site" for key, _ in query):
+            query.append(("target_site", site_id))
+        target_url = urllib.parse.urlunsplit(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                urllib.parse.urlencode(query),
+                parsed.fragment,
+            )
+        )
+        stream = await self.open_stream(
+            site_id,
+            adapter=adapter,
+            socket_path=socket_path,
+            command=command,
+            timeout_s=timeout_s,
+        )
+        bridge = WebSocketUpstreamBridge(
+            stream,
+            upstream_url=target_url,
+            bearer_token=bearer_token,
+            connect_timeout_s=timeout_s,
+        )
+        try:
+            await bridge.connect_upstream()
+            bridge.start()
+        except Exception:
+            await stream.close()
+            raise
+        return bridge
 
     async def site_added(self, site_id: str) -> dict[str, Any]:
         """Let each adapter that implements ``SiteAdded`` set up a saved site.
