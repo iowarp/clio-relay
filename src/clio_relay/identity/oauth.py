@@ -214,7 +214,10 @@ class OAuthIdentity:
         return SignInResult(state="failed", message="this sign-in takes no callback")
 
     async def sign_out(self) -> None:
+        matched_key, _ = self.stored_with_scope()
         self.context.store.delete(self.entry_name)
+        if matched_key and matched_key != self.entry_name:
+            self.context.store.delete(matched_key)
         if not self.site_id and not self.identity_profile:
             self.context.store.delete(self.legacy_entry_name)
 

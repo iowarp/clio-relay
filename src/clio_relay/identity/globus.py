@@ -178,7 +178,7 @@ class GlobusIdentity(OAuthIdentity):
         )
 
     async def refresh(self) -> bool:
-        entry = self.stored()
+        matched_key, entry = self.stored_with_scope()
         if not entry:
             return False
         client_id = self.setting("client_id")
@@ -213,7 +213,7 @@ class GlobusIdentity(OAuthIdentity):
                 tokens.append(current)
         if changed:
             entry["tokens"] = tokens
-            self.context.store.set(self.entry_name, entry)
+            self.context.store.set(matched_key or self.entry_name, entry)
         return changed
 
     async def sign_out(self) -> None:

@@ -176,10 +176,13 @@ def test_tokens_live_in_the_os_keyring(tmp_path: Path, monkeypatch: pytest.Monke
             vault.pop((service, username), None)
 
     fake_raw = _AllowlistedKeyring()
-    monkeypatch.setattr(
-        "clio_relay.secrets.backends.inspect_os_keyring",
-        lambda _service="ai.iowarp.clio-relay": (fake_raw, "OS Keyring (stub)", None),
-    )
+
+    def _stub_inspect(
+        _service: str = "ai.iowarp.clio-relay", *, keyring_module: object | None = None
+    ) -> tuple[_AllowlistedKeyring, str, None]:
+        return (fake_raw, "OS Keyring (stub)", None)
+
+    monkeypatch.setattr("clio_relay.secrets.backends.inspect_os_keyring", _stub_inspect)
     store = TokenStore()
     assert store.kind == "keyring"
     store.set("shared/identity/globus", {"tokens": [{"access_token": "kept"}]})
