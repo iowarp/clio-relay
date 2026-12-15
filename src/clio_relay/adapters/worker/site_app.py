@@ -8,6 +8,8 @@ challenge needs the bearer token and the session headers that placement fixed.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import os
 from collections.abc import Callable
@@ -15,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 import clio_relay
 from clio_relay.adapters.worker.link import WORKER_PROTOCOL, relay_code
@@ -117,4 +119,69 @@ def site_app(settings: SiteSettings) -> FastAPI:
         SiteContext(cluster=settings.cluster, state_dir=settings.state_dir),
         auth_dependency=auth,
     )
+
+    @app.websocket("/adapter/stream")
+    async def adapter_stream(websocket: WebSocket) -> None:  # pyright: ignore[reportUnusedFunction]
+        from clio_relay.streams.errors import StreamProtocolError
+        from clio_relay.streams.routes import STREAM_SOCKET_HEADER
+        from clio_relay.streams.scoping import SiteStreamScope
+        from clio_relay.streams.site_socket import SiteSocketMux, resolve_site_socket_path
+        from clio_relay.streams.wire import MessageFrame, decode_frame
+
+        auth_header = websocket.headers.get("authorization") or ""
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(
+            token.encode("utf-8"), settings.api_token.encode("utf-8")
+        ):
+            await websocket.close(code=4401, reason="not authorized")
+            return
+        if (
+            websocket.headers.get(OWNER_SESSION_ID_HEADER.lower()) != settings.session_id
+            or websocket.headers.get(SESSION_GENERATION_ID_HEADER.lower()) != settings.generation_id
+        ):
+            await websocket.close(code=4409, reason="not this worker's session")
+            return
+
+        scope_key = (websocket.query_params.get("scope_key") or settings.session_id[:12]).strip()
+        explicit_socket = websocket.query_params.get("socket_path") or None
+        scope = SiteStreamScope(
+            home_scope=settings.owner_home or "worker",
+            site_id=settings.cluster,
+            adapter="worker",
+            scope_key=scope_key,
+        )
+        target_path = resolve_site_socket_path(scope, explicit_socket)
+        ws_lock = asyncio.Lock()
+
+        async def forward_to_workstation(frame: MessageFrame) -> None:
+            async with ws_lock:
+                await websocket.send_text(frame.model_dump_json())
+
+        mux = SiteSocketMux(
+            target_path,
+            on_upstream=forward_to_workstation,
+            site_id=settings.cluster,
+        )
+        try:
+            bound = await mux.start()
+        except Exception as exc:  # noqa: BLE001 - report socket startup failure cleanly
+            await websocket.close(code=4500, reason=str(exc)[:120])
+            return
+
+        await websocket.accept(
+            headers=[(STREAM_SOCKET_HEADER.encode("ascii"), str(bound).encode("utf-8"))]
+        )
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                frame = decode_frame(raw, site_id=settings.cluster)
+                await mux.deliver(frame)
+        except WebSocketDisconnect:
+            pass
+        except StreamProtocolError as exc:
+            with contextlib.suppress(Exception):
+                await websocket.close(code=1003, reason=str(exc)[:120])
+        finally:
+            await mux.close()
+
     return app

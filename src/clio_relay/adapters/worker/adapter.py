@@ -1534,6 +1534,26 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
 
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Any = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a bidirectional message stream over the worker's active link (ssh/stcp/xtcp)."""
+        from clio_relay.streams.scoping import site_stream_scope
+
+        if command is not None:
+            raise Refusal(
+                RefusalReason.INVALID_ARGUMENTS,
+                "worker adapter streams attach to the site's 0600 Unix socket, not a raw command",
+                site=self.context.site_id,
+            )
+        connection = await self._connection(attempts=1)
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        return await connection.open_stream(scope, socket_path=socket_path, timeout_s=timeout_s)
+
     # --- sign-in ----------------------------------------------------------
 
     async def sign_in_needed(self) -> SignInNeed | None:

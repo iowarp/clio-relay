@@ -253,6 +253,123 @@ def cancel(
 
 
 @app.command()
+def stream(
+    site: Annotated[str, typer.Argument(help="The site id to open a message stream to")],
+    upstream: Annotated[
+        str | None,
+        typer.Option(
+            help="Workstation WebSocket URL to bridge (omit to bridge NDJSON on stdin/stdout)"
+        ),
+    ] = None,
+    token: Annotated[
+        str | None,
+        typer.Option(help="Bearer token for the upstream WebSocket (prefer --token-env)"),
+    ] = None,
+    token_env: Annotated[
+        str | None,
+        typer.Option(help="Environment variable holding the upstream WebSocket bearer token"),
+    ] = None,
+    adapter: Annotated[str | None, typer.Option(help="Explicit adapter name on the site")] = None,
+    socket_path: Annotated[
+        str | None,
+        typer.Option(help="Explicit 0600 Unix socket path on the remote host"),
+    ] = None,
+    timeout_s: Annotated[float, typer.Option(help="Handshake timeout in seconds")] = 30.0,
+) -> None:
+    """Open a bidirectional message stream over a site's active relay link."""
+    import contextlib
+
+    from clio_relay.streams.errors import StreamError
+    from clio_relay.streams.wire import decode_frame, encode_frame
+    from clio_relay.surface.service import RelayService
+
+    bearer = token if token is not None else (os.environ.get(token_env) if token_env else None)
+
+    async def go() -> None:
+        service = RelayService(_paths())
+        try:
+            if upstream:
+                bridge = await service.bridge_stream(
+                    site,
+                    upstream_url=upstream,
+                    bearer_token=bearer,
+                    adapter=adapter,
+                    socket_path=socket_path,
+                    timeout_s=timeout_s,
+                )
+                try:
+                    info = {
+                        "site": site,
+                        "adapter": bridge.stream.scope.adapter,
+                        "scope_key": bridge.stream.scope.scope_key,
+                        "remote_socket_path": bridge.stream.remote_socket_path,
+                        "upstream": upstream,
+                    }
+                    sys.stdout.write(json.dumps(info, sort_keys=True) + "\n")
+                    sys.stdout.flush()
+                    await bridge.wait()
+                finally:
+                    await bridge.close()
+            else:
+                ch = await service.open_stream(
+                    site,
+                    adapter=adapter,
+                    socket_path=socket_path,
+                    timeout_s=timeout_s,
+                )
+                try:
+                    info = {
+                        "site": site,
+                        "adapter": ch.scope.adapter,
+                        "scope_key": ch.scope.scope_key,
+                        "remote_socket_path": ch.remote_socket_path,
+                    }
+                    sys.stderr.write(json.dumps(info, sort_keys=True) + "\n")
+                    sys.stderr.flush()
+
+                    async def _site_to_stdout() -> None:
+                        async for frame in ch:
+                            sys.stdout.buffer.write(encode_frame(frame))
+                            sys.stdout.buffer.flush()
+
+                    async def _stdin_to_site() -> None:
+                        while True:
+                            raw = await asyncio.to_thread(sys.stdin.buffer.readline)
+                            if not raw:
+                                break
+                            if not raw.strip():
+                                continue
+                            await ch.send(decode_frame(raw, site_id=site))
+
+                    t1 = asyncio.create_task(_site_to_stdout())
+                    t2 = asyncio.create_task(_stdin_to_site())
+                    done, pending = await asyncio.wait(
+                        {t1, t2}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in pending:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                    for task in done:
+                        exc = task.exception()
+                        if exc is not None:
+                            raise exc
+                finally:
+                    await ch.close()
+        finally:
+            await service.close()
+
+    try:
+        asyncio.run(go())
+    except Refusal as refusal:
+        _fail(refusal)
+    except StreamError as err:
+        _fail(err.to_refusal())
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+
+
+@app.command()
 def adapters() -> None:
     """List installed adapters and their verbs."""
     found: dict[str, Any] = {}

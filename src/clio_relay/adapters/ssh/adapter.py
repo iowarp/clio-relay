@@ -10,7 +10,9 @@ node. No ``ssh`` process is kept between calls unless the site needs a sign-in.
 from __future__ import annotations
 
 import importlib
+import shlex
 import time
+from collections.abc import Sequence
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel
@@ -47,6 +49,9 @@ from clio_relay.site_prune import (
     prune_script,
     site_keeps,
 )
+from clio_relay.streams.channel import MessageStream, PipeMessageStream
+from clio_relay.streams.scoping import site_stream_scope
+from clio_relay.streams.site_socket import parse_ready_line, remote_bridge_command
 
 _ASKPASS_RETRY_S = 300.0
 # When each site's askpass program last failed to sign in, and why, by site and program.
@@ -240,6 +245,58 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 verb="serve",
             ) from exc
         return cast(Endpoint, await serve_module.start_for(self, spec, operation_id=operation_id))
+
+    # stream
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional NDJSON message stream over this site's held SSH link.
+
+        When ``command`` is omitted, starts relay's stdlib-only ``0600``
+        ``SO_PEERCRED`` Unix domain socket bridge on the site and populates
+        ``stream.remote_socket_path``. When ``command`` is given, attaches
+        directly to that command's stdin/stdout NDJSON framing.
+        """
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        if command is not None:
+            if not command:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "open_stream command must not be empty",
+                    site=self.context.site_id,
+                )
+            remote_cmd = " ".join(shlex.quote(arg) for arg in command)
+            channel = await self.transport.open_stream_channel(
+                remote_cmd, wait_ready=None, timeout_s=timeout_s
+            )
+            return PipeMessageStream(
+                scope,
+                read_line=channel.read_line,
+                write_bytes=channel.write,
+                is_alive=channel.alive,
+                on_close=channel.close,
+                remote_socket_path=None,
+                stderr_tail=channel.stderr_tail,
+            )
+
+        bridge_cmd = remote_bridge_command(scope, socket_path=socket_path)
+        channel = await self.transport.open_stream_channel(
+            bridge_cmd, wait_ready=parse_ready_line, timeout_s=timeout_s
+        )
+        return PipeMessageStream(
+            scope,
+            read_line=channel.read_line,
+            write_bytes=channel.write,
+            is_alive=channel.alive,
+            on_close=channel.close,
+            remote_socket_path=channel.ready_value,
+            stderr_tail=channel.stderr_tail,
+        )
 
     # sign-in
 

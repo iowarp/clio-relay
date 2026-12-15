@@ -49,6 +49,7 @@ from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.streams.routes import mount_stream_routes
 from clio_relay.surface import (
     callers,
     confirm,
@@ -864,6 +865,9 @@ def create_server(
         auth = RelayBearer(token, base_url=base_url)
         allow_chunk_bodies()
     server = RelayServer(service).build(auth=auth)
-    if transport == "http" and isinstance(service.ask_provider, MountsPages):
-        service.ask_provider.mount(server)
+    if transport == "http":
+        assert token is not None
+        mount_stream_routes(server, service, bearer_token=token)
+        if isinstance(service.ask_provider, MountsPages):
+            service.ask_provider.mount(server)
     return server

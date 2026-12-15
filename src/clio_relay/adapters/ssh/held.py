@@ -33,6 +33,7 @@ import secrets
 import socket
 import subprocess
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -418,6 +419,86 @@ class _Gone(Exception):
     """The connection went before a channel opened on it: nothing ran, so a call may retry."""
 
 
+class HeldChannel:
+    """One interactive bidirectional channel running over a held SSH connection.
+
+    All I/O executes on ``held.runner`` so any caller event loop can drive it
+    safely while reusing the site's single signed-in connection.
+    """
+
+    def __init__(
+        self,
+        owner: Held,
+        slot: Conn,
+        process: asyncssh.SSHClientProcess[bytes],
+        *,
+        ready_value: str | None = None,
+        stderr_lines: deque[str],
+        stderr_task: asyncio.Task[None],
+    ) -> None:
+        self._owner = owner
+        self._slot = slot
+        self._process = process
+        self.ready_value = ready_value
+        self._stderr_lines = stderr_lines
+        self._stderr_task = stderr_task
+        self._closed = False
+        self._released = False
+
+    def alive(self) -> bool:
+        """Return whether the underlying SSH connection and channel are still open."""
+        return not self._closed and self._slot.alive() and self._process.exit_status is None
+
+    def stderr_tail(self) -> str:
+        """Return recent stderr lines collected from the remote channel."""
+        return "\n".join(self._stderr_lines)
+
+    async def read_line(self) -> bytes:
+        """Read one newline-terminated byte frame from remote stdout."""
+        return await runner.call(self._read_line())
+
+    async def write(self, data: bytes) -> None:
+        """Write ``data`` to remote stdin and flush."""
+        await runner.call(self._write(data))
+
+    async def close(self) -> None:
+        """Close the channel and release its slot on the held connection."""
+        if self._closed:
+            return
+        self._closed = True
+        await runner.call(self._close())
+
+    async def _read_line(self) -> bytes:
+        try:
+            return await self._process.stdout.readline()
+        except (asyncssh.Error, OSError) as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    async def _write(self, data: bytes) -> None:
+        try:
+            self._process.stdin.write(data)
+            await self._process.stdin.drain()
+        except (asyncssh.Error, OSError, BrokenPipeError) as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    async def close_on_loop(self) -> None:
+        """Close the channel on the held runner loop and release its slot."""
+        with contextlib.suppress(asyncssh.Error, OSError):
+            self._process.stdin.write_eof()
+        with contextlib.suppress(asyncssh.Error, OSError):
+            self._process.close()
+        if not self._stderr_task.done():
+            self._stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._stderr_task
+        if not self._released:
+            self._released = True
+            await self._owner.release_channel_slot(self._slot)
+
+    async def _close(self) -> None:
+        await self.close_on_loop()
+
+
 class Held:
     """The connections relay holds to one site, and the calls over them."""
 
@@ -498,6 +579,18 @@ class Held:
             return await self._sftp(slot, sources, destination)
 
         return await runner.call(self._call(work))
+
+    async def open_channel(
+        self,
+        command: str,
+        *,
+        wait_ready: Callable[[str], str | None] | None = None,
+        timeout_s: float = 30.0,
+    ) -> HeldChannel:
+        """Open a long-lived bidirectional channel over a held connection."""
+        return await runner.call(
+            self._open_channel(command, wait_ready=wait_ready, timeout_s=timeout_s)
+        )
 
     async def sign_in(self, env: Mapping[str, str] | None) -> None:
         """Sign in through the person's prompts and hold the connection. Raises ``SshFailure``."""
@@ -807,6 +900,101 @@ class Held:
             host = slot.client.profile.host
             return self._failed(f"lost connection\nConnection to {host} closed by remote host.")
         return Completed(argv=["sftp", self.destination], exit_code=code, stdout=b"", stderr=err)
+
+    async def _open_channel(
+        self,
+        command: str,
+        *,
+        wait_ready: Callable[[str], str | None] | None,
+        timeout_s: float,
+    ) -> HeldChannel:
+        reconnected = False
+        for _attempt in range(BUSY_RETRIES):
+            slot = await self._acquire()
+            if isinstance(slot, Completed):
+                raise SshFailure(slot.error_text() or f"{self.destination}: connection failed")
+            try:
+                process = await slot.conn.create_process(command, encoding=None)
+            except asyncssh.ChannelOpenError as exc:
+                await self._release(slot)
+                if not slot.alive():
+                    slot.client.lost.set()
+                    slot.close()
+                    if reconnected:
+                        raise SshFailure(self._closed(slot).error_text()) from exc
+                    reconnected = True
+                    continue
+                slot.capacity = max(1, slot.active)
+                await asyncio.sleep(0.5)
+                continue
+            except (asyncssh.Error, OSError) as exc:
+                await self._release(slot)
+                slot.client.lost.set()
+                slot.close()
+                if reconnected:
+                    raise SshFailure(str(exc)) from exc
+                reconnected = True
+                continue
+
+            stderr_lines: deque[str] = deque(maxlen=64)
+            ready_event = asyncio.Event()
+            ready_holder: list[str | None] = [None]
+
+            async def _pump_stderr(
+                proc: asyncssh.SSHClientProcess[bytes] = process,
+                lines: deque[str] = stderr_lines,
+                holder: list[str | None] = ready_holder,
+                event: asyncio.Event = ready_event,
+            ) -> None:
+                try:
+                    while True:
+                        raw = await proc.stderr.readline()
+                        if not raw:
+                            break
+                        text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        lines.append(text)
+                        if wait_ready is not None and holder[0] is None:
+                            found = wait_ready(text)
+                            if found is not None:
+                                holder[0] = found
+                                event.set()
+                except (asyncssh.Error, OSError, asyncio.CancelledError):
+                    pass
+                finally:
+                    event.set()
+
+            stderr_task = asyncio.create_task(_pump_stderr())
+            channel = HeldChannel(
+                self,
+                slot,
+                process,
+                stderr_lines=stderr_lines,
+                stderr_task=stderr_task,
+            )
+            if wait_ready is not None:
+                try:
+                    await asyncio.wait_for(ready_event.wait(), timeout=timeout_s)
+                except TimeoutError as exc:
+                    tail = channel.stderr_tail()
+                    await channel.close_on_loop()
+                    raise SshFailure(
+                        f"remote stream bridge on {self.destination} did not become ready in "
+                        f"{timeout_s:g} s" + (f": {tail}" if tail else "")
+                    ) from exc
+                if ready_holder[0] is None:
+                    tail = channel.stderr_tail()
+                    await channel.close_on_loop()
+                    raise SshFailure(
+                        f"remote stream bridge on {self.destination} exited before ready"
+                        + (f": {tail}" if tail else "")
+                    )
+                channel.ready_value = ready_holder[0]
+            return channel
+        raise SshFailure(f"channel open failed: {self.destination} refused every new channel")
+
+    async def release_channel_slot(self, slot: Conn) -> None:
+        """Release a channel slot back to the held connection pool."""
+        await self._release(slot)
 
     async def _close(self) -> int:
         if self._shared is not None:
