@@ -34,7 +34,7 @@ JARVIS_PIN = "18f37afc3fa8af67a994507c1801e9272cfb7884"
 probing and ``mpi_no_rdma_transport`` site-fact advisory)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "4990ac499ea7cdc02e9bc613fb165424b9c58d86"
+CLIO_JARVIS_REF = "b1fded8a154f9ce403e9f8e9b3815b793e8af64c"
 """The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: exit 0
 without a declared ``done_pattern`` records typed unfinished evidence and incomplete outputs)."""
 CLIO_JARVIS = "clio_jarvis"
