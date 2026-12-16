@@ -15,7 +15,10 @@ from clio_relay.surface import same_run
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
-ECHO = JobSpec(executable="echo", arguments=["hi"])
+from .conftest import PACKAGE_JOB
+
+ECHO = JobSpec.model_validate(PACKAGE_JOB)
+OTHER_JOB = {"package": {**PACKAGE_JOB["package"], "name": "demo.other"}}
 YES = {"approve": "approve"}
 
 
@@ -49,7 +52,7 @@ async def test_the_person_uses_the_live_job_or_starts_another(
         schema: dict[str, Any] = first_ask.requested_schema or {}
         assert same_run.FIELD not in schema.get("properties", {})
 
-        other = await service.start_run("fx", JobSpec(executable="echo", arguments=["other"]))
+        other = await service.start_run("fx", JobSpec.model_validate(OTHER_JOB))
         assert same_run.KEY not in (other.result or {})
 
         record = await service.start_run("fx", ECHO)

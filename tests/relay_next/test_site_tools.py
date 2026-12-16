@@ -17,7 +17,7 @@ from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.testing.fixture_adapter import FixtureAdapter
 
-from .conftest import add_site
+from .conftest import PACKAGE_JOB, add_site
 
 SPACK = ["~/spack", "~/spack-config"]
 
@@ -86,7 +86,7 @@ def test_cancel_ends_a_job(relay_paths: RelayPaths) -> None:
 
     async def scenario() -> None:
         async with Client(create_server(relay_paths), mode="legacy") as client:
-            spec = {"executable": "sleep", "arguments": ["300"]}
+            spec = PACKAGE_JOB
             started = await client.call_tool("run", {"site": "fx", "spec": spec, "wait_s": 0})
             view = _structured(started)
             assert view["state"] in ("queued", "running"), view

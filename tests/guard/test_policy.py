@@ -42,10 +42,76 @@ def test_the_guard_implements_the_hook(guard: Guard) -> None:
 
 
 @pytest.mark.asyncio
-async def test_open_sites_run_anything(guard: Guard) -> None:
-    decision = await guard.check_run(site("open"), JobSpec(executable="/bin/rm", arguments=["-rf"]))
-    assert decision.allowed
-    assert (await guard.check_exec(site("open"), ["rm", "-rf", "/tmp/x"])).allowed
+async def test_an_open_site_execs_any_command_that_is_not_a_job(guard: Guard) -> None:
+    for command in (
+        ["rm", "-rf", "/tmp/x"],
+        ["python3", "convert.py"],
+        ["sh", "-c", "mkdir a && ls"],
+    ):
+        assert (await guard.check_exec(site("open"), command)).allowed, command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["open", "guarded"])
+async def test_a_bare_executable_is_not_a_job_on_any_site(guard: Guard, policy: str) -> None:
+    decision = await guard.check_run(site(policy), JobSpec(executable="/bin/rm", arguments=["-rf"]))
+    assert not decision.allowed
+    assert decision.reason == RefusalReason.POLICY_REFUSED
+    assert "JARVIS package" in (decision.message or "")
+    if policy == "open":
+        assert decision.data["next_step"] == "package"
+        assert "packages(op='new'" in decision.data["how"]
+        assert "no record of what ran" in (decision.message or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["open", "guarded"])
+@pytest.mark.parametrize(
+    ("command", "program"),
+    [
+        (["sbatch", "job.sh"], "sbatch"),
+        (["/usr/bin/sbatch", "--wrap", "python a.py"], "sbatch"),
+        (["srun", "-n", "4", "python", "a.py"], "srun"),
+        (["qsub", "job.pbs"], "qsub"),
+        (["bsub", "-n", "2", "./a.out"], "bsub"),
+        (["flux", "submit", "./a.out"], "flux submit"),
+        (["env", "A=1", "sbatch", "job.sh"], "sbatch"),
+        (["nohup", "nice", "-n", "5", "sbatch", "job.sh"], "sbatch"),
+        (["bash", "-lc", "cd /w && sbatch job.sh"], "sbatch"),
+        (["sh", "-c", "module load x; A=1 srun -n 2 ./a.out | tee log"], "srun"),
+        (["bash", "-c", "sh -c 'salloc -N 1'"], "salloc"),
+    ],
+)
+async def test_a_scheduler_submission_through_exec_is_refused_with_the_package_route(
+    guard: Guard, policy: str, command: list[str], program: str
+) -> None:
+    decision = await guard.check_exec(site(policy), command)
+    assert not decision.allowed, command
+    assert decision.reason == RefusalReason.POLICY_REFUSED
+    assert decision.data["program"] == program
+    assert decision.data["next_step"] == "package"
+    assert "packages(op='new'" in decision.data["how"]
+    assert "outside relay" in (decision.message or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["squeue", "-u", "me"],
+        ["sinfo"],
+        ["scontrol", "show", "job", "7"],
+        ["flux", "jobs"],
+        ["grep", "sbatch", "notes.txt"],
+        ["sh", "-c", "echo 'sbatch job.sh' > howto.txt"],
+        ["python3", "-c", "print('srun')"],
+        ["cat", "sbatch"],
+    ],
+)
+async def test_a_command_that_only_names_a_scheduler_is_not_a_submission(
+    guard: Guard, command: list[str]
+) -> None:
+    assert (await guard.check_exec(site("open"), command)).allowed, command
 
 
 @pytest.mark.asyncio
@@ -95,7 +161,7 @@ async def test_srun_reads_reach_every_job_relay_holds_live(guard: Guard) -> None
     for job in ("7", "1"):
         refused = await guard.check_exec(site(), ["srun", f"--jobid={job}", *read], read_only=True)
         assert not refused.allowed
-        assert "it holds: 30561" in (refused.message or "")
+        assert "held: 30561" in (refused.message or "")
         assert refused.data["allocations"] == {"30561": "op-serve"}
 
 

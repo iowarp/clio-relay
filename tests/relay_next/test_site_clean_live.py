@@ -32,7 +32,7 @@ from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 from clio_relay.testing.fixture_adapter import FixtureAdapter
 
-from .conftest import add_site
+from .conftest import PACKAGE_JOB, add_site
 
 LIVE = [{"native_id": "28048", "name": "relay-op_abc", "state": "RUNNING"}]
 
@@ -229,7 +229,7 @@ def test_the_cli_cancels_like_the_tool(
 
     async def start() -> str:
         async with Client(create_server(relay_paths), mode="legacy") as client:
-            spec = {"executable": "sleep", "arguments": ["300"]}
+            spec = PACKAGE_JOB
             started = await client.call_tool("run", {"site": "fx", "spec": spec, "wait_s": 0})
             return cast(dict[str, Any], started.structured_content)["operation_id"]
 

@@ -535,6 +535,9 @@ class BaseAdapter[ConfigT: BaseModel]:
     not_offered: ClassVar[dict[str, str]] = {}
     # True when the site runs a reviewed package from the package store, not the agent's command.
     runs_packages: ClassVar[bool] = False
+    exec_is_a_shell: ClassVar[bool] = True
+    """Whether ``exec`` reaches a real shell on the site's login side, where relay's
+    login allowance (:mod:`clio_relay.guard.allowance`) is applied to each command."""
     # True when service_runtimes reads JARVIS's record, so a package service picks its own port.
     reads_service_runtimes: ClassVar[bool] = False
     # False for test-only adapters: the Compute tab does not offer them for a new site.

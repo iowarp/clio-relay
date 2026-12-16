@@ -25,10 +25,10 @@ from clio_relay.surface.server import RelayServer, create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
-from .conftest import add_site
+from .conftest import LONG_RUN_CONFIG, PACKAGE_JOB, add_site
 
-ECHO: dict[str, Any] = {"executable": "echo", "arguments": ["hello-relay"]}
-LONG: dict[str, Any] = {"executable": "sleep", "arguments": ["300"]}
+ECHO: dict[str, Any] = PACKAGE_JOB
+LONG: dict[str, Any] = PACKAGE_JOB
 FLAG = {job_card.CONFIRM_META: job_card.CONFIRM_SERVER}
 
 
@@ -145,7 +145,7 @@ def test_a_flagged_run_asks_once_with_its_card(
     card = _job_on(params, mode, rounds)
     assert card["phase"] == "planned"
     assert card["site"] == {"id": "fx", "label": "fx"}
-    assert [c["id"] for c in card["components"]] == ["job"]
+    assert [c["id"] for c in card["components"]] == ["hello"]
     assert card["components"][0]["state"] == "planned"
     asks = RelayService(relay_paths).asks.all()
     assert [ask.binding["kind"] for ask in asks] == [confirm.CARD_KIND]
@@ -273,7 +273,7 @@ def test_a_flagged_exec_asks_once_for_that_command(relay_paths: RelayPaths, answ
 def test_a_flagged_cancel_asks_once_with_the_card(
     relay_paths: RelayPaths, mode: str, rounds: list[mcp_types.InputRequiredResult]
 ) -> None:
-    add_site(relay_paths)
+    add_site(relay_paths, config=LONG_RUN_CONFIG)
     person = Person()
 
     async def scenario() -> None:
@@ -452,7 +452,7 @@ def test_the_snapshot_follows_the_job(relay_paths: RelayPaths) -> None:
 
 def test_the_revision_rises_with_a_change_that_keeps_the_state(relay_paths: RelayPaths) -> None:
     """A component finishing while the job still runs is a new revision; a bare look is not."""
-    add_site(relay_paths)
+    add_site(relay_paths, config=LONG_RUN_CONFIG)
 
     async def scenario() -> None:
         service = RelayService(relay_paths)

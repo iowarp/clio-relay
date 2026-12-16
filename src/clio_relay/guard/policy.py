@@ -35,7 +35,7 @@ from typing import Any, cast
 from clio_relay.adapters import registry
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo
 from clio_relay.adapters.hooks import Ask, Charge, GuardDecision, HookContext
-from clio_relay.guard import execlist, limits
+from clio_relay.guard import execlist, limits, submission
 from clio_relay.guard.config import SiteGuard, load_config
 from clio_relay.guard.reviews import REVIEW_KIND, Review, ReviewStore
 from clio_relay.guard.warm import WARM_EXECUTABLE, holder_job, is_warm
@@ -239,9 +239,11 @@ class Guard:
                     data={"site": site.id},
                 )
             return GuardDecision(allowed=True, data={"warm": True})
+        steps = spec.steps()
+        if not steps and site.policy == "open":
+            return submission.run_decision(site.id, site.title, spec.executable)
         if site.policy == "open":
             return GuardDecision(allowed=True)
-        steps = spec.steps()
         if not steps:
             return GuardDecision(
                 allowed=False,
@@ -341,9 +343,17 @@ class Guard:
                 raise
             settings = SiteGuard()
         light = {"light": True} if execlist.runs_spack(command, settings.spack) else {}
+        held = (
+            await asyncio.to_thread(self.held_jobs, site.id) if "srun" in " ".join(command) else {}
+        )
+        if not read_only and (
+            refused := submission.exec_decision(site.id, site.title, command, held)
+        ):
+            return refused
         if site.policy == "open" and not read_only:
             return GuardDecision(allowed=True, data=light)
-        held = await asyncio.to_thread(self.held_jobs, site.id) if command[:1] == ["srun"] else {}
+        if command[:1] != ["srun"]:
+            held = {}
         reason = execlist.refusal(
             command,
             extra=settings.read_only,
