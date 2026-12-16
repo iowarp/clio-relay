@@ -200,6 +200,25 @@ async def _file_op(adapter: SiteAdapter, op: str, body: dict[str, Any]) -> Any:
             "Callable[[str], Awaitable[str | None]] | None", getattr(files, "sha256", None)
         )
         return await summer(_text(body, "path")) if summer is not None else None
+    if op == "fetch":
+        from clio_relay.site.remote_fetch import RemoteFilePull  # noqa: PLC0415
+
+        if not isinstance(files, RemoteFilePull):
+            raise Refusal(
+                RefusalReason.VERB_NOT_IMPLEMENTED,
+                "this site worker does not support remote fetch",
+            )
+        auth_header = body.get("auth_header")
+        auth_host = body.get("auth_host")
+        grant_provider = body.get("grant_provider")
+        return await files.pull_remote(
+            url=_text(body, "url"),
+            path=_text(body, "path"),
+            overwrite=body.get("overwrite") is True,
+            auth_header=auth_header if isinstance(auth_header, str) else None,
+            auth_host=auth_host if isinstance(auth_host, str) else None,
+            grant_provider=grant_provider if isinstance(grant_provider, str) else None,
+        )
     raise Refusal(RefusalReason.INVALID_ARGUMENTS, f"unknown file operation {op!r}")
 
 

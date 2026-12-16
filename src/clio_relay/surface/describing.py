@@ -251,6 +251,11 @@ async def _fetch_site_info(service: RelayService, site: SiteEntry) -> tuple[dict
         return {"info": None, "refusal": refusal.to_dict()}, False
 
 
+async def site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
+    """Return cached described info (or refusal) for ``site``."""
+    return await _site_info(service, site)
+
+
 async def _site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     cache = _cache(service)
     return await _coalesced_cached(

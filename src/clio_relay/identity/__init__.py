@@ -64,6 +64,7 @@ type IdentityFactory = Callable[[IdentityContext], IdentityProvider]
 _BUILTIN: dict[str, str] = {
     "globus": "clio_relay.identity.globus:create",
     "github": "clio_relay.identity.github:create",
+    "ndp": "clio_relay.identity.ndp:create",
     "tacc": "clio_relay.identity.tacc:TaccIdentity",
 }
 
