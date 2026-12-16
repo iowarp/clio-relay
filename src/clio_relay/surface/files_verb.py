@@ -39,6 +39,7 @@ from clio_relay.surface.files_approval import (
     approve,
     used,
 )
+from clio_relay.surface.files_remote import RemoteSource, fetch_remote
 from clio_relay.surface.files_transfer import Progress, download, upload
 from clio_relay.surface.service import RelayService
 
@@ -88,6 +89,7 @@ class FilesArgs:
     final: bool = True
     recursive: bool = False
     local_path: str | None = None
+    source: RemoteSource | None = None
 
 
 async def files_call(
@@ -108,9 +110,23 @@ async def files_call(
     replaced = await _replaces(access, args)
     deleting = await _deleting(service, site, access, args)
     try:
-        structured, text = await _dispatch(access, args, progress)
+        if args.op == "fetch":
+            if args.source is None:
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "fetch needs source")
+            structured, text = await fetch_remote(
+                service,
+                entry,
+                adapter,
+                access,
+                path=_need(args.path, "path"),
+                source=args.source,
+                overwrite=args.overwrite,
+                progress=progress,
+            )
+        else:
+            structured, text = await _dispatch(access, args, progress)
     except Exception:
-        if args.op == "upload" and args.path:
+        if args.op in {"upload", "fetch"} and args.path:
             await _left_part(service, site, access, args.path)
         raise
     _note(service, site, args, structured, replaced, deleting)
@@ -131,7 +147,7 @@ async def _existing(access: FileAccess, path: str) -> str | None:
 
 async def _replaces(access: FileAccess, args: FilesArgs) -> str | None:
     """The file an overwrite would replace: relay records only what it made."""
-    whole = args.op == "upload" or (args.op == "write" and args.final)
+    whole = args.op in {"upload", "fetch"} or (args.op == "write" and args.final)
     if not (whole and args.overwrite and args.path):
         return None
     return await _existing(access, args.path)
@@ -172,7 +188,7 @@ def _note(
             site_writes.forget(state_dir, site, [deleting])
         elif args.op == "write" and not args.final:
             site_writes.record(state_dir, site, str(structured["path"]), structured.get("size"))
-        elif args.op in {"write", "upload"}:
+        elif args.op in {"write", "upload", "fetch"}:
             path = str(structured["path"])
             ours = replaced is None or replaced in site_writes.written(state_dir, site)
             site_writes.finished(state_dir, site, path, structured.get("size"), record_it=ours)
@@ -184,9 +200,9 @@ async def _approved(
     service: RelayService, entry: SiteEntry, access: FileAccess, args: FilesArgs
 ) -> Ask | None:
     """On a guarded site, the person's yes this op needs, or None when it needs none."""
-    if args.op not in {"delete", "write", "upload"} or not args.path:
+    if args.op not in {"delete", "write", "upload", "fetch"} or not args.path:
         return None
-    whole = args.op == "upload"
+    whole = args.op in {"upload", "fetch"}
     action = await approval_action(
         entry,
         access,
