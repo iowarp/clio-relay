@@ -29,9 +29,9 @@ from typing import Any, NamedTuple, cast
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 
-JARVIS_PIN = "9f03f04c4c99f91c955eacc8d6d7958ab198040d"
-"""The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: every ended scheduler
-job's ``metadata.scheduler_end`` carries the scheduler's own ``ended_at``)."""
+JARVIS_PIN = "ad6bdeb4c845ec3b9851114658dff0cdc1d949d3"
+"""The jarvis-cd commit relay installs on a site (jarvis-cd ``main``: ``install_query`` reads
+every valid Spack spec form, including virtual edge attributes like ``^[virtuals=gl] osmesa``)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
 CLIO_JARVIS_REF = "789a74359f2c6d1517ec4ea59636132a4cc68faa"
