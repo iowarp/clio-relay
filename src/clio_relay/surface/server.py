@@ -45,6 +45,7 @@ from pydantic import Field
 
 from clio_relay import shutdown as shutdown_ops
 from clio_relay.adapters.hooks import Ask, MountsPages, Transport, ask_detail
+from clio_relay.guard import allowance
 from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
@@ -629,6 +630,7 @@ class RelayServer:
         if result["stderr"]:
             text += f"\n[stderr]\n{result['stderr']}"
         text += f"\n[exit {result['exit_code']}{', timed out' if result['timed_out'] else ''}]"
+        text += allowance.said(result)
         return ToolResult(
             content=[mcp_types.TextContent(type="text", text=text)],
             structured_content=result,

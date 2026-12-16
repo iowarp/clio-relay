@@ -42,3 +42,15 @@ def test_an_end_that_looks_like_the_allowance_is_reported_with_the_package_route
 )
 def test_an_ordinary_end_says_nothing(exit_code: int | None, stderr: str) -> None:
     assert allowance.over(exit_code, stderr, LIMITS) is None
+
+
+def test_the_text_result_says_so_only_when_the_command_ended_past_the_allowance() -> None:
+    result: dict[str, object] = {"exit_code": 137, "stderr": "Killed"}
+    allowance.annotate(result, LIMITS)
+    line = allowance.said(result)
+    assert line.startswith("\n[login allowance: 4096 MB, 600 processor seconds] it was killed")
+    assert "packages(op='new'" in line
+
+    fine: dict[str, object] = {"exit_code": 0, "stderr": ""}
+    allowance.annotate(fine, LIMITS)
+    assert allowance.said(fine) == "" and fine["login_allowance"]["memory_mb"] == 4096  # type: ignore[index]

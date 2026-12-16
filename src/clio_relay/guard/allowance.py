@@ -85,3 +85,15 @@ def annotate(shown_result: dict[str, Any], limits: LoginLimits) -> None:
     exceeded = over(shown_result.get("exit_code"), str(shown_result.get("stderr") or ""), limits)
     if exceeded:
         shown_result["over_allowance"] = exceeded
+
+
+def said(shown_result: dict[str, Any]) -> str:
+    """The line an exec's text result ends with when the command ended past its allowance."""
+    exceeded = shown_result.get("over_allowance")
+    if not isinstance(exceeded, dict):
+        return ""
+    limits = shown_result.get("login_allowance") or {}
+    return (
+        f"\n[login allowance: {limits.get('memory_mb')} MB, {limits.get('cpu_seconds')} "
+        f"processor seconds] {exceeded['observed']}. {exceeded['meaning']} {exceeded['how']}"
+    )
