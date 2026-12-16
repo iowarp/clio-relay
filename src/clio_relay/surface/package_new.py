@@ -80,8 +80,9 @@ holds the package beside its others.
 [--param name=default ...] [--output PATTERN ...] [--needs REQ ...] [--summary TEXT]``.
 It prints ``@@made <path>``; ``@@unset`` with the pins when the root is not at relay's pin,
 as :data:`~clio_relay.jarvis_site.PACKAGES_SCRIPT` does. Exit 65: the repository already
-has that package and ``force`` was not given (``force`` replaces that package only); 66: no such script; 64: clio-jarvis refused the request (its
-reason is on stderr); 69: the site cannot do it.
+has that package and ``force`` was not given (``force`` replaces that package only);
+66: no such script; 64: clio-jarvis refused the request (its reason is on stderr); 69: the
+site cannot do it.
 """
 
 
