@@ -373,25 +373,30 @@ class TabState:
             self.dialog = ""
 
 
+def scrub_draft_secrets(draft: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of an add-dialog draft without write-only secrets such as frps tokens."""
+    config = draft.get("config")
+    if not isinstance(config, dict):
+        return draft
+    worker = cast(dict[str, Any], config).get("worker")
+    if not isinstance(worker, dict):
+        return draft
+    rendezvous = cast(dict[str, Any], worker).get("rendezvous")
+    if not isinstance(rendezvous, dict) or "token" not in rendezvous:
+        return draft
+    clean_rendezvous = {k: v for k, v in cast(dict[str, Any], rendezvous).items() if k != "token"}
+    clean_worker = {**cast(dict[str, Any], worker), "rendezvous": clean_rendezvous}
+    clean_config = {**cast(dict[str, Any], config), "worker": clean_worker}
+    return {**draft, "config": clean_config}
+
+
 def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of the add-dialog state without write-only secrets such as frps tokens."""
     draft = add.get("draft")
     if not isinstance(draft, dict):
         return add
-    config = cast(dict[str, Any], draft).get("config")
-    if not isinstance(config, dict):
-        return add
-    worker = cast(dict[str, Any], config).get("worker")
-    if not isinstance(worker, dict):
-        return add
-    rendezvous = cast(dict[str, Any], worker).get("rendezvous")
-    if not isinstance(rendezvous, dict) or "token" not in rendezvous:
-        return add
-    clean_rendezvous = {k: v for k, v in cast(dict[str, Any], rendezvous).items() if k != "token"}
-    clean_worker = {**cast(dict[str, Any], worker), "rendezvous": clean_rendezvous}
-    clean_config = {**cast(dict[str, Any], config), "worker": clean_worker}
-    clean_draft = {**cast(dict[str, Any], draft), "config": clean_config}
-    return {**add, "draft": clean_draft}
+    clean = scrub_draft_secrets(cast(dict[str, Any], draft))
+    return add if clean is draft else {**add, "draft": clean}
 
 
 # Text
