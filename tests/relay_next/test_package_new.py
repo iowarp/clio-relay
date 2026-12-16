@@ -62,12 +62,12 @@ def test_the_command_carries_the_script_names_and_force() -> None:
     assert kept[7] == ""
 
 
-def test_the_site_script_never_removes_outside_the_made_folder() -> None:
+def test_the_site_script_removes_only_one_package_of_a_made_repository() -> None:
     script = package_new.SCAFFOLD_SCRIPT
-    assert 'rm -rf "${dest:?}/$repo"' in script
+    assert 'rm -rf "${dest:?}/$repo/$repo/$package"' in script
     assert script.count("rm -rf") == 1
-    assert 'case $repo in ""|*[!a-z0-9_]*)' in script
-    assert script.index("case $repo in") < script.index("rm -rf")
+    for check in ('case $repo in ""|*[!a-z0-9_]*)', 'case $package in ""|*[!a-z0-9_]*)'):
+        assert check in script and script.index(check) < script.index("rm -rf")
     assert f'dest="$home/{package_new.MADE_DIR}"' in script
 
 

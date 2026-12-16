@@ -61,23 +61,26 @@ dest="$home/"""
     + MADE_DIR
     + r""""
 mkdir -p "$dest" || exit 73
-if [ -e "$dest/$repo" ]; then
+case $package in ""|*[!a-z0-9_]*) printf '%s\n' "bad package name" >&2; exit 64 ;; esac
+if [ -e "$dest/$repo/$repo/$package" ]; then
   [ "$force" = +force ] \
-    || { printf '%s\n' "a repository named $repo was already made here" >&2; exit 65; }
-  rm -rf "${dest:?}/$repo"
+    || { printf '%s\n' "$repo already has a package named $package" >&2; exit 65; }
+  rm -rf "${dest:?}/$repo/$repo/$package"
 fi
 ( cd "$clone" && "$py" -m clio_jarvis new "$repo" "$package" \
     --script "$script" --dest "$dest" "$@" ) >&2 </dev/null || exit 64
 printf '%s\n' "@@made $dest/$repo"
 """
 )
-"""Make ``<home>/script-packages/<repo>`` around a script with the site's clio-jarvis.
+"""Make a package around a script with the site's clio-jarvis, in
+``<home>/script-packages/<repo>``: a new repository, or one made here before, which then
+holds the package beside its others.
 
 ``sh -c SCAFFOLD_SCRIPT <$0> <home> <pin> <jarvis> <+force|''> <script> <repo> <package>
 [--param name=default ...] [--output PATTERN ...] [--needs REQ ...] [--summary TEXT]``.
 It prints ``@@made <path>``; ``@@unset`` with the pins when the root is not at relay's pin,
-as :data:`~clio_relay.jarvis_site.PACKAGES_SCRIPT` does. Exit 65: the name is taken and
-``force`` was not given; 66: no such script; 64: clio-jarvis refused the request (its
+as :data:`~clio_relay.jarvis_site.PACKAGES_SCRIPT` does. Exit 65: the repository already
+has that package and ``force`` was not given (``force`` replaces that package only); 66: no such script; 64: clio-jarvis refused the request (its
 reason is on stderr); 69: the site cannot do it.
 """
 
@@ -200,13 +203,14 @@ async def new_package(
         raise Refusal(
             RefusalReason.INVALID_ARGUMENTS,
             f"making {name} on {site.title} failed: {quoted(result.stderr, 'no output')}"
-            + (" Pass force=true to replace it." if result.exit_code == 65 else ""),
+            + (" Pass force=true to replace that package." if result.exit_code == 65 else ""),
             exit_code=result.exit_code,
         )
     made = parse_made(result.stdout)
     if isinstance(made, Unset):
         raise not_at_pin(site.title, made)
-    listed = await packages_op(service, site_id, add=made, force=force)
+    # The repository is relay's own folder: registering it again after it grew is a replace.
+    listed = await packages_op(service, site_id, add=made, force=True)
     listed["made"] = {
         "name": name,
         "repository": made,
@@ -267,7 +271,9 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         summary: Annotated[
             str, Field(description="new: one or two sentences on what the package does")
         ] = "",
-        force: Annotated[bool, Field(description="Replace a repository of the same name")] = False,
+        force: Annotated[
+            bool, Field(description="add: replace the repository; new: replace that package")
+        ] = False,
     ) -> ToolResult:
         """Give a site a JARVIS package to run, then list the site's packages.
 
@@ -284,7 +290,9 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         <name>/<name>/<package>/pkg.py, into the site's user space with files first and
         give that site path. It runs jarvis repo add there and installs nothing.
 
-        For both, force replaces a repository of that name. The Python requirements a
+        Several scripts of one piece of work share a repository: new with the same <repo>
+        and another <package> adds to it. force replaces that package (for add, the
+        repository). The Python requirements a
         repository declares are part of each package's review digest and card; relay
         installs them into the site's JARVIS (wheels only) once a run is approved. A
         guarded site reviews each package by its digest before its first run there. To
