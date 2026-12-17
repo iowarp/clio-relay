@@ -47,6 +47,7 @@ SET_VALUE = "compute_set_value"
 OPEN_DIALOG = "compute_open_dialog"
 PICK = "compute_pick"
 TEST_ENDPOINT = "compute_test_endpoint"
+STOP_TEST = "compute_stop_test"
 SAVE_ENDPOINT = "compute_save_endpoint"
 BACK = "compute_back"
 CLOSE_DIALOG = "compute_close_dialog"
@@ -68,6 +69,7 @@ ACTIONS = (
     OPEN_DIALOG,
     PICK,
     TEST_ENDPOINT,
+    STOP_TEST,
     SAVE_ENDPOINT,
     BACK,
     CLOSE_DIALOG,
@@ -288,6 +290,8 @@ class TabState:
     address (:meth:~clio_relay.surface.a2ui.tab.ComputeTab.sign_in_links); never saved."""
     sign_in_status: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     """Live in-process SSH sign-in state and prompt, by endpoint; never saved."""
+    testing: str = ""
+    """Live add-dialog test progress line resolved from ``add['testing']``."""
     adding: bool = False
     defaults: dict[str, str] = field(default_factory=dict[str, str])
     """The site store's defaults for new endpoints, read on each load and never saved here."""

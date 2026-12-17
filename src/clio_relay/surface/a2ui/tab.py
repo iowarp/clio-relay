@@ -41,13 +41,14 @@ from clio_relay.adapters import registry
 from clio_relay.asks.pages import outcome
 from clio_relay.asks.signin import mode_of
 from clio_relay.identity.probe import load as load_probes
-from clio_relay.identity.probe import probes_file
+from clio_relay.identity.probe import probes_file, try_site
 from clio_relay.identity.store import keyring_usable
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui import adding, cards, i18n, protocol, surfaces, table
-from clio_relay.surface.a2ui.actions import Outcome, TabActions
+from clio_relay.surface.a2ui.actions import Handler, Outcome, TabActions
+from clio_relay.surface.a2ui.dialog_actions import DIALOG_PATHS, TEST_TIMEOUT_S
 from clio_relay.surface.a2ui.forms import Form, form
 from clio_relay.surface.a2ui.protocol import (
     MIME_TYPE,
@@ -60,6 +61,7 @@ from clio_relay.surface.a2ui.protocol import (
     request_locale,
 )
 from clio_relay.surface.a2ui.surfaces import (
+    ADD_DIALOG,
     ADD_SURFACE,
     SIGN_IN_DIALOG,
     SITES_SURFACE,
@@ -81,7 +83,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TAB_URI = "a2ui://clio-relay/compute"
-WATCH_INTERVAL_S = 2.0
+WATCH_INTERVAL_S = 0.5
+TEST_CANCEL_POLL_S = 0.2
+"""How often an in-flight Add site test checks shared tab state for cross-process Stop/Close."""
 LIVE_INTERVAL_S = 30.0
 """How often the page reads its sites' live state again while a client hears changes."""
 READ_BUDGET_S = 0.25
@@ -226,6 +230,9 @@ class ComputeTab(TabActions):
         self._announcing: asyncio.Task[None] | None = None
         self._late: set[asyncio.Task[SiteView]] = set()
         self._identity_locks: dict[str, asyncio.Lock] = {}
+        self._test_gen = 0
+        self._test_task: asyncio.Task[Any] | None = None
+        self._testing_line = ""
         signins = getattr(service.ask_provider, "signins", None)
         add_listener = getattr(signins, "add_listener", None)
         if callable(add_listener):
@@ -633,6 +640,7 @@ class ComputeTab(TabActions):
         forms = self.forms()
         self.state.sign_in_status = await asyncio.to_thread(self.sign_in_states)
         self.state.links = await asyncio.to_thread(self.sign_in_links)
+        self.state.testing = self.testing_status()
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
             inputs.rich = client.knows(TABLE_PICKER)
@@ -747,6 +755,90 @@ class ComputeTab(TabActions):
         finally:
             i18n.reset(spoken)
 
+    def _test_is_active(self, test_id: str) -> bool:
+        """Return True while ``test_id`` is still the active test in shared tab state."""
+        if self._test_id != test_id:
+            return False
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        loaded = TabState.from_dict(data)
+        active = as_dict(loaded.add.get("testing"))
+        return loaded.dialog == ADD_DIALOG and active.get("id") == test_id
+
+    def _clear_testing_on_disk(self, test_id: str) -> None:
+        """Best-effort cleanup if a test RPC is cancelled externally before recording."""
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        loaded = TabState.from_dict(data)
+        if as_dict(loaded.add.get("testing")).get("id") != test_id:
+            return
+        loaded.add.pop("testing", None)
+        try:
+            write_json_atomic(self._state_file, loaded.to_dict())
+        except OSError:
+            logger.debug("could not clear cancelled test state", exc_info=True)
+
+    async def test_first(self, _subject: str, values: dict[str, Any]) -> Handler:
+        """Start an Add site test and run its network check off the tab lock."""
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            started = self._start_test(values)
+            await asyncio.to_thread(self._save_state)
+            self._seen = await asyncio.to_thread(self._snapshot)
+        if started is None:
+
+            async def invalid(_subject: str, _values: dict[str, Any]) -> Outcome:
+                return Outcome(ok=False, resend={SITES_SURFACE: DIALOG_PATHS})
+
+            return invalid
+        built, _draft, test_id, started_key = started
+        assert built.entry is not None
+        await self.changes.resource_updated(TAB_URI)
+        started_at = time.monotonic()
+        result: tuple[str, str | None, Any] | None = None
+        if self._test_id == test_id:
+            task: asyncio.Task[Any] = asyncio.create_task(
+                try_site(built.entry, self.service.paths, once=True)
+            )
+            self._test_task = task
+
+            async def watch_cancel() -> None:
+                while not task.done():
+                    await asyncio.sleep(TEST_CANCEL_POLL_S)
+                    if not await asyncio.to_thread(self._test_is_active, test_id):
+                        task.cancel()
+                        return
+
+            watcher: asyncio.Task[None] = asyncio.create_task(watch_cancel())
+            try:
+                result = await asyncio.wait_for(task, TEST_TIMEOUT_S)
+            except asyncio.CancelledError:
+                if self._test_id == test_id and await asyncio.to_thread(
+                    self._test_is_active, test_id
+                ):
+                    self._test_id = ""
+                    await asyncio.to_thread(self._clear_testing_on_disk, test_id)
+                    raise
+                result = None
+            except TimeoutError:
+                result = ("unreachable", None, None)
+            finally:
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
+                if self._test_task is task:
+                    self._test_task = None
+        seconds = time.monotonic() - started_at
+
+        async def record(_subject: str, _values: dict[str, Any]) -> Outcome:
+            return self._apply_test(built, test_id, started_key, result, seconds)
+
+        return record
+
     async def _act(
         self,
         ctx: Context | None,
@@ -812,13 +904,14 @@ class ComputeTab(TabActions):
                 is_error=True,
             )
         handler = self._handlers()[action]
+        merged = as_dict(values) | (choice or {})
         failed: Exception | None = None
         first = self._reaching().get(action)
         if first is not None:
             # Its step that reaches a site runs before the lock, so other presses
             # on the page don't wait on that site.
             try:
-                handler = await first(grant.subject)
+                handler = await first(grant.subject, merged)
             except Exception as exc:  # said under the lock, as a handler's failure is
                 failed = exc
         async with self._lock:
@@ -827,7 +920,7 @@ class ComputeTab(TabActions):
             try:
                 if failed is not None:
                     raise failed
-                outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
+                outcome = await handler(grant.subject, merged)
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
                 self.state.notice = f"That did not work: {type(exc).__name__}."
@@ -841,8 +934,9 @@ class ComputeTab(TabActions):
                 if self._known is not None:
                     self._known.pop(grant.subject, None)
                 self._reading.pop(grant.subject, None)
-            await asyncio.to_thread(self._save_state)
-            self._seen = await asyncio.to_thread(self._snapshot)
+            if outcome.persist:
+                await asyncio.to_thread(self._save_state)
+                self._seen = await asyncio.to_thread(self._snapshot)
             # Within the page's read budget: a site that is slow to answer shows what
             # relay last knew, and the page is announced again when its read ends.
             views = await self.views(READ_BUDGET_S, again=True)

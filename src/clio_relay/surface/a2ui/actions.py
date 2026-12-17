@@ -83,6 +83,8 @@ class Outcome:
     resend: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
     toast: dict[str, Any] | None = None
     """What a client that shows toasts says: ``message``, ``tone``, and an optional ``undo``."""
+    persist: bool = True
+    """Whether the action changed tab state and should write ``compute-tab.json``."""
 
 
 Handler = Callable[[str, dict[str, Any]], Awaitable[Outcome]]
@@ -117,19 +119,23 @@ class TabActions(DialogActions):
             surfaces.OPEN_DIALOG: self.open_dialog,
             surfaces.PICK: self.pick,
             surfaces.TEST_ENDPOINT: self.test_endpoint,
+            surfaces.STOP_TEST: self.stop_test,
             surfaces.SAVE_ENDPOINT: self.save_endpoint,
             surfaces.BACK: self.back,
             surfaces.CLOSE_DIALOG: self.close_dialog,
             surfaces.UNDO: self.undo,
         }
 
-    def _reaching(self) -> dict[str, Callable[[str], Awaitable[Handler]]]:
+    def _reaching(self) -> dict[str, Callable[[str, dict[str, Any]], Awaitable[Handler]]]:
         """Return the actions whose first step reaches a site, and that step.
 
         The tab runs it before taking its lock, so a press elsewhere on the page
         never waits on a slow site; the handler it returns runs under the lock.
         """
-        return {surfaces.PROBE_SITE: self.probe_first}
+        return {
+            surfaces.PROBE_SITE: self.probe_first,
+            surfaces.TEST_ENDPOINT: self.test_first,
+        }
 
     def _resend(self, surface_id: str, outcome: Outcome, data: dict[str, Any]) -> list[str]:
         """Return the paths to send again: the action's, then every form's ``valid`` map.
@@ -252,6 +258,7 @@ class TabActions(DialogActions):
         self.state.editing.add(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self._cancel_test()
         self.state.add = {}
         self.state.errors.pop(surfaces.ADD_DIALOG, None)
         self.state.dialog = EDIT_DIALOG + site_id
@@ -404,7 +411,7 @@ class TabActions(DialogActions):
         result = await probe_site(site, site.identity or "", "sites", self.service.paths)
         return await self._probed(site, result)
 
-    async def probe_first(self, site_id: str) -> Handler:
+    async def probe_first(self, site_id: str, _values: dict[str, Any]) -> Handler:
         """Probe the site, then return the handler that records what it found."""
         try:
             site = self.service.sites.get(site_id)
