@@ -23,6 +23,7 @@ TITLES = {
     surfaces.OPEN_DIALOG: "Open the add-site or defaults dialog",
     surfaces.PICK: "Pick a site, a computer or a protocol in the add-site dialog",
     surfaces.TEST_ENDPOINT: "Test a site before adding it",
+    surfaces.STOP_TEST: "Stop an in-progress site test",
     surfaces.SAVE_ENDPOINT: "Add a tested site",
     surfaces.BACK: "Go back from a test in the add-site dialog",
     surfaces.CLOSE_DIALOG: "Close a dialog",
@@ -69,6 +70,7 @@ ANNOTATIONS = {
     surfaces.BACK: PAGE_ONLY,
     surfaces.CLOSE_DIALOG: PAGE_ONLY,
     surfaces.TEST_ENDPOINT: ADDS,
+    surfaces.STOP_TEST: PAGE_ONLY,
     surfaces.SAVE_ENDPOINT: ADDS,
     surfaces.UNDO: REPLACES,
 }

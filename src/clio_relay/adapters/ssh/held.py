@@ -49,6 +49,7 @@ from clio_relay.adapters.ssh.profile import Profile
 from clio_relay.asks import askpass
 from clio_relay.asks.runner import Runner
 from clio_relay.jobs.handles import STALL_S, StallReport
+from clio_relay.net import proxy as proxies
 
 logger = logging.getLogger(__name__)
 
@@ -315,6 +316,20 @@ async def failure_text(
             else "Temporary failure in name resolution"
         )
         return f"ssh: Could not resolve hostname {profile.host}: {what}{dialed}"
+    if isinstance(exc, proxies.ProxyError):
+        if exc.status == 403:
+            reason = "Connection refused (blocked by network policy)"
+        elif exc.status == 407:
+            reason = "Proxy authentication required"
+        elif exc.status == 504:
+            reason = "Connection timed out"
+        elif exc.detail:
+            reason = exc.detail
+        elif exc.status is not None:
+            reason = "Host could not be reached"
+        else:
+            reason = "Could not reach the network proxy"
+        return f"ssh: connect to host {dialer.where(profile)}: {reason}"
     if isinstance(exc, TimeoutError):
         return f"ssh: connect to host {dialer.where(profile)}: Connection timed out{dialed}"
     if isinstance(exc, OSError):
@@ -397,17 +412,27 @@ async def connect(
     elif profile.proxy_command:
         options["proxy_command"] = dialer.proxy_argv(profile.proxy_command, profile)
     route: list[str] = []
+    sock: socket.socket | None = None
     try:
         if tunnel is None and not profile.proxy_command:
-            options["sock"], route = await dialer.dial(
-                profile, options["connect_timeout"], timeout_s
-            )
+            sock, route = await dialer.dial(profile, options["connect_timeout"], timeout_s)
+            options["sock"] = sock
         conn, _ = await asyncssh.create_connection(lambda: client, profile.host, **options)
     except (asyncssh.Error, OSError, ValueError) as exc:
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
         text = await failure_text(exc, profile, client, tunnel, extra_known, route)
         for done in reversed(hops):
             done.close()
         raise SshFailure(text) from exc
+    except BaseException:
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
+        for done in reversed(hops):
+            done.close()
+        raise
     return Conn(conn=conn, client=client, capacity=capacity, hops=hops)
 
 

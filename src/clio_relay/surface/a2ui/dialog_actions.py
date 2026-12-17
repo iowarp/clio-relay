@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from clio_relay import catalog
@@ -56,7 +57,7 @@ from clio_relay.surface.a2ui.tokens import ActionTokens
 from clio_relay.surface.a2ui.values import as_dict, first, sentence
 
 if TYPE_CHECKING:
-    from clio_relay.surface.a2ui.actions import Outcome
+    from clio_relay.surface.a2ui.actions import Handler, Outcome
     from clio_relay.surface.service import RelayService
 
 logger = logging.getLogger(__name__)
@@ -114,9 +115,40 @@ class DialogActions:
     service: RelayService
     state: TabState
     tokens: ActionTokens
+    _test_id: str = ""
+    _test_task: asyncio.Task[Any] | None = None
 
     def forms(self) -> dict[str, Form]:
         raise NotImplementedError
+
+    async def test_first(self, _subject: str, values: dict[str, Any]) -> Handler:
+        raise NotImplementedError
+
+    def testing_status(self) -> str:
+        """Return the live status line for an in-flight Add site test, or ``""``."""
+        active = as_dict(self.state.add.get("testing"))
+        if not active or self.state.dialog != ADD_DIALOG:
+            return ""
+        started_at = active.get("started_at")
+        if (
+            isinstance(started_at, (int, float))
+            and time.time() - started_at > TEST_TIMEOUT_S + 15.0
+        ):
+            return ""
+        return str(active.get("line") or "")
+
+    def _cancel_test(self) -> bool:
+        """Cancel any in-flight Add site test (in this process or another) and drop its result."""
+        active = as_dict(self.state.add.pop("testing", None))
+        was_running = bool(
+            active or self._test_id or (self._test_task is not None and not self._test_task.done())
+        )
+        self._test_id = ""
+        task = self._test_task
+        self._test_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        return was_running
 
     async def _saved(self, site: SiteEntry, done: str) -> None:
         raise NotImplementedError
@@ -164,6 +196,7 @@ class DialogActions:
 
     async def open_dialog(self, subject: str, values: dict[str, Any]) -> Outcome:
         if subject == ADD_SUBJECT:
+            self._cancel_test()
             picked = first(values.get("value"))
             if picked:
                 item = next(
@@ -186,10 +219,25 @@ class DialogActions:
 
     async def close_dialog(self, subject: str, _values: dict[str, Any]) -> Outcome:
         if subject == ADD_SUBJECT:
+            self._cancel_test()
             self.state.add = {}
             self.state.errors.pop(ADD_DIALOG, None)
             if self.state.dialog == ADD_DIALOG:
                 self.state.dialog = ""
+        return _outcome(True)
+
+    async def stop_test(self, subject: str, _values: dict[str, Any]) -> Outcome:
+        if subject != ADD_SUBJECT:
+            return _outcome(False)
+        was_running = self._cancel_test()
+        if was_running and self.state.dialog == ADD_DIALOG:
+            draft = as_dict(self.state.add.get("draft"))
+            self.state.add["test"] = {
+                "state": "stopped",
+                "key": draft_key(draft),
+                "line": _("Test stopped"),
+            }
+            self.state.errors.pop(ADD_DIALOG, None)
         return _outcome(True)
 
     def close_site_dialog(self, site_id: str) -> None:
@@ -218,6 +266,7 @@ class DialogActions:
             if len(parts) != 3 or not parts[1] or not parts[2]:
                 return _outcome(False)
             _, adapter, field_key = parts
+            self._cancel_test()
             draft = self._set_draft(values)
             configs = as_dict(draft.get("config"))
             current = as_dict(configs.get(adapter))
@@ -227,6 +276,7 @@ class DialogActions:
             return _outcome(True)
         if column not in _PICKED:
             return _outcome(False)
+        self._cancel_test()
         draft = self._set_draft(values)
         draft[column] = first(values.get("value"))
         if column == "site":
@@ -286,6 +336,7 @@ class DialogActions:
             draft["config"] = configs | {protocol: current | {"ssh_profile": alias}}
 
     async def back(self, _subject: str, values: dict[str, Any]) -> Outcome:
+        self._cancel_test()
         self._set_draft(values)
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
@@ -302,25 +353,61 @@ class DialogActions:
             sites=inputs.sites,
         )
 
-    async def test_endpoint(self, _subject: str, values: dict[str, Any]) -> Outcome:
+    def _start_test(self, values: dict[str, Any]) -> tuple[Built, dict[str, Any], str, str] | None:
+        """Prepare an Add site test under the tab lock and mark it in progress."""
+        self._cancel_test()
         draft = self._set_draft(values)
         self._forget_test()
         built = self._build(draft)
         if built.entry is None:
             self.state.errors[ADD_DIALOG] = built.errors
-            return _outcome(False)
+            return None
         self.state.errors.pop(ADD_DIALOG, None)
+        test_id = uuid.uuid4().hex
+        self._test_id = test_id
+        protocol = protocol_name(built.entry.adapter)
+        started_key = draft_key(draft)
+        line = _("Testing {site} over {protocol}…", site=built.title, protocol=protocol)
+        self.state.add["testing"] = {
+            "id": test_id,
+            "line": line,
+            "key": started_key,
+            "started_at": time.time(),
+        }
+        return built, draft, test_id, started_key
+
+    def _apply_test(
+        self,
+        built: Built,
+        test_id: str,
+        started_key: str,
+        result: tuple[str, str | None, Any] | None,
+        seconds: float,
+    ) -> Outcome:
+        """Record a finished test under the tab lock, dropping stale or cancelled ones."""
+        from clio_relay.surface.a2ui.actions import Outcome
+
+        active = as_dict(self.state.add.get("testing"))
+        if (
+            result is None
+            or self._test_id != test_id
+            or active.get("id") != test_id
+            or self.state.dialog != ADD_DIALOG
+            or draft_key(as_dict(self.state.add.get("draft"))) != started_key
+        ):
+            if active.get("id") == test_id:
+                self.state.add.pop("testing", None)
+                return Outcome(ok=True, resend={SITES_SURFACE: DIALOG_PATHS})
+            return Outcome(ok=True, persist=False)
+        self.state.add.pop("testing", None)
+        if self._test_id == test_id:
+            self._test_id = ""
         entry = built.entry
-        started = time.monotonic()
-        try:
-            state, detail, info = await asyncio.wait_for(
-                try_site(entry, self.service.paths, once=True), TEST_TIMEOUT_S
-            )
-        except TimeoutError:
-            state, detail, info = "unreachable", None, None
-        seconds = time.monotonic() - started
+        assert entry is not None
+        state, detail, info = result
         protocol = protocol_name(entry.adapter)
-        test: dict[str, Any] = {"state": state, "key": draft_key(draft)}
+        draft = as_dict(self.state.add.get("draft"))
+        test: dict[str, Any] = {"state": state, "key": started_key}
         if state in SAVABLE:
             save = as_dict(draft.get("save"))
             # The draft holds every field, empty until the person fills it: fill the empty ones.
@@ -333,6 +420,7 @@ class DialogActions:
                 if save.get(key) in (None, "", []):
                     save[key] = value
             draft["save"] = save
+            self.state.add["draft"] = draft
         if state == "ready":
             test["line"] = ready_line(built.title, entry.adapter, info, seconds)
             if detail:
@@ -366,7 +454,36 @@ class DialogActions:
         self.state.add["view"] = "test"
         return _outcome(state == "ready")
 
+    async def test_endpoint(self, _subject: str, values: dict[str, Any]) -> Outcome:
+        started = self._start_test(values)
+        if started is None:
+            return _outcome(False)
+        built, _draft, test_id, started_key = started
+        assert built.entry is not None
+        started_at = time.monotonic()
+        result: tuple[str, str | None, Any] | None = None
+        if self._test_id == test_id:
+            task = asyncio.create_task(try_site(built.entry, self.service.paths, once=True))
+            self._test_task = task
+            try:
+                result = await asyncio.wait_for(task, TEST_TIMEOUT_S)
+            except asyncio.CancelledError:
+                if self._test_id == test_id:
+                    self._test_id = ""
+                    if as_dict(self.state.add.get("testing")).get("id") == test_id:
+                        self.state.add.pop("testing", None)
+                    raise
+                result = None
+            except TimeoutError:
+                result = ("unreachable", None, None)
+            finally:
+                if self._test_task is task:
+                    self._test_task = None
+        seconds = time.monotonic() - started_at
+        return self._apply_test(built, test_id, started_key, result, seconds)
+
     async def save_endpoint(self, _subject: str, values: dict[str, Any]) -> Outcome:
+        self._cancel_test()
         draft = self._set_draft(values)
         if not passed(self.state):
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: _("Test it again before you save it")}

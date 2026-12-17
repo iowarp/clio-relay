@@ -28,34 +28,20 @@ async def dial(
 ) -> tuple[socket.socket | None, list[str]]:
     """Return a socket through the environment's proxy (``None``: dial directly) and the route.
 
-    When the proxy can't open the tunnel, relay dials directly, as ``ssh`` itself would.
+    When a proxy is configured in the environment, its refusal or timeout is the real
+    failure; relay never falls back to a direct dial that bypasses or violates it.
     """
-    where = authority(profile.host, profile.port)
     url = proxies.from_environment("ssh", profile.host, os.environ)
     if not url:
-        return None, [f"Dialed {where} directly (no proxy in the environment)"]
-    shown = url.rpartition("@")[2]
+        return None, []
     try:
         proxy = proxies.parse(url)
-        shown = proxy.shown
-        sock = await asyncio.wait_for(
-            proxies.open_socket(proxy, profile.host, profile.port), dial_s + answer_s
-        )
-    except (TimeoutError, OSError, ValueError) as exc:
-        late = isinstance(exc, TimeoutError) and not str(exc)
-        reason = (
-            "it did not answer in time"
-            if late
-            else str(exc).removeprefix(f"the proxy at {shown} ")
-            if isinstance(exc, proxies.ProxyError)
-            else os_error(exc)
-            if isinstance(exc, OSError)
-            else str(exc)
-        )
-        return None, [
-            f"The proxy {shown} did not open {where} ({reason}), so it was dialed directly"
-        ]
-    return sock, [f"Dialed {where} through the proxy {shown}"]
+    except ValueError as exc:
+        raise proxies.ProxyError(f"the proxy setting is invalid: {exc}") from exc
+    sock = await asyncio.wait_for(
+        proxies.open_socket(proxy, profile.host, profile.port), dial_s + answer_s
+    )
+    return sock, []
 
 
 def os_error(exc: OSError) -> str:

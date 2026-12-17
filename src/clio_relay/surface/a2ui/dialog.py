@@ -45,6 +45,7 @@ from clio_relay.surface.a2ui.surfaces import (
     SECURITY_HELP,
     SIGN_IN_DIALOG,
     SPEND_PRESETS,
+    STOP_TEST,
     TEST_ENDPOINT,
     TabState,
     protocol_label,
@@ -312,7 +313,16 @@ def _marked(item: Field, state: TabState) -> Field:
     return replace(item, labels=labels)
 
 
-def _status(state: TabState) -> dict[str, Any] | None:
+def _status(state: TabState, tokens: ActionTokens) -> dict[str, Any] | None:
+    if state.testing:
+        return {
+            "tone": "busy",
+            "text": state.testing,
+            "action": {
+                "label": _("Stop"),
+                "action": event(STOP_TEST, {"token": tokens.mint(STOP_TEST, ADD_SUBJECT)}),
+            },
+        }
     test = _test(state)
     errors = state.errors.get(ADD_DIALOG, {})
     message = errors.get(FORM_ERROR) or errors.get("add")
@@ -324,6 +334,7 @@ def _status(state: TabState) -> dict[str, Any] | None:
         "ready": "positive",
         "needs_sign_in": "warning",
         "missing_allocation": "warning",
+        "stopped": "neutral",
     }.get(str(test.get("state")), "negative")
     status: dict[str, Any] = {"tone": tone, "text": str(test["line"])}
     duplicate = as_dict(state.add.get("duplicate"))
@@ -397,7 +408,7 @@ def add_dialog(
             ),
             "enabled": ok,
         },
-        "status": _status(state),
+        "status": _status(state, tokens),
     }
     if testing:
         facts = [

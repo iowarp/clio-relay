@@ -9,17 +9,25 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastmcp import Client
 
 from clio_relay.surface.a2ui import ACTIONS, TAB_URI
+from clio_relay.surface.a2ui import tab as compute_tab
 from clio_relay.surface.a2ui.dialog import passed
 from clio_relay.surface.a2ui.newsite import draft_key
-from clio_relay.surface.a2ui.surfaces import REACHES, TabState
+from clio_relay.surface.a2ui.surfaces import (
+    CLOSE_DIALOG,
+    REACHES,
+    STOP_TEST,
+    TEST_ENDPOINT,
+    TabState,
+)
 from clio_relay.surface.server import create_server
 from clio_relay.surface.settings import RelayPaths
 
 from ..conftest import add_site
-from .a2ui_host import TOOLS, Host, basic_client, said
+from .a2ui_host import TOOLS, Host, a2ui_client, basic_client, said
 
 
 def test_plain_clients_see_the_tools_and_no_tab(relay_paths: RelayPaths) -> None:
@@ -114,3 +122,156 @@ def test_a_tested_worker_draft_stays_savable_after_its_token_is_scrubbed() -> No
     read_back = TabState.from_dict(state.to_dict())
     assert "token" not in read_back.add["draft"]["config"]["worker"]["rendezvous"]
     assert passed(read_back)
+
+
+def test_add_dialog_test_runs_off_lock_shows_busy_status_and_stops_cleanly(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_try_site(*_args: object, **_kwargs: object) -> tuple[str, str | None, object]:
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ("unreachable", None, None)
+
+    monkeypatch.setattr(compute_tab, "try_site", slow_try_site)
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            dialog = host.component("add-dialog")
+            test_action = dialog["test"]["action"]["event"]
+            assert test_action["name"] == TEST_ENDPOINT
+            values = {
+                "tab": "add-own",
+                "ownProtocol": "ssh",
+                "own": {"name": "demo"},
+                "config": {"ssh": {"ssh_profile": "demo-host"}},
+            }
+            test_task = asyncio.create_task(
+                client.call_tool(
+                    TEST_ENDPOINT, {"token": test_action["context"]["token"], "values": values}
+                )
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            await host.open()
+            live = host.component("add-dialog")
+            status = live["status"]
+            assert status["tone"] == "busy"
+            assert "demo" in status["text"]
+            assert status["action"]["label"] == "Stop"
+            stop_event = status["action"]["action"]["event"]
+            assert stop_event["name"] == STOP_TEST
+            await asyncio.wait_for(client.call_tool(STOP_TEST, stop_event["context"]), 5)
+            await asyncio.wait_for(cancelled.wait(), 5)
+            await asyncio.wait_for(test_task, 5)
+            await host.open()
+            after = host.component("add-dialog")
+            assert after["status"]["tone"] == "neutral"
+            assert after["status"]["text"] == "Test stopped"
+
+    asyncio.run(scenario())
+
+
+def test_closing_add_dialog_cancels_test_and_never_reopens(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_try_site(*_args: object, **_kwargs: object) -> tuple[str, str | None, object]:
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ("ready", "ok", None)
+
+    monkeypatch.setattr(compute_tab, "try_site", slow_try_site)
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths) as client:
+            host = Host(client)
+            await host.open()
+            await host.add()
+            dialog = host.component("add-dialog")
+            test_token = dialog["test"]["action"]["event"]["context"]["token"]
+            close_event = dialog["onClose"]["event"]
+            assert close_event["name"] == CLOSE_DIALOG
+            values = {
+                "tab": "add-own",
+                "ownProtocol": "ssh",
+                "own": {"name": "demo"},
+                "config": {"ssh": {"ssh_profile": "demo-host"}},
+            }
+            test_task = asyncio.create_task(
+                client.call_tool(TEST_ENDPOINT, {"token": test_token, "values": values})
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            await asyncio.wait_for(client.call_tool(CLOSE_DIALOG, close_event["context"]), 5)
+            await asyncio.wait_for(cancelled.wait(), 5)
+            await asyncio.wait_for(test_task, 5)
+            await host.open()
+            assert not host.is_open("add-dialog")
+
+    asyncio.run(scenario())
+
+
+def test_another_relay_reads_testing_status_and_stops_test(
+    relay_paths: RelayPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop or Close on a second relay process cancels the first relay's in-flight test."""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_try_site(*_args: object, **_kwargs: object) -> tuple[str, str | None, object]:
+        started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ("ready", "ok", None)
+
+    monkeypatch.setattr(compute_tab, "try_site", slow_try_site)
+    monkeypatch.setattr(compute_tab, "TEST_CANCEL_POLL_S", 0.02)
+
+    async def scenario() -> None:
+        async with a2ui_client(relay_paths) as runner, a2ui_client(relay_paths) as reader:
+            reader_host = Host(reader)
+            await reader_host.open()
+            await reader_host.add()
+            dialog = reader_host.component("add-dialog")
+            test_token = dialog["test"]["action"]["event"]["context"]["token"]
+            values = {
+                "tab": "add-own",
+                "ownProtocol": "ssh",
+                "own": {"name": "demo"},
+                "config": {"ssh": {"ssh_profile": "demo-host"}},
+            }
+            test_task = asyncio.create_task(
+                runner.call_tool(TEST_ENDPOINT, {"token": test_token, "values": values})
+            )
+            await asyncio.wait_for(started.wait(), 5)
+            await reader_host.open()
+            live = reader_host.component("add-dialog")
+            assert live["status"]["tone"] == "busy"
+            stop_event = live["status"]["action"]["action"]["event"]
+            assert stop_event["name"] == STOP_TEST
+            await asyncio.wait_for(reader.call_tool(STOP_TEST, stop_event["context"]), 5)
+            await asyncio.wait_for(cancelled.wait(), 5)
+            await asyncio.wait_for(test_task, 5)
+            await reader_host.open()
+            after = reader_host.component("add-dialog")
+            assert after["status"]["tone"] == "neutral"
+            assert after["status"]["text"] == "Test stopped"
+
+    asyncio.run(scenario())
