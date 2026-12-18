@@ -771,7 +771,6 @@ def _step_test(
     state: TabState,
     tokens: ActionTokens,
     inputs: DialogInputs,
-    test_action: dict[str, Any],
 ) -> str:
     header, list_status, steps = _build_test_steps(state, tokens, inputs)
     props: dict[str, Any] = {
@@ -786,18 +785,7 @@ def _step_test(
             "action": event(STOP_TEST, {"token": tokens.mint(STOP_TEST, ADD_SUBJECT)}),
             "enabled": True,
         }
-    children = [tree.step_list("add-test-steps", steps, **props)]
-    tstate = str(_test(state).get("state") or "")
-    if not running and passed(state) and tstate != "needs_sign_in":
-        retry_btn = tree.icon_button(
-            "add-test-again",
-            "refresh",
-            _("Test again"),
-            test_action,
-            tooltip=_("Test again"),
-        )
-        children.append(tree.row("add-test-actions", [retry_btn], justify="start", align="center"))
-    return tree.column("add-step-test", children)
+    return tree.column("add-step-test", [tree.step_list("add-test-steps", steps, **props)])
 
 
 # Step 4: Save
@@ -1013,7 +1001,7 @@ def add_dialog(
             "enabled": True,
         }
     elif step == STEP_TEST:
-        props["content"] = _step_test(tree, state, tokens, inputs, test_action)
+        props["content"] = _step_test(tree, state, tokens, inputs)
         props["back"] = {"label": _("Back"), "action": back_action}
         tstate = str(_test(state).get("state") or "")
         running = bool(state.testing) or as_dict(state.add.get("sign_in")).get("state") == "running"
@@ -1024,6 +1012,12 @@ def add_dialog(
                 "enabled": True,
             }
         else:
+            if not running and ok and tstate != "needs_sign_in":
+                props["test"] = {
+                    "label": _("Test again"),
+                    "action": test_action,
+                    "enabled": True,
+                }
             props["confirm"] = {
                 "label": _("Continue to Save"),
                 "action": next_action,
