@@ -16,13 +16,14 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
 from clio_relay import catalog
 from clio_relay.adapters import registry
 from clio_relay.adapters.base import SiteInfo
+from clio_relay.adapters.registry import OFFERED_PROTOCOLS
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.catalog import CatalogSite
 from clio_relay.jobs.refusals import Refusal
@@ -31,6 +32,7 @@ from clio_relay.sites.store import SiteStore
 from clio_relay.surface.a2ui import saved
 from clio_relay.surface.a2ui.forms import Field, Form, FormError, parse
 from clio_relay.surface.a2ui.i18n import _
+from clio_relay.surface.a2ui.site_details import ALLOC_NONE, ALLOC_OTHER
 from clio_relay.surface.a2ui.surfaces import (
     ADD_TABS,
     NAME,
@@ -38,12 +40,17 @@ from clio_relay.surface.a2ui.surfaces import (
     SPEND,
     SPEND_LIMIT_FIELD,
     protocol_name,
+    protocol_order,
     scheduler_name,
     scrub_draft_secrets,
 )
 from clio_relay.surface.a2ui.values import as_dict, located, site_values
 
 CATALOG_TAB, SAVED_TAB, OWN_TAB = ADD_TABS
+STEP_COMPUTER = 0
+STEP_PROTOCOL = 1
+STEP_TEST = 2
+STEP_SAVE = 3
 SAVE_FIELDS = (NAME, POLICY, SPEND, SPEND_LIMIT_FIELD)
 OWN_FIELDS = (
     Field("name", "Name", "text", required=True),
@@ -52,6 +59,24 @@ OWN_FIELDS = (
 SAVED_HOST = "host:"
 CLIO_HOST = "clio:"
 REMOVED = "removed:"
+
+# Real credential inputs shown on Step 2 for each protocol, beyond required/asked fields.
+_EXTRA_SHOWN: dict[str, tuple[str, ...]] = {
+    "ssh": ("ssh_profile", "identity_file", "askpass"),
+    "globus": ("endpoint", "collection"),
+    "tapis": ("tenant_id", "base_url", "system_id"),
+    "iri": ("base_url", "resource_id"),
+    "worker": ("ssh_profile", "link_mode", "rendezvous"),
+}
+
+
+def remote_protocols(forms: dict[str, Form], *, include_local: bool = False) -> list[str]:
+    """Return protocols offered for new sites, in the confirmed tab order."""
+    names = [name for name in OFFERED_PROTOCOLS if name in forms and forms[name].listed]
+    if include_local and "local" in forms and forms["local"].listed and "local" not in names:
+        names.append("local")
+    return protocol_order(names)
+
 
 _ID = re.compile(r"[^a-z0-9_-]+")
 
@@ -74,9 +99,11 @@ def free_id(base: str, taken: Iterable[str]) -> str:
 
 
 def shown_fields(form: Form | None) -> tuple[Field, ...]:
-    """Return the settings the dialog asks for: a protocol's required ones, and the
-    optional ones its ``Config`` marks to ask when adding (``ASK_WHEN_ADDED``)."""
-    return tuple(item for item in form.fields if item.required or item.asked) if form else ()
+    """Return the settings Step 2 asks for: required, ASK_WHEN_ADDED, and credential fields."""
+    if form is None:
+        return ()
+    extra = set(_EXTRA_SHOWN.get(form.adapter, ()))
+    return tuple(item for item in form.fields if item.required or item.asked or item.key in extra)
 
 
 def draft_key(add: dict[str, Any]) -> str:
@@ -86,6 +113,17 @@ def draft_key(add: dict[str, Any]) -> str:
     them would never match the draft read back, so Save would stay off.
     """
     add = scrub_draft_secrets(add)
+    if "step" in add or "address" in add:
+        protocol = str(add.get("protocol") or "ssh")
+        picked = {
+            "address": str(add.get("address") or "").strip(),
+            "site": add.get("site") or None,
+            "saved": add.get("saved") or None,
+            "protocol": protocol,
+            "config": as_dict(as_dict(add.get("config")).get(protocol)),
+        }
+        text = json.dumps(picked, sort_keys=True, default=str)
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
     tab = str(add.get("tab") or CATALOG_TAB)
     protocol = _protocol(add)
     picked = {
@@ -411,11 +449,30 @@ def _detail(adapter: str, config: dict[str, Any]) -> str:
     return name
 
 
-def _changes(add: dict[str, Any], final: bool, errors: dict[str, str]) -> dict[str, Any]:
-    """Return the Save step's name, security and spending, once a test has passed."""
+def _chosen_account(save: dict[str, Any]) -> str | None:
+    """Resolve the unified Allocation picker value (found account, none, or custom text)."""
+    raw: Any = save.get("account")
+    if isinstance(raw, list):
+        items = cast(list[Any], raw)
+        picked = str(items[0] if items else "").strip()
+    else:
+        picked = str(raw or "").strip()
+    if not picked or picked == ALLOC_NONE:
+        return None
+    if picked == ALLOC_OTHER:
+        other = str(save.get("account_other") or "").strip()
+        return other or None
+    return picked
+
+
+def _changes(
+    add: dict[str, Any], final: bool, errors: dict[str, str], adapter: str = ""
+) -> tuple[dict[str, Any], str | None]:
+    """Return ``(changes, account)`` from the Save step once a test has passed."""
     if not final:
-        return {}
-    values = site_values(SAVE_FIELDS, as_dict(add.get("save")), errors)
+        return {}, None
+    save = as_dict(add.get("save"))
+    values = site_values(SAVE_FIELDS, save, errors)
     changes: dict[str, Any] = {}
     if values.get("name"):
         changes["name"] = values["name"]
@@ -423,7 +480,152 @@ def _changes(add: dict[str, Any], final: bool, errors: dict[str, str]) -> dict[s
         changes["policy"] = values["policy"]
     if values.get("spend") is not None:
         changes["spend"] = {"ask": values["spend"]}
-    return changes
+    account = _chosen_account(save)
+    if account:
+        changes["defaults"] = {"account": account}
+    del adapter
+    return changes, account
+
+
+def _build_unified(
+    add: dict[str, Any],
+    store: SiteStore,
+    forms: dict[str, Form],
+    removed: list[dict[str, Any]],
+    *,
+    final: bool,
+    sites: list[CatalogSite] | None,
+    environ: dict[str, str] | None,
+) -> Built:
+    """Build a ``SiteEntry`` for the 4-step Add site draft."""
+    errors: dict[str, str] = {}
+    try:
+        taken = [site.id for site in store.list()]
+    except Refusal:
+        taken = []
+    address = str(add.get("address") or "").strip()
+    catalog_id = str(add.get("site") or "").strip()
+    saved_key = str(add.get("saved") or "").strip()
+    protocol = str(add.get("protocol") or "ssh").strip()
+    config_drafts = as_dict(add.get("config"))
+    changes, account = _changes(add, final, errors, protocol)
+
+    catalog_list = sites if sites is not None else catalog.grouped()
+    group = next((item for item in catalog_list if item.id == catalog_id), None)
+    if group is None and address:
+        wanted = _norm_place(address.rpartition("@")[-1])
+        group = next(
+            (item for item in catalog_list if _norm_place(item.address) == wanted),
+            None,
+        )
+
+    saved_item: SavedItem | None = None
+    if saved_key:
+        saved_item = next(
+            (item for item in saved_items(removed, taken, environ) if item.key == saved_key),
+            None,
+        )
+
+    if not address and group is None and saved_item is None:
+        return Built(None, {"add.address": _("Enter a cluster address or pick a facility")}, [])
+    if protocol not in forms:
+        return Built(None, {"add.protocol": _("Choose a connection protocol")}, [])
+
+    # Determine base config, title, and address from catalog or ~/.ssh/config item if present.
+    base_config: dict[str, Any] = {}
+    alternatives: dict[str, dict[str, Any]] = {}
+    title = ""
+    resolved_address: str | None = address or None
+    source_entry = None
+    reached: ssh_hosts.Destination | None = None
+
+    if saved_item is not None and saved_item.removed is not None and protocol == saved_item.adapter:
+        raw_removed = dict(saved_item.removed)
+        base_config = as_dict(raw_removed.get("config"))
+        title = str(raw_removed.get("name") or saved_item.title)
+        resolved_address = str(raw_removed.get("address") or "") or resolved_address
+    elif group is not None:
+        title = group.name
+        resolved_address = resolved_address or group.address
+        matching_way = next((way for way in group.ways if way.adapter == protocol), None)
+        if matching_way is not None:
+            source_entry = catalog.site(matching_way.entry)
+            listed = source_entry.to_site(None, protocol)
+            alias = own_alias(resolved_address, environ, names=(group.id, group.name))
+            base_config = with_alias(protocol, listed.config, alias)
+            alternatives = dict(listed.alternatives)
+        elif protocol in SSH_REACHED:
+            alias = own_alias(resolved_address, environ, names=(group.id, group.name))
+            if alias or resolved_address:
+                base_config = {"ssh_profile": alias or resolved_address}
+    elif saved_item is not None and saved_item.host is not None:
+        host = saved_item.host
+        title = host.alias
+        if protocol in SSH_REACHED:
+            base_config = {"ssh_profile": host.alias}
+            file = saved.saved_file(environ)
+            if saved_item.key.startswith(CLIO_HOST) and file is not None:
+                base_config["ssh_config"] = str(file)
+            try:
+                reached = ssh_hosts.resolve(host.alias, base_config.get("ssh_config"))
+                resolved_address = reached.host
+            except (OSError, ValueError):
+                resolved_address = host.hostname or host.alias
+        else:
+            resolved_address = host.hostname or host.alias
+    else:
+        host_part = address.rpartition("@")[-1]
+        title = host_part.split(".")[0] or address
+        if protocol in SSH_REACHED:
+            alias = own_alias(host_part, environ, names=(title,))
+            base_config = {"ssh_profile": alias or address}
+
+    config = _config(forms.get(protocol), base_config, as_dict(config_drafts.get(protocol)), errors)
+    if protocol == "ssh":
+        if add.get("detected_interactive"):
+            config = config | {"interactive_sign_in": True}
+        if account:
+            config = config | {"account": account}
+
+    facts: list[tuple[str, str]] = [
+        (
+            _("Computer"),
+            ", ".join(dict.fromkeys(part for part in (title, resolved_address) if part)),
+        ),
+        (_("Protocol"), _detail(protocol, config)),
+    ]
+    if reached is not None:
+        facts.append((_("Connects to"), _reach(reached)))
+    if errors:
+        return Built(None, errors, facts, title, resolved_address)
+
+    if source_entry is not None and group is not None:
+        chosen_alias = (
+            str(config.get("ssh_profile") or "").strip() if protocol in SSH_REACHED else ""
+        ) or own_alias(resolved_address, environ, names=(group.id, group.name))
+        others = {
+            name: with_alias(name, other, chosen_alias) for name, other in alternatives.items()
+        }
+        merged_changes: dict[str, Any] = {"config": config, "name": title}
+        if others:
+            merged_changes["alternatives"] = others
+        merged_changes |= changes
+        site_id = free_id(group.id, taken)
+        try:
+            entry = store.from_catalog(source_entry, site_id, protocol, merged_changes)
+        except (ValidationError, Refusal) as exc:
+            return Built(None, _refused(exc), facts, title, resolved_address)
+        return Built(entry, {}, facts, entry.title, entry.address)
+
+    base_id = group.id if group is not None else slug(title or resolved_address or "site")
+    raw: dict[str, Any] = {
+        "id": free_id(base_id, taken),
+        "name": title or resolved_address or base_id,
+        "address": resolved_address,
+        "adapter": protocol,
+        "config": config,
+    } | changes
+    return _validated(raw, store, facts)
 
 
 def build(
@@ -438,15 +640,17 @@ def build(
 ) -> Built:
     """Return the site the add dialog's draft stands for.
 
-    ``final`` reads the Save step's name, security and spending too.
+    ``final`` reads the Save step's name, allocation, security and spending too.
     """
+    if "step" in add or "address" in add:
+        return _build_unified(add, store, forms, removed, final=final, sites=sites, environ=environ)
     tab = str(add.get("tab") or CATALOG_TAB)
     errors: dict[str, str] = {}
     try:
         taken = [site.id for site in store.list()]
     except Refusal:
         taken = []
-    changes = _changes(add, final, errors)
+    changes, account = _changes(add, final, errors)
     config_drafts = as_dict(add.get("config"))
     if tab == CATALOG_TAB:
         found = {site.id: site for site in (sites if sites is not None else catalog.grouped())}
@@ -461,6 +665,8 @@ def build(
         config = _config(
             forms.get(way.adapter), base, as_dict(config_drafts.get(way.adapter)), errors
         )
+        if way.adapter == "ssh" and account:
+            config = config | {"account": account}
         # Carry the SSH host the person actually chose (and tested) to SSH-reached alternatives,
         # not the initial ~/.ssh/config prefill guess.
         chosen_alias = (
@@ -473,7 +679,10 @@ def build(
         if others != listed.alternatives:
             changes = {"alternatives": others} | changes
         facts = [
-            (_("Site"), ", ".join(part for part in (group.name, group.address) if part)),
+            (
+                _("Site"),
+                ", ".join(dict.fromkeys(part for part in (group.name, group.address) if part)),
+            ),
             (_("Protocol"), _detail(way.adapter, config)),
         ]
         if errors:
@@ -501,20 +710,26 @@ def build(
             host = item.host
             assert host is not None
             config: dict[str, Any] = {"ssh_profile": host.alias}
+            if account:
+                config["account"] = account
             file = saved.saved_file(environ)
             if item.key.startswith(CLIO_HOST) and file is not None:
                 config["ssh_config"] = str(file)
             reached = ssh_hosts.resolve(host.alias, config.get("ssh_config"))
+            adapter = str(add.get("savedProtocol") or item.adapter or "ssh")
             raw = {
                 "id": free_id(slug(host.alias), taken),
                 "name": host.alias,
                 "address": reached.host,
-                "adapter": "ssh",
+                "adapter": adapter,
                 "config": config,
             } | changes
         facts = [
             (_("Computer"), item.title),
-            (_("Protocol"), _detail(item.adapter, as_dict(raw.get("config")))),
+            (
+                _("Protocol"),
+                _detail(str(raw.get("adapter") or item.adapter), as_dict(raw.get("config"))),
+            ),
         ]
         if reached is not None:
             facts.append((_("Connects to"), _reach(reached)))
@@ -528,8 +743,10 @@ def build(
     if adapter not in forms:
         errors["add.ownProtocol"] = _("Choose a protocol")
     config = _config(forms.get(adapter), {}, as_dict(config_drafts.get(adapter)), errors)
+    if adapter == "ssh" and account:
+        config = config | {"account": account}
     facts = [
-        (_("Computer"), ", ".join(part for part in (name, address) if part)),
+        (_("Computer"), ", ".join(dict.fromkeys(part for part in (name, address) if part))),
         (_("Protocol"), _detail(adapter, config) if adapter else ""),
     ]
     if errors:

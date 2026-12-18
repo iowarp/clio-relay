@@ -8,14 +8,16 @@ person's ``sites.yaml``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import ValidationError
 
+from clio_relay.adapters.registry import OFFERED_PROTOCOLS
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import CatalogEntry
 
@@ -106,17 +108,25 @@ class CatalogSite:
         return self.ways[0]
 
 
-def grouped(entries: list[CatalogEntry] | None = None) -> list[CatalogSite]:
+def grouped(
+    entries: list[CatalogEntry] | None = None,
+    *,
+    only_offered: bool = True,
+) -> list[CatalogSite]:
     """Return the catalog as sites: entries that share a ``site`` become one.
 
     A site's main entry is the one whose id is the site's id, else its first. Its
     protocols are the main entry's, then each other entry's in use, then the
     alternatives, each once. Featured sites come first, in their order, then the
-    rest by name, with the local computer last.
+    rest by name, with the local computer last. When ``only_offered`` is true,
+    hidden protocols are excluded from the returned ways (and sites with no
+    offered protocol are omitted).
     """
     found = sites() if entries is None else entries
     groups: dict[str, list[CatalogEntry]] = {}
     for entry in found:
+        if only_offered and entry.id != entry.group and entry.adapter not in OFFERED_PROTOCOLS:
+            continue
         groups.setdefault(entry.group, []).append(entry)
     result: list[CatalogSite] = []
     for group_id, members in groups.items():
@@ -134,8 +144,12 @@ def grouped(entries: list[CatalogEntry] | None = None) -> list[CatalogSite]:
         for adapter, entry in candidates:
             if adapter in seen:
                 continue
+            if only_offered and adapter not in OFFERED_PROTOCOLS:
+                continue
             seen.add(adapter)
             ways.append(Way(adapter=adapter, entry=entry.id, note=notes.get(adapter)))
+        if not ways:
+            continue
         result.append(
             CatalogSite(
                 id=group_id,
@@ -168,3 +182,30 @@ def skills() -> dict[str, str]:
         for item in sorted(folder.iterdir(), key=lambda entry: entry.name)
         if item.name.endswith(".md")
     }
+
+
+def recorded_tests() -> list[dict[str, str]]:
+    """Return the shipped ledger of catalog (site, adapter) pairs verified by live tests."""
+    ledger = _ROOT / "tested.json"
+    if not ledger.is_file():
+        return []
+    try:
+        raw: object = json.loads(ledger.read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    found: list[dict[str, str]] = []
+    for item in cast(list[Any], raw):
+        if not isinstance(item, dict):
+            continue
+        entry = cast(dict[str, Any], item)
+        site_id = entry.get("site")
+        adapter = entry.get("adapter")
+        if isinstance(site_id, str) and isinstance(adapter, str):
+            row = {"site": site_id, "adapter": adapter}
+            tested_at = entry.get("tested_at")
+            if isinstance(tested_at, str) and tested_at:
+                row["tested_at"] = tested_at
+            found.append(row)
+    return found

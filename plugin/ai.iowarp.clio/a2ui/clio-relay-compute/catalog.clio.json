@@ -46,6 +46,15 @@
     },
     "clio.picker.v1": {
       "kernel": "clio.picker.v1"
+    },
+    "clio.step-list.v1": {
+      "kernel": "clio.step-list.v1"
+    },
+    "clio.markdown.v1": {
+      "kernel": "clio.markdown.v1"
+    },
+    "clio.fact-groups.v1": {
+      "kernel": "clio.fact-groups.v1"
     }
   },
   "instructions": "instructions.md"

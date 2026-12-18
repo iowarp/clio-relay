@@ -17,6 +17,14 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 
 ENTRY_POINT_GROUP = "clio_relay.adapters"
 
+OFFERED_PROTOCOLS: tuple[str, ...] = ("ssh", "worker")
+"""Protocols offered in the Compute UI and catalog for this release.
+
+Unproven remote adapters (tapis, globus, iri, skypilot) stay installed in code
+but are hidden until proven live. To enable one, add its name here in display
+order, e.g. ``("ssh", "worker", "tapis", "globus", "iri")``.
+"""
+
 type AdapterClass = type[BaseAdapter[Any]]
 
 _registered: dict[str, AdapterClass] = {}

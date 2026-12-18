@@ -57,8 +57,15 @@ _WORDS = {
 # Labels a property name can't give. Globus's ``endpoint`` would read as the page's own
 # "Endpoint", so it names the Globus Compute endpoint it is.
 _LABELS = {
-    ("globus", "endpoint"): "Globus Compute endpoint ID",
+    ("globus", "endpoint"): "Globus Compute endpoint UUID",
+    ("globus", "collection"): "Globus collection ID",
     ("ssh", "ssh_profile"): "SSH host",
+    ("ssh", "identity_file"): "SSH key file",
+    ("ssh", "askpass"): "Askpass program",
+    ("tapis", "tenant_id"): "Tapis tenant",
+    ("tapis", "base_url"): "Tenant URL",
+    ("iri", "base_url"): "Facility API URL",
+    ("iri", "resource_id"): "Resource ID",
     ("worker", "ssh_profile"): "SSH host",
     ("worker", "link_mode"): "Connection method",
     ("worker", "rendezvous"): "Relay server",
@@ -79,8 +86,36 @@ _OPTION_SUBTITLES: dict[tuple[str, str], dict[str, str]] = {
         "xtcp": "Tries a direct connection first, falling back to the relay server",
     },
 }
-_HOST_HELP = "An alias from ~/.ssh/config or a saved SSH host"
-_HELP = {("ssh", "ssh_profile"): _HOST_HELP, ("worker", "ssh_profile"): _HOST_HELP}
+_HOST_HELP = "An alias from ~/.ssh/config or a hostname such as user@login.cluster.edu"
+_HELP = {
+    ("ssh", "ssh_profile"): _HOST_HELP,
+    (
+        "ssh",
+        "identity_file",
+    ): "Optional. Leave blank to use ~/.ssh/config IdentityFile or your SSH agent.",
+    ("ssh", "askpass"): "Optional program that answers key passphrases or interactive prompts.",
+    ("worker", "ssh_profile"): _HOST_HELP,
+    ("globus", "endpoint"): "UUID of the Globus Compute endpoint for this site.",
+    (
+        "globus",
+        "collection",
+    ): "Optional Globus collection UUID when the site transfers files via Globus.",
+    ("tapis", "tenant_id"): "Short Tapis tenant name such as tacc.",
+    ("tapis", "base_url"): "Base URL of the Tapis tenant API.",
+    ("iri", "base_url"): "Base URL of the facility's IRI API.",
+    ("iri", "resource_id"): "Resource identifier on the IRI facility.",
+}
+_PLACEHOLDERS = {
+    ("ssh", "ssh_profile"): "login.cluster.edu or user@host",
+    ("ssh", "identity_file"): "~/.ssh/id_ed25519",
+    ("globus", "endpoint"): "00000000-0000-0000-0000-000000000000",
+    ("tapis", "tenant_id"): "tacc",
+    ("iri", "base_url"): "https://api.facility.org/iri/v1",
+}
+# Fields managed automatically or through a dedicated picker (never shown as raw config fields):
+# - interactive_sign_in is detected during Test, never chosen by the person.
+# - account is edited through the unified Allocation picker on Save and Edit.
+_HIDDEN_FIELDS = frozenset({("ssh", "interactive_sign_in"), ("ssh", "account")})
 
 
 def humanize(key: str) -> str:
@@ -105,6 +140,7 @@ class Field:
     label: str
     kind: Kind
     help: str | None = None
+    placeholder: str | None = None
     required: bool = False
     options: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
@@ -123,8 +159,16 @@ class Field:
         """Return the choice's options as ChoicePicker options."""
         shown = self.labels or self.options
         return [
-            {"label": _(label), "value": value}
-            for label, value in zip(shown, self.options, strict=True)
+            {
+                "label": _(label),
+                "value": value,
+                **(
+                    {"description": _(self.option_subtitles[index])}
+                    if index < len(self.option_subtitles) and self.option_subtitles[index]
+                    else {}
+                ),
+            }
+            for index, (label, value) in enumerate(zip(shown, self.options, strict=True))
         ]
 
     def picker_items(self) -> list[dict[str, str]]:
@@ -230,6 +274,8 @@ def _fields_from(
 ) -> tuple[Field, ...]:
     fields: list[Field] = []
     for key, raw in properties.items():
+        if (adapter, key) in _HIDDEN_FIELDS:
+            continue
         own, _nullable = _resolve(cast(dict[str, Any], raw), defs)
         kind = _kind(own)
         options = tuple(str(item) for item in cast(list[Any], own.get("enum") or []))
@@ -256,6 +302,7 @@ def _fields_from(
                 label=_LABELS.get((adapter, key)) or humanize(key),
                 kind=kind,
                 help=_HELP.get((adapter, key)) or cast(str | None, own.get("description")),
+                placeholder=_PLACEHOLDERS.get((adapter, key)),
                 required=key in required,
                 options=options,
                 labels=labels,
@@ -513,6 +560,8 @@ def field_components(
             "args": {"value": bound(f"{path.rpartition('/')[0]}/{other}"), "item": wanted},
             "returnType": "boolean",
         }
+    help_prop = {"help": _(item.help)} if (rich and item.help) else {}
+    placeholder_prop = {"placeholder": _(item.placeholder)} if (rich and item.placeholder) else {}
     if item.kind == "bool":
         ids = [tree.add(base, "CheckBox", label=label, value=value, **checks)]
     elif item.kind == "choice" and on_pick is not None:
@@ -521,9 +570,11 @@ def field_components(
                 base,
                 PICKER,
                 label=label,
+                variant="select",
                 items=item.picker_items(),
                 value=value,
                 onPick=on_pick,
+                **help_prop,
                 **({"error": error} if error else {}),
             )
         ]
@@ -537,6 +588,7 @@ def field_components(
                 value=value,
                 variant="mutuallyExclusive",
                 displayStyle="chips",
+                **help_prop,
                 **checks,
             )
         ]
@@ -550,12 +602,20 @@ def field_components(
         }.get(item.kind, "shortText")
         ids = [
             tree.add(
-                base, "TextField", label=label, value=value, variant=variant, **checks, **enabled
+                base,
+                "TextField",
+                label=label,
+                value=value,
+                variant=variant,
+                **help_prop,
+                **placeholder_prop,
+                **checks,
+                **enabled,
             )
         ]
     if error and not checks and not (item.kind == "choice" and on_pick is not None):
         ids.append(tree.text(f"{base}-error", error, "caption"))
-    if item.help:
+    if item.help and (not rich or item.kind == "bool"):
         ids.append(tree.text(f"{base}-help", _(item.help), "caption"))
     return ids
 

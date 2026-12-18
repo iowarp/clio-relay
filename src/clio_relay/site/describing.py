@@ -51,6 +51,16 @@ def site_info(
 
     cpus = first("cpus")
     queues = sorted({line.strip() for line in sections.get("queues", []) if line.strip()})
+    accounts = sorted(
+        {
+            line.strip()
+            for line in sections.get("accounts", [])
+            if line.strip()
+            and not line.strip().startswith("#")
+            and " " not in line.strip()
+            and not line.strip().lower().startswith("error")
+        }
+    )
     sched_text = "\n".join(sections.get("sched", []))
     sched = sched_info.report(sched_text)
     sinfo = None
@@ -161,6 +171,7 @@ def site_info(
         scheduler=scheduler if scheduler != "none" else None,
         queues=queues or [partition.name for partition in partitions],
         partitions=partitions,
+        accounts=accounts,
         mpi=cast(dict[str, Any], (sched or {}).get("mpi") or {}),
         facts={
             "host": first("host"),

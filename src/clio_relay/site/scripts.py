@@ -634,10 +634,22 @@ def describe_script(
     look's script: JARVIS's scheduler facts alone, with no graph part.
     """
     queues = (
+        'T_ACCT=; command -v timeout >/dev/null 2>&1 && T_ACCT="timeout 5"\n'
         'case "$S" in\n'
         'slurm) echo "@@queues"; sinfo -h -o %R 2>/dev/null\n'
-        f'  echo "@@sinfo"; sinfo --noheader --format={q(sched_info.SINFO_FORMAT)} 2>/dev/null ;;\n'
-        "pbs) echo \"@@queues\"; qstat -Q 2>/dev/null | awk 'NR>2 {print $1}' ;;\n"
+        f'  echo "@@sinfo"; sinfo --noheader --format={q(sched_info.SINFO_FORMAT)} 2>/dev/null\n'
+        "  if command -v sacctmgr >/dev/null 2>&1; then\n"
+        '    echo "@@accounts"\n'
+        '    $T_ACCT sacctmgr -n -P show assoc user="$(whoami 2>/dev/null || id -un)" '
+        'format=account 2>/dev/null | cut -d"|" -f1 | sort -u\n'
+        "  fi ;;\n"
+        "pbs) echo \"@@queues\"; qstat -Q 2>/dev/null | awk 'NR>2 {print $1}'\n"
+        "  if command -v projects >/dev/null 2>&1; then\n"
+        '    echo "@@accounts"; $T_ACCT projects 2>/dev/null | tr " " "\\n" | sort -u\n'
+        "  fi ;;\n"
+        "lsf) if command -v bugroup >/dev/null 2>&1; then\n"
+        "    echo \"@@accounts\"; $T_ACCT bugroup 2>/dev/null | awk 'NR>1 {print $1}' | sort -u\n"
+        "  fi ;;\n"
         "esac\n"
     )
     jarvis_part = ""
