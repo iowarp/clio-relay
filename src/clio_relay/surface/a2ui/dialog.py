@@ -27,6 +27,7 @@ from clio_relay.surface.a2ui.site_details import (
     ALLOC_OTHER,
     allocation_picker_items,
     allocation_term,
+    display_key_path,
     protocol_readiness,
 )
 from clio_relay.surface.a2ui.surfaces import (
@@ -374,6 +375,8 @@ def _step_connection_details(state: TabState, inputs: DialogInputs) -> tuple[str
         key = str(cfg.get("identity_file") or "").strip()
         if not key and dest and dest.keys:
             key = dest.keys[0]
+        if key:
+            key = display_key_path(key)
         endpoint = (
             f"{user}@{hostname}:{port}" if user else (f"{hostname}:{port}" if hostname else "")
         )
@@ -785,7 +788,7 @@ def _step_test(
         }
     children = [tree.step_list("add-test-steps", steps, **props)]
     tstate = str(_test(state).get("state") or "")
-    if not running and tstate and tstate != "needs_sign_in":
+    if not running and passed(state) and tstate != "needs_sign_in":
         retry_btn = tree.icon_button(
             "add-test-again",
             "refresh",
