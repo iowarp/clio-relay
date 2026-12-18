@@ -1,17 +1,11 @@
 """The Compute page, for a client that renders relay's catalog (RL32).
 
-Laid out like CLIO's Settings > Tools. Under the page's heading, a line says what
-the page is for, with Add site beside it. Then one ``clio.choice-table.v1``
-lists the person's endpoints, with its column headers even when there are none,
-and above them a row of the defaults new endpoints start with, picked in place.
-Each endpoint's row has inline Protocol, Security and Spending pickers, its
-Status, and a menu of Connect, Test, Edit and Remove. Protocol offers only the
-ways that endpoint has. A value the endpoint takes from the defaults is marked
-inherited.
-
-Everything else opens in a dialog (:mod:`clio_relay.surface.a2ui.dialog`), and
-what an action did shows as a toast, with Undo when it can be undone. Nothing
-opens in the page itself.
+Shows connected sites as compact card rows (one row per computer, merging
+protocols that reach the same host) with uniform icon-only Test, Edit, Remove
+and Details buttons. Clicking a site opens its Site details in a right-side
+inspector beside the list, with separate Site skill and Resource graph rows
+opening dedicated pop-ups. Below the list, hosts from ``~/.ssh/config`` not yet
+added appear with a Set up action.
 
 A client that renders only the Basic catalog gets the cards of
 :mod:`clio_relay.surface.a2ui.cards` instead.
@@ -20,10 +14,9 @@ A client that renders only the Basic catalog gets the cards of
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from clio_relay.adapters.registry import OFFERED_PROTOCOLS
-from clio_relay.surface.a2ui.components import PICKER, TABLE, Tree, bound, event
+from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event
 from clio_relay.surface.a2ui.dialog import (
     ADD,
     DialogInputs,
@@ -38,17 +31,18 @@ from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import SAVED_HOST
 from clio_relay.surface.a2ui.site_details import (
     MergedSite,
+    format_short_date,
     hidden_hosts_note,
     merge_host_views,
     split_ssh_hosts,
 )
 from clio_relay.surface.a2ui.site_dialogs import (
-    detail_dialog,
     edit_data,
     edit_dialog,
     graph_dialog,
     remove_dialog,
     sign_in_dialog,
+    site_inspector,
     skill_dialog,
     ssh_sign_in_data,
     ssh_sign_in_dialog,
@@ -56,8 +50,6 @@ from clio_relay.surface.a2ui.site_dialogs import (
 from clio_relay.surface.a2ui.surfaces import (
     ADD_SUBJECT,
     CONNECT_SITE,
-    DEFAULTS,
-    DEFAULTS_SUBJECT,
     DETAIL_DIALOG,
     EDIT_DIALOG,
     EDIT_SITE,
@@ -65,33 +57,25 @@ from clio_relay.surface.a2ui.surfaces import (
     HOST_SIGN_IN,
     OPEN_DIALOG,
     PROBE_SITE,
-    PROTOCOLS,
     REMOVE_DIALOG,
     REMOVE_SITE,
-    SECURITY,
-    SECURITY_HELP,
-    SET_VALUE,
     SIGN_IN_DIALOG,
     SKILL_DIALOG,
-    SPEND_HELP,
     VIEW_SITE,
     SiteView,
     TabState,
     can_connect,
+    effective_status_key,
+    is_config_error,
     last_known_note,
-    probe_text,
     protocol_label,
-    protocol_order,
     reach_declaration,
+    scheduler_name,
     site_label,
-    spend_options,
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
-from clio_relay.surface.a2ui.values import spend_ask, spend_value
+from clio_relay.surface.a2ui.values import as_dict
 
-# clio-workspace/v1 caps labels at 120 characters and descriptions at 500.
-_LABEL = 120
-_TEXT = 500
 # Names from clio-workspace/v1's Icon enum.
 _PROTOCOL_ICON = {
     "ssh": "terminal",
@@ -102,208 +86,167 @@ _PROTOCOL_ICON = {
     "sky": "cloud",
     "local": "computer",
 }
-_SECURITY_LOOK = {"guarded": ("lock", "positive"), "open": ("lockOpen", "warning")}
 _STATUS = {
-    "ready": ("Ready", "Answers and needs nothing from you", "check", "positive"),
-    "needs_sign_in": ("Sign-in needed", "Connect it from the row's menu", "warning", "warning"),
-    "unavailable": ("Unavailable", "Cannot reach it now", "error", "negative"),
-    "reconnecting": (
-        "Reconnecting",
-        "Relay is bringing it back by itself; no sign-in needed",
-        "refresh",
-        "warning",
-    ),
-    "checking": ("Checking", "Checking its state now", "refresh", "neutral"),
+    "ready": ("Ready", "check"),
+    "not_tested": ("Not tested", "info"),
+    "needs_sign_in": ("Sign-in needed", "warning"),
+    "unavailable": ("Unavailable", "error"),
+    "reconnecting": ("Reconnecting", "refresh"),
+    "checking": ("Checking", "refresh"),
 }
 
 
-def _spend_options(state: TabState, views: list[SiteView]) -> list[dict[str, str]]:
-    used = [view.site.spend.ask for view in views] + [spend_ask(state.default("spend"))]
-    shown: list[dict[str, str]] = []
-    for option in spend_options(used):
-        ask = spend_ask(option["value"])
-        if isinstance(ask, str):
-            words = {"label": _(option["label"]), "description": _(option["description"])}
-        else:
-            words = {
-                "label": _("Ask above {limit}", limit=f"{ask:g}"),
-                "description": _("Over {limit} node-hours, or no walltime", limit=f"{ask:g}"),
-            }
-        shown.append(option | words)
-    return shown
-
-
-def _columns(
-    forms: dict[str, Form], views: list[SiteView], state: TabState
-) -> list[dict[str, Any]]:
-    listed = [name for name in OFFERED_PROTOCOLS if name in forms and forms[name].listed]
-    used = [name for view in views for name in (view.site.adapter, *view.site.alternatives)]
-    protocols: list[dict[str, Any]] = []
-    for name in protocol_order([*listed, *used]):
-        option: dict[str, Any] = {"value": name, "label": protocol_label(name)}
-        if name in _PROTOCOL_ICON:
-            option["icon"] = _PROTOCOL_ICON[name]
-        if PROTOCOLS.get(name):
-            option["description"] = _(PROTOCOLS[name][1])
-        protocols.append(option)
-    security = [
-        {
-            "value": value,
-            "label": _(label),
-            "description": _(description),
-            "icon": _SECURITY_LOOK[value][0],
-            "tone": _SECURITY_LOOK[value][1],
-        }
-        for value, (label, description) in SECURITY.items()
-    ]
-    status = [
-        {
-            "value": value,
-            "label": _(label),
-            "description": _(description),
-            "icon": icon,
-            "tone": tone,
-        }
-        for value, (label, description, icon, tone) in _STATUS.items()
-    ]
-    return [
-        {
-            "id": "protocol",
-            "title": _("Protocol"),
-            "help": _("How this computer connects to the site."),
-            "options": protocols,
-        },
-        {"id": "security", "title": _("Security"), "help": _(SECURITY_HELP), "options": security},
-        {
-            "id": "spend",
-            "title": _("Spending"),
-            "help": _(SPEND_HELP),
-            "options": _spend_options(state, views),
-        },
-        {"id": "status", "title": _("Status"), "editable": False, "options": status},
-    ]
-
-
-def _caption(view: SiteView) -> str | None:
-    """Return the row's second line: what the status needs, and the last test."""
-    parts: list[str] = []
-    state = str(view.status.get("state", ""))
-    if note := last_known_note(view):
-        parts.append(note)
-    elif state == "needs_sign_in" and view.status.get("provider"):
-        parts.append(_("Needs your {provider} sign-in", provider=str(view.status["provider"])))
-    elif state != "ready" and view.status.get("detail"):
-        parts.append(str(view.status["detail"]))
-    if view.probe:
-        found = _(probe_text(str(view.probe.get("state", "")))).lower()
-        parts.append(_("The last test found it {found}", found=found))
-    return ". ".join(parts) or None
-
-
-def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
-    site = view.site
-    items: list[dict[str, Any]] = [
-        {
-            "id": "view",
-            "label": _("View details"),
-            "icon": "visibility",
-            "tooltip": _("View details"),
-            "action": event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
-        },
-    ]
-    if can_connect(view):
-        if view.host_sign_in:
-            action = event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
-        else:
-            action = event(CONNECT_SITE, {"token": tokens.mint(CONNECT_SITE, site.id)})
-        items.append(
-            {
-                "id": "connect",
-                "label": _("Sign in"),
-                "icon": "key",
-                "tooltip": _("Sign in"),
-                "action": action,
-            }
-        )
-    items += [
-        {
-            "id": "test",
-            "label": _("Test"),
-            "icon": "play",
-            "tooltip": _("Test connection"),
-            "action": event(
-                PROBE_SITE,
-                {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
-            ),
-        },
-        {
-            "id": "edit",
-            "label": _("Edit"),
-            "icon": "edit",
-            "tooltip": _("Edit site"),
-            "action": event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
-        },
-        {
-            "id": "remove",
-            "label": _("Remove"),
-            "icon": "delete",
-            "tooltip": _("Remove site"),
-            "destructive": True,
-            "action": event(REMOVE_SITE, {"token": tokens.mint(REMOVE_SITE, site.id)}),
-        },
-    ]
-    return items
-
-
-def _clip(text: str, limit: int) -> str:
-    """Keep a row's text within the table's bounds, so one long name can't void the table."""
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
-
-
-def _row(merged: MergedSite, state: TabState, tokens: ActionTokens) -> dict[str, Any]:
+def _site_summary_line(merged: MergedSite) -> str:
+    """Return one concise summary line for a site card: address, scheduler/queues, tested date."""
     view = merged.primary
     site = view.site
-    values = {
-        "protocol": site.adapter,
-        "security": site.policy,
-        "spend": spend_value(site.spend.ask),
-    }
-    status = str(view.status.get("state", ""))
-    if status in _STATUS:
-        values["status"] = status
-    inherited = [
-        column for column in ("security", "spend") if values[column] == state.default(column)
-    ]
-    protocol_choices = list(dict.fromkeys([site.adapter, *site.alternatives, *merged.protocols]))
-    row: dict[str, Any] = {
-        "id": site.id,
-        "title": _clip(site_label(site), _LABEL),
-        "values": values,
-        "options": {"protocol": protocol_choices},
-        "context": {"token": tokens.mint(SET_VALUE, site.id)},
-        "menu": _menu(view, tokens),
-    }
-    if inherited:
-        row["inherited"] = inherited
+    snap = as_dict(view.facts)
+    parts: list[str] = []
     if site.address:
-        row["subtitle"] = _clip(site.address, _LABEL)
-    caption = _caption(view)
-    if len(merged.members) > 1:
-        extra_protos = ", ".join(protocol_label(p) for p in protocol_choices)
-        merged_note = _("Protocols configured: {list}", list=extra_protos)
-        caption = f"{caption}. {merged_note}" if caption else merged_note
-    if caption:
-        row["caption"] = _clip(caption, _LABEL)
+        parts.append(site.address)
+    elif site.adapter == "ssh" and site.config.get("ssh_profile"):
+        parts.append(str(site.config["ssh_profile"]))
+    sched = scheduler_name(cast(str | None, snap.get("scheduler")))
+    queues = [str(q) for q in cast(list[Any], snap.get("queues") or []) if q]
+    if sched and queues:
+        if len(queues) <= 3:
+            parts.append(f"{sched} ({', '.join(queues)})")
+        else:
+            parts.append(_("{sched} ({n} queues)", sched=sched, n=len(queues)))
+    elif sched:
+        parts.append(sched)
+    elif queues:
+        parts.append(_("{n} queues", n=len(queues)))
+    state_key = str(view.status.get("state") or "")
+    if note := last_known_note(view):
+        parts.append(note)
+    elif state_key == "needs_sign_in" and view.status.get("provider"):
+        parts.append(_("Needs your {provider} sign-in", provider=str(view.status["provider"])))
+    elif state_key != "ready" and view.status.get("detail"):
+        parts.append(str(view.status["detail"]))
+    tested_raw = cast(str | None, snap.get("tested_at")) or (
+        cast(str | None, view.probe.get("at")) if view.probe else None
+    )
+    tested_date = format_short_date(tested_raw)
+    if tested_date:
+        parts.append(_("tested {date}", date=tested_date))
+    return ", ".join(parts)
+
+
+def _site_card(
+    tree: Tree,
+    merged: MergedSite,
+    state: TabState,
+    tokens: ActionTokens,
+) -> str:
+    """Render one computer as a v5 site card row with uniform icon-only actions."""
+    view = merged.primary
+    site = view.site
+    cid = f"site-card-{site.id}"
+    status_key = effective_status_key(view)
+    status_label, status_icon = _STATUS.get(status_key, ("Checking", "refresh"))
+
+    title_items: list[str] = [tree.text(f"{cid}-name", site_label(site), "h5")]
+    for idx, proto in enumerate(dict.fromkeys(merged.protocols)):
+        title_items.append(
+            tree.icon_label(
+                f"{cid}-proto-{idx}",
+                _PROTOCOL_ICON.get(proto, "hub"),
+                protocol_label(proto),
+            )
+        )
+    title_items.append(tree.icon_label(f"{cid}-status", status_icon, _(status_label)))
+    left_rows: list[str] = [tree.row(f"{cid}-head", title_items, align="center")]
+    summary = _site_summary_line(merged)
+    if summary:
+        left_rows.append(tree.text(f"{cid}-summary", summary, "caption"))
     error = state.errors.get(site.id, {}).get(FORM_ERROR)
     if error and not state.dialog.startswith(EDIT_DIALOG):
-        row["error"] = _clip(error, _TEXT)
-    return row
+        left_rows.append(tree.text(f"{cid}-error", error, "caption"))
+    left = tree.column(f"{cid}-left", left_rows, weight=1)
+
+    actions: list[str] = []
+    if is_config_error(view):
+        actions.append(
+            tree.icon_button(
+                f"{cid}-fix",
+                "settings",
+                _("Fix configuration"),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                tooltip=_("Fix configuration"),
+            )
+        )
+    elif can_connect(view):
+        sign_action = (
+            event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
+            if view.host_sign_in
+            else event(CONNECT_SITE, {"token": tokens.mint(CONNECT_SITE, site.id)})
+        )
+        actions.append(
+            tree.icon_button(
+                f"{cid}-signin",
+                "key",
+                _("Sign in"),
+                sign_action,
+                tooltip=_("Sign in"),
+            )
+        )
+    actions.extend(
+        [
+            tree.icon_button(
+                f"{cid}-test",
+                "play",
+                _("Test connection"),
+                event(
+                    PROBE_SITE,
+                    {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+                ),
+                tooltip=_("Test connection"),
+            ),
+            tree.icon_button(
+                f"{cid}-edit",
+                "edit",
+                _("Edit site"),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                tooltip=_("Edit site"),
+            ),
+            tree.icon_button(
+                f"{cid}-remove",
+                "delete",
+                _("Remove site"),
+                event(REMOVE_SITE, {"token": tokens.mint(REMOVE_SITE, site.id)}),
+                tooltip=_("Remove site"),
+                tone="destructive",
+            ),
+            tree.icon_button(
+                f"{cid}-view",
+                "arrowForward",
+                _("View site details"),
+                event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
+                tooltip=_("View site details"),
+            ),
+        ]
+    )
+    right = tree.row(f"{cid}-actions", actions, align="center")
+    return tree.card(
+        cid,
+        tree.row(f"{cid}-row", [left, right], justify="spaceBetween", align="center"),
+    )
 
 
 def _open_view(views: list[SiteView], state: TabState, prefix: str) -> SiteView | None:
     if not state.dialog.startswith(prefix):
         return None
     site_id = state.dialog[len(prefix) :]
+    return next((view for view in views if view.site.id == site_id), None)
+
+
+def _inspected_view(views: list[SiteView], state: TabState) -> SiteView | None:
+    site_id = state.selected
+    if not site_id and state.dialog.startswith(DETAIL_DIALOG):
+        site_id = state.dialog[len(DETAIL_DIALOG) :]
+    if not site_id:
+        return None
     return next((view for view in views if view.site.id == site_id), None)
 
 
@@ -318,30 +261,39 @@ def endpoints_surface(
     """Return the page as components, and its data model."""
     tree = Tree()
     found = inputs or DialogInputs()
-    # Merge entries reaching the same computer across different protocols into one row.
+    # Merge entries reaching the same computer across different protocols into one card row.
     merged_rows = merge_host_views(views)
     adding = add_dialog(tree, state, forms, tokens, found, add_trigger(tree, tokens))
-    lead = tree.text(
-        "page-lead", _("Where jobs and services run for your conversations."), "caption"
+    head_copy = tree.column(
+        "page-head-copy",
+        [
+            tree.text("page-title", _("Connected sites"), "h4"),
+            tree.text(
+                "page-lead",
+                _("Clusters and computers where agents can stage packages and run jobs."),
+                "caption",
+            ),
+        ],
+        weight=1,
     )
-    children = [tree.row("page-head", [lead, adding], align="center", justify="spaceBetween")]
-    children.append(
-        tree.add(
-            "endpoints",
-            TABLE,
-            label=_("Sites"),
-            rowActionsStyle="icons",
-            columns=_columns(forms, views, state),
-            rows=[_row(merged, state, tokens) for merged in merged_rows],
-            defaults={
-                "title": _("Defaults for new sites"),
-                "values": {column: state.default(column) for column in DEFAULTS},
-                "context": {"token": tokens.mint(SET_VALUE, DEFAULTS_SUBJECT)},
-            },
-            onChoose=event(SET_VALUE, {}),
-            empty=_("No sites yet. Add a site or set up a host from ~/.ssh/config below."),
-        )
-    )
+    list_children: list[str] = [
+        tree.row("page-head", [head_copy, adding], align="center", justify="spaceBetween")
+    ]
+    if merged_rows:
+        site_cards = [_site_card(tree, merged, state, tokens) for merged in merged_rows]
+    else:
+        site_cards = [
+            tree.card(
+                "endpoints-empty",
+                tree.text(
+                    "endpoints-empty-text",
+                    _("No sites yet. Add a site or set up a host from ~/.ssh/config below."),
+                    "caption",
+                ),
+            )
+        ]
+    list_children.append(tree.column("endpoints", site_cards))
+
     data: dict[str, Any] = {
         "dialogs": dialog_flags(state),
         ADD.strip("/"): add_data(state, forms),
@@ -350,8 +302,8 @@ def endpoints_surface(
     raw_ssh_config = [item for item in found.saved if item.key.startswith(SAVED_HOST)]
     visible_ssh, hidden_ssh = split_ssh_hosts(raw_ssh_config)
     if visible_ssh or hidden_ssh:
-        children.append(tree.divider("ssh-config-divider"))
-        children.append(
+        list_children.append(tree.divider("ssh-config-divider"))
+        list_children.append(
             tree.add(
                 "ssh-config-hosts",
                 PICKER,
@@ -370,45 +322,48 @@ def endpoints_surface(
         )
         data["sshConfig"] = ""
 
+    # Right-side inspector beside the sites list when a site is selected.
+    inspected = _inspected_view(views, state)
+    if inspected is not None:
+        merged_match = next(
+            (m for m in merged_rows if any(v.site.id == inspected.site.id for v in m.members)),
+            None,
+        )
+        list_pane = tree.column("sites-list-pane", list_children, weight=3)
+        inspector = site_inspector(
+            tree,
+            inspected,
+            tokens,
+            config_dir,
+            protocols=list(merged_match.protocols) if merged_match is not None else None,
+        )
+        root_children: list[str] = [tree.row("sites-split", [list_pane, inspector], align="start")]
+    else:
+        root_children = list_children
+    data["dialogs"]["detail"] = False
+
     editing = _open_view(views, state, EDIT_DIALOG)
     if editing is not None:
-        children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
+        root_children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
         data["drafts"][editing.site.id] = edit_data(editing, state, forms)
     else:
         data["dialogs"]["edit"] = False
 
     removing = _open_view(views, state, REMOVE_DIALOG)
     if removing is not None:
-        children.append(remove_dialog(tree, removing, tokens))
+        root_children.append(remove_dialog(tree, removing, tokens))
     else:
         data["dialogs"]["remove"] = False
 
-    viewing = _open_view(views, state, DETAIL_DIALOG)
-    if viewing is not None:
-        merged_match = next(
-            (m for m in merged_rows if any(v.site.id == viewing.site.id for v in m.members)),
-            None,
-        )
-        children.append(
-            detail_dialog(
-                tree,
-                viewing,
-                tokens,
-                protocols=list(merged_match.protocols) if merged_match is not None else None,
-            )
-        )
-    else:
-        data["dialogs"]["detail"] = False
-
     skill_view = _open_view(views, state, SKILL_DIALOG)
     if skill_view is not None and config_dir is not None:
-        children.append(skill_dialog(tree, skill_view, config_dir, tokens))
+        root_children.append(skill_dialog(tree, skill_view, config_dir, tokens))
     else:
         data["dialogs"]["skill"] = False
 
     graph_view = _open_view(views, state, GRAPH_DIALOG)
     if graph_view is not None:
-        children.append(graph_dialog(tree, graph_view, tokens))
+        root_children.append(graph_dialog(tree, graph_view, tokens))
     else:
         data["dialogs"]["graph"] = False
 
@@ -416,11 +371,11 @@ def endpoints_surface(
     ssh_info = state.sign_in_status.get(signing.site.id) if signing is not None else None
     link = state.links.get(signing.site.id) if signing is not None else None
     if signing is not None and ssh_info is not None:
-        children.append(ssh_sign_in_dialog(tree, signing, ssh_info, tokens))
+        root_children.append(ssh_sign_in_dialog(tree, signing, ssh_info, tokens))
         data["signin"] = ssh_sign_in_data(ssh_info)
     elif signing is not None and link:
-        children.append(sign_in_dialog(tree, signing, link, tokens))
+        root_children.append(sign_in_dialog(tree, signing, link, tokens))
     else:
         data["dialogs"]["signin"] = False
-    tree.column("root", children)
+    tree.column("root", root_children)
     return tree.components, data

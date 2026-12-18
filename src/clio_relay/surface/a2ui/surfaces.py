@@ -326,7 +326,14 @@ class TabState:
     pending: dict[str, str] = field(default_factory=dict[str, str])
     """A protocol picked for an endpoint that has no settings for it yet, by endpoint."""
     dialog: str = ""
-    """The open dialog: ``add``, ``defaults``, ``edit:<id>`` or ``signin:<id>``."""
+    """The open modal dialog: ``add``, ``edit:<id>``, ``remove:<id>``, ``skill:<id>``,
+    ``graph:<id>`` or ``signin:<id>``."""
+    selected: str = ""
+    """Site ID open in the right-side details inspector, or empty when closed."""
+    edit_advanced: set[str] = field(default_factory=set[str])
+    """Site IDs whose collapsed Advanced group is currently expanded in Edit."""
+    edit_drafts: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    """In-progress Edit drafts preserved across Advanced toggles and picker changes."""
     add: dict[str, Any] = field(default_factory=dict[str, Any])
     """The add dialog's draft: its tab, what was picked, the values sent, the last test."""
     undo: dict[str, Any] = field(default_factory=dict[str, Any])
@@ -349,6 +356,9 @@ class TabState:
             "adding": self.adding,
             "pending": self.pending,
             "dialog": self.dialog,
+            "selected": self.selected,
+            "edit_advanced": sorted(self.edit_advanced),
+            "edit_drafts": self.edit_drafts,
             "add": _scrub_add_secrets(self.add),
             "undo": self.undo,
             "removed": self.removed,
@@ -381,6 +391,13 @@ class TabState:
             adding=raw.get("adding") is True,
             pending={str(k): str(v) for k, v in mapping(raw.get("pending")).items()},
             dialog=str(raw.get("dialog") or ""),
+            selected=str(raw.get("selected") or ""),
+            edit_advanced=names("edit_advanced"),
+            edit_drafts={
+                str(k): mapping(v)
+                for k, v in mapping(raw.get("edit_drafts")).items()
+                if isinstance(v, dict)
+            },
             add=mapping(raw.get("add")),
             undo=mapping(raw.get("undo")),
             removed=[
@@ -401,6 +418,10 @@ class TabState:
         self.links.pop(site_id, None)
         self.sign_in_status.pop(site_id, None)
         self.pending.pop(site_id, None)
+        self.edit_advanced.discard(site_id)
+        self.edit_drafts.pop(site_id, None)
+        if self.selected == site_id:
+            self.selected = ""
         if self.dialog in (
             EDIT_DIALOG + site_id,
             SIGN_IN_DIALOG + site_id,
@@ -550,6 +571,35 @@ def last_known_note(view: SiteView) -> str | None:
     )
 
 
+def is_config_error(view: SiteView) -> bool:
+    """Whether ``view`` is unavailable because of missing or invalid site settings."""
+    if str(view.status.get("state") or "") != "unavailable":
+        return False
+    detail = str(view.status.get("detail") or "").lower()
+    return any(
+        marker in detail
+        for marker in (
+            "unusable settings",
+            "config is not valid",
+            "field required",
+            "not_configured",
+        )
+    )
+
+
+def effective_status_key(view: SiteView) -> str:
+    """Return one consistent status key derived from status and saved test evidence."""
+    raw = str(view.status.get("state") or "checking")
+    if raw != "ready":
+        return raw
+    if view.site.adapter == "local" or view.held_signed_in or view.probe:
+        return "ready"
+    facts = view.facts if isinstance(view.facts, dict) else {}
+    if facts.get("tested_at"):
+        return "ready"
+    return "not_tested"
+
+
 def needs_sign_in(view: SiteView) -> bool:
     """Whether the site needs a sign-in, now or as relay last knew it."""
     return "needs_sign_in" in (view.status.get("state"), view.status.get("last_state"))
@@ -557,6 +607,8 @@ def needs_sign_in(view: SiteView) -> bool:
 
 def can_connect(view: SiteView) -> bool:
     """Whether the site offers a Connect action without requiring a failed test first."""
+    if is_config_error(view):
+        return False
     signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
     if needs_sign_in(view) or signed_out:
         return True

@@ -1096,6 +1096,16 @@ def _action_tool(server: FastMCP[Any], compute_tab: ComputeTab, action: str) -> 
         prompt_id: Annotated[
             str, PydanticField(description="Prompt id for inline SSH sign-in answer")
         ] = "",
+        toggle_advanced: Annotated[
+            bool, PydanticField(description="Toggle Advanced section inside Edit")
+        ] = False,
+        refresh_edit: Annotated[
+            bool, PydanticField(description="Redraw Edit dialog on conditional picker change")
+        ] = False,
+        field: Annotated[str, PydanticField(description="Field key that triggered redraw")] = "",
+        close_inspector: Annotated[
+            bool, PydanticField(description="Close the right-side site inspector")
+        ] = False,
         reaches: Annotated[
             Any,
             PydanticField(description="Where the button connects; for the page, not used here"),
@@ -1113,6 +1123,14 @@ def _action_tool(server: FastMCP[Any], compute_tab: ComputeTab, action: str) -> 
             choice_map["step"] = step
         if prompt_id:
             choice_map["prompt_id"] = prompt_id
+        if toggle_advanced:
+            choice_map["toggle_advanced"] = True
+        if refresh_edit:
+            choice_map["refresh_edit"] = True
+        if field:
+            choice_map["field"] = field
+        if close_inspector:
+            choice_map["close_inspector"] = True
         choice = choice_map or None
         del row, reaches
         return await compute_tab.act(ctx, action, token, values, choice)

@@ -268,12 +268,36 @@ class TabActions(DialogActions):
         await self._saved(added, f"Added {added.title}.")
         return Outcome(ok=True, resend={ADD_SURFACE: ("/catalog",), SITES_SURFACE: ("/switch",)})
 
-    async def edit_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
+    async def edit_site(self, site_id: str, values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
             return Outcome(ok=False)
+        if values.get("toggle_advanced") or values.get("refresh_edit"):
+            draft = as_dict(values.get("values"))
+            if values.get("refresh_edit") and values.get("field") and "value" in values:
+                site_part = as_dict(draft.get("site"))
+                site_part[str(values["field"])] = values["value"]
+                draft = draft | {"site": site_part}
+            self.state.edit_drafts[site_id] = draft
+            if values.get("toggle_advanced"):
+                if site_id in self.state.edit_advanced:
+                    self.state.edit_advanced.discard(site_id)
+                else:
+                    self.state.edit_advanced.add(site_id)
+            self.state.dialog = EDIT_DIALOG + site_id
+            return Outcome(ok=True, resend={SITES_SURFACE: (f"/drafts/{site_id}", "/dialogs")})
         self.state.editing.add(site_id)
         self.state.confirming.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self.state.edit_advanced.discard(site_id)
+        self.state.edit_drafts.pop(site_id, None)
+        site = self._site(site_id)
+        if site is not None:
+            init_errors: dict[str, str] = {}
+            config_values(site.adapter, site.config, init_errors, f"adapters.{site.adapter}.")
+            if init_errors:
+                self.state.errors[site_id] = init_errors
+                if site.adapter == "ssh":
+                    self.state.edit_advanced.add(site_id)
         self._cancel_test()
         self.state.add = {}
         self.state.errors.pop(surfaces.ADD_DIALOG, None)
@@ -298,6 +322,15 @@ class TabActions(DialogActions):
         else:
             resolved_account = common.get("account")
         common["account"] = resolved_account
+        picked_queue = first(site_raw.get("queue"))
+        if picked_queue == "__none__":
+            resolved_queue: str | None = None
+        elif picked_queue:
+            resolved_queue = picked_queue
+        elif "queue" in site_raw:
+            resolved_queue = common.get("queue")
+        else:
+            resolved_queue = site.defaults.queue
 
         drafts = as_dict(values.get("adapters"))
         active_proto = first(values.get("activeProtocol")) or site.adapter
@@ -356,14 +389,14 @@ class TabActions(DialogActions):
                 pasted_token = alt_token
         defaults = site.defaults.model_dump(mode="json") | {
             "account": common.get("account"),
-            "queue": common.get("queue"),
+            "queue": resolved_queue,
         }
         changes: dict[str, Any] = {
-            "name": common.get("name"),
-            "address": common.get("address"),
+            "name": common.get("name") if "name" in site_raw else site.name,
+            "address": common.get("address") if "address" in site_raw else site.address,
             "policy": common.get("policy") or site.policy,
             "spend": {"ask": common.get("spend") or site.spend.ask},
-            "skill": common.get("skill"),
+            "skill": common.get("skill") if "skill" in site_raw else site.skill,
             "defaults": defaults,
             "adapter": active_proto,
             "config": clean_config,
@@ -384,6 +417,8 @@ class TabActions(DialogActions):
         await self._clear_probe(site_id)
         self.state.editing.discard(site_id)
         self.state.errors.pop(site_id, None)
+        self.state.edit_advanced.discard(site_id)
+        self.state.edit_drafts.pop(site_id, None)
         self.close_site_dialog(site_id)
         done = f"Saved {saved.title}."
         if active_proto != site.adapter:
@@ -396,6 +431,15 @@ class TabActions(DialogActions):
             except Refusal as refusal:
                 done += f" {sentence(refusal.message)}."
         await self._saved(saved, done)
+        # Save & test: probe the updated site immediately so status and facts stay fresh.
+        try:
+            result = await asyncio.wait_for(
+                probe_site(saved, saved.identity or "", "sites", self.service.paths),
+                timeout=15.0,
+            )
+            await self._probed(saved, result)
+        except Exception:
+            logger.debug("post-save probe skipped for %s", saved.id, exc_info=True)
         return Outcome(ok=True, resend={SITES_SURFACE: ("/switch",)})
 
     def _close_add(self) -> None:
@@ -409,9 +453,15 @@ class TabActions(DialogActions):
         self.state.errors.pop(ADD_SURFACE, None)
         return Outcome(ok=True, resend={ADD_SURFACE: (ADD_PATH, CATALOG_PATH)})
 
-    async def cancel(self, site_id: str, _values: dict[str, Any]) -> Outcome:
+    async def cancel(self, site_id: str, values: dict[str, Any]) -> Outcome:
         if site_id == ADD_SUBJECT:
             self._close_add()
+            return Outcome(ok=True)
+        if values.get("close_inspector"):
+            if self.state.selected == site_id:
+                self.state.selected = ""
+            if self.state.dialog == DETAIL_DIALOG + site_id:
+                self.state.dialog = ""
             return Outcome(ok=True)
         ask_id = self.state.sign_ins.pop(site_id, None)
         self.state.pending.pop(site_id, None)
@@ -420,6 +470,8 @@ class TabActions(DialogActions):
         self.state.errors.pop(site_id, None)
         self.state.links.pop(site_id, None)
         self.state.sign_in_status.pop(site_id, None)
+        self.state.edit_advanced.discard(site_id)
+        self.state.edit_drafts.pop(site_id, None)
         self.close_site_dialog(site_id)
         if ask_id is not None:
             cancel_sign_in: Callable[[str], Awaitable[Any]] | None = getattr(
@@ -432,18 +484,26 @@ class TabActions(DialogActions):
     async def view_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
             return Outcome(ok=False)
-        self.state.dialog = DETAIL_DIALOG + site_id
+        self.state.selected = site_id
+        if self.state.dialog in (
+            DETAIL_DIALOG + site_id,
+            SKILL_DIALOG + site_id,
+            GRAPH_DIALOG + site_id,
+        ):
+            self.state.dialog = ""
         return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
 
     async def view_skill(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
             return Outcome(ok=False)
+        self.state.selected = site_id
         self.state.dialog = SKILL_DIALOG + site_id
         return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
 
     async def view_graph(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
             return Outcome(ok=False)
+        self.state.selected = site_id
         self.state.dialog = GRAPH_DIALOG + site_id
         return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
 

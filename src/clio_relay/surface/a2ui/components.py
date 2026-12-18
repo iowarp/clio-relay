@@ -72,8 +72,8 @@ class Tree:
     def row(self, component_id: str, children: list[str], **props: Any) -> str:
         return self.add(component_id, "Row", children=children, **props)
 
-    def card(self, component_id: str, child: str) -> str:
-        return self.add(component_id, "Card", child=child)
+    def card(self, component_id: str, child: str, **props: Any) -> str:
+        return self.add(component_id, "Card", child=child, **props)
 
     def divider(self, component_id: str) -> str:
         return self.add(component_id, "Divider")

@@ -155,6 +155,14 @@ def as_dict(value: Any) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
 
+_SENTENCE_ACRONYMS = ("ssh", "iri", "pbs", "lsf", "hpc")
+
+
 def sentence(text: str) -> str:
-    """Uppercase the first letter only; ``str.capitalize`` lowercases names like TACC."""
+    """Uppercase the first letter (preserving leading protocol acronyms like SSH)."""
+    if not text:
+        return text
+    head, sep, rest = text.partition(" ")
+    if head.lower() in _SENTENCE_ACRONYMS:
+        return f"{head.upper()}{sep}{rest}"
     return text[:1].upper() + text[1:]

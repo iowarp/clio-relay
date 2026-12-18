@@ -646,7 +646,12 @@ class DialogActions:
         draft = as_dict(self.state.add.get("draft"))
         draft["step"] = STEP_TEST
         now_iso = datetime.now(UTC).isoformat()
-        test: dict[str, Any] = {"state": state, "key": started_key, "tested_at": now_iso}
+        test: dict[str, Any] = {
+            "state": state,
+            "key": started_key,
+            "tested_at": now_iso,
+            "seconds": round(seconds, 1),
+        }
         if state in SAVABLE:
             save = as_dict(draft.get("save"))
             filled: dict[str, Any] = {

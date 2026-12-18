@@ -1,4 +1,4 @@
-"""Site dialogs: Edit, Remove confirmation, Details, Site skill, Resource graph, Sign-in."""
+"""Site inspector and dialogs: Details, Edit, Remove, Site skill, Resource graph, Sign-in."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from clio_relay.surface.a2ui.site_details import (
     format_short_date,
     resource_graph_groups,
     saved_sign_in_summary,
+    site_skill_summary,
     site_skill_view,
 )
 from clio_relay.surface.a2ui.surfaces import (
@@ -21,15 +22,20 @@ from clio_relay.surface.a2ui.surfaces import (
     CONFIRM_REMOVE,
     CONNECT_SITE,
     EDIT_SITE,
+    HOST_SIGN_IN,
     PROBE_SITE,
+    REMOVE_SITE,
     SAVE_SITE,
     SIGN_IN_ANSWER,
     SIGN_IN_PATH,
     VIEW_GRAPH,
-    VIEW_SITE,
     VIEW_SKILL,
     SiteView,
     TabState,
+    can_connect,
+    effective_status_key,
+    is_config_error,
+    last_known_note,
     protocol_label,
     reach_declaration,
     security_name,
@@ -38,6 +44,24 @@ from clio_relay.surface.a2ui.surfaces import (
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
 from clio_relay.surface.a2ui.values import as_dict
+
+_PROTOCOL_ICON = {
+    "ssh": "terminal",
+    "worker": "memory",
+    "tapis": "hub",
+    "globus": "public",
+    "iri": "dns",
+    "sky": "cloud",
+    "local": "computer",
+}
+_STATUS_DISPLAY = {
+    "ready": ("Ready", "check"),
+    "not_tested": ("Not tested", "info"),
+    "needs_sign_in": ("Sign-in needed", "warning"),
+    "unavailable": ("Unavailable", "error"),
+    "reconnecting": ("Reconnecting", "refresh"),
+    "checking": ("Checking", "refresh"),
+}
 
 
 def edit_dialog(
@@ -65,19 +89,29 @@ def edit_dialog(
         in_dialog=True,
         rich=rich,
         view=view,
+        state=state,
     )
     path = f"/drafts/{site.id}"
     status = errors.get(FORM_ERROR)
+    description = (
+        _(
+            "Change the connection protocol for {address} or update site defaults.",
+            address=site.address,
+        )
+        if site.address
+        else _("Change the connection protocol or update site defaults.")
+    )
     return tree.add(
         "edit-dialog",
         DIALOG,
         title=_("Edit {name}", name=site_label(site)),
+        description=description,
         open=bound("/dialogs/edit"),
         width="wide",
         content=content,
         cancel={"label": _("Cancel")},
         confirm={
-            "label": _("Save"),
+            "label": _("Save & test"),
             "action": event(
                 SAVE_SITE, {"token": tokens.mint(SAVE_SITE, site.id), "values": bound(path)}
             ),
@@ -92,7 +126,13 @@ def edit_data(view: SiteView, state: TabState, forms: dict[str, Form]) -> dict[s
 
     site = view.site
     return {
-        **edit_draft(site, forms, state.pending.get(site.id, ""), snapshot=view.facts),
+        **edit_draft(
+            site,
+            forms,
+            state.pending.get(site.id, ""),
+            snapshot=view.facts,
+            saved_draft=state.edit_drafts.get(site.id),
+        ),
         "valid": valid_map(state.errors.get(site.id, {}), EDIT_ERROR_PREFIXES),
     }
 
@@ -127,22 +167,56 @@ def remove_dialog(tree: Tree, view: SiteView, tokens: ActionTokens) -> str:
     )
 
 
-def detail_dialog(
+def _status_banner_copy(view: SiteView, sign_in_text: str) -> tuple[str, str]:
+    """Return ``(headline, body)`` for the inspector's status banner using the app's real text."""
+    site = view.site
+    state = effective_status_key(view)
+    detail = str(view.status.get("detail") or "")
+    probe_detail = str(view.probe.get("detail") or "") if view.probe else ""
+    if is_config_error(view):
+        return (
+            _("Configuration needed"),
+            detail or probe_detail or _("Required site settings are missing."),
+        )
+    if state == "unavailable":
+        return (
+            _("Unavailable"),
+            detail or probe_detail or _("Cannot reach this site right now."),
+        )
+    if state == "needs_sign_in":
+        provider = str(view.status.get("provider") or protocol_label(site.adapter))
+        headline = _("Needs your {provider} sign-in", provider=provider)
+        body = detail or sign_in_text
+        return headline, body
+    if note := last_known_note(view):
+        return _("Checking status"), note
+    if state == "not_tested":
+        return (
+            _("Not tested yet"),
+            _("Run Test to verify login, sign-in requirements, and scheduler queues."),
+        )
+    if view.held_signed_in:
+        return _("Connected"), sign_in_text
+    return _("Ready"), sign_in_text
+
+
+def site_inspector(
     tree: Tree,
     view: SiteView,
     tokens: ActionTokens,
+    config_dir: Path | None,
     *,
     protocols: list[str] | None = None,
 ) -> str:
-    """Show saved site details with separate Site skill and Resource graph rows."""
+    """Build the inline right-side Site details inspector matching v5-09a/v5-10."""
     site = view.site
     name = site_label(site)
     snap = as_dict(view.facts)
     scheduler = cast(str | None, snap.get("scheduler"))
     tested_date = format_short_date(cast(str | None, snap.get("tested_at")))
     account = site.defaults.account or str(site.config.get("account") or "").strip()
-    proto_list = protocols or [site.adapter, *site.alternatives]
-    proto_summary = ", ".join(protocol_label(p) for p in dict.fromkeys(proto_list))
+    proto_list = list(dict.fromkeys(protocols or [site.adapter, *site.alternatives]))
+    proto_summary = ", ".join(protocol_label(p) for p in proto_list)
     sign_in_text = saved_sign_in_summary(
         site,
         held_signed_in=view.held_signed_in,
@@ -150,99 +224,216 @@ def detail_dialog(
         identity_state=view.identity,
     )
 
-    rows: list[str] = []
-    if site.address:
-        rows.append(tree.fact("detail-address", _("Address"), site.address))
-    rows.append(tree.fact("detail-protocol", _("Connection protocols"), proto_summary))
-    rows.append(
-        tree.fact(
-            "detail-allocation",
-            _(allocation_term(scheduler)),
-            account or _("None, choose per job"),
+    # Top bar: site name, protocol badge, status pill, and icon-only Test/Edit/Remove/Close.
+    status_key = effective_status_key(view)
+    status_label, status_icon = _STATUS_DISPLAY.get(status_key, ("Checking", "refresh"))
+    badges: list[str] = [
+        tree.text("insp-name", name, "h4"),
+        tree.icon_label(
+            "insp-proto-badge",
+            _PROTOCOL_ICON.get(site.adapter, "hub"),
+            protocol_label(site.adapter),
+        ),
+        tree.icon_label("insp-status-pill", status_icon, _(status_label)),
+    ]
+    action_btns: list[str] = []
+    if is_config_error(view):
+        action_btns.append(
+            tree.icon_button(
+                "insp-fix",
+                "settings",
+                _("Fix configuration"),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                tooltip=_("Fix configuration"),
+            )
         )
-    )
-    rows.append(tree.fact("detail-security", _("Security"), security_name(site.policy)))
-    rows.append(tree.fact("detail-spend", _("Spending"), spend_text(site.spend.ask)))
-    rows.append(tree.fact("detail-signin", _("Sign-in"), sign_in_text))
-    rows.append(tree.divider("detail-artifacts-div"))
-
-    # Separate row 1: Site skill with a view icon button opening the Site skill pop-up.
-    skill_summary = (
-        str(view.skill.get("linked"))
-        if view.skill and view.skill.get("linked")
-        else _("No skill linked yet")
-    )
-    skill_info = tree.column(
-        "detail-skill-info",
+    elif can_connect(view):
+        sign_action = (
+            event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
+            if view.host_sign_in
+            else event(CONNECT_SITE, {"token": tokens.mint(CONNECT_SITE, site.id)})
+        )
+        action_btns.append(
+            tree.icon_button(
+                "insp-signin",
+                "key",
+                _("Sign in"),
+                sign_action,
+                tooltip=_("Sign in"),
+            )
+        )
+    action_btns.extend(
         [
-            tree.text("detail-skill-label", _("Site skill"), "h5"),
-            tree.text("detail-skill-sub", skill_summary, "caption"),
-        ],
-    )
-    skill_btn = tree.icon_button(
-        "detail-skill-view",
-        "visibility",
-        _("View site skill"),
-        event(VIEW_SKILL, {"token": tokens.mint(VIEW_SKILL, site.id)}),
-        tooltip=_("View site skill"),
-    )
-    rows.append(
-        tree.row(
-            "detail-skill-row",
-            [skill_info, skill_btn],
-            justify="spaceBetween",
-            align="center",
-        )
-    )
-
-    # Separate row 2: Resource graph with a view icon button opening the Resource graph pop-up.
-    graph_summary = (
-        _("Saved facts from {date}", date=tested_date) if tested_date else _("Not measured yet")
-    )
-    graph_info = tree.column(
-        "detail-graph-info",
-        [
-            tree.text("detail-graph-label", _("Resource graph"), "h5"),
-            tree.text("detail-graph-sub", graph_summary, "caption"),
-        ],
-    )
-    graph_btn = tree.icon_button(
-        "detail-graph-view",
-        "visibility",
-        _("View resource graph"),
-        event(VIEW_GRAPH, {"token": tokens.mint(VIEW_GRAPH, site.id)}),
-        tooltip=_("View resource graph"),
-    )
-    rows.append(
-        tree.row(
-            "detail-graph-row",
-            [graph_info, graph_btn],
-            justify="spaceBetween",
-            align="center",
-        )
-    )
-
-    return tree.add(
-        "detail-dialog",
-        DIALOG,
-        title=name,
-        open=bound("/dialogs/detail"),
-        width="default",
-        content=tree.column("detail-body", rows),
-        cancel={"label": _("Close")},
-        test={
-            "label": _("Test connection"),
-            "action": event(
-                PROBE_SITE,
-                {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+            tree.icon_button(
+                "insp-test",
+                "play",
+                _("Test connection"),
+                event(
+                    PROBE_SITE,
+                    {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
+                ),
+                tooltip=_("Test connection"),
             ),
-        },
-        confirm={
-            "label": _("Edit"),
-            "action": event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
-        },
-        onClose=event(CANCEL, {"token": tokens.mint(CANCEL, site.id)}),
+            tree.icon_button(
+                "insp-edit",
+                "edit",
+                _("Edit site"),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                tooltip=_("Edit site"),
+            ),
+            tree.icon_button(
+                "insp-remove",
+                "delete",
+                _("Remove site"),
+                event(REMOVE_SITE, {"token": tokens.mint(REMOVE_SITE, site.id)}),
+                tooltip=_("Remove site"),
+                tone="destructive",
+            ),
+            tree.icon_button(
+                "insp-close",
+                "close",
+                _("Close details"),
+                event(CANCEL, {"token": tokens.mint(CANCEL, site.id), "close_inspector": True}),
+                tooltip=_("Close details"),
+            ),
+        ]
     )
+    header = tree.row(
+        "insp-header",
+        [
+            tree.row("insp-title-row", badges, align="center"),
+            tree.row("insp-actions", action_btns, align="center"),
+        ],
+        justify="spaceBetween",
+        align="center",
+    )
+
+    # Status banner with the app's full status/auth text.
+    banner_title, banner_body = _status_banner_copy(view, sign_in_text)
+    status_banner = tree.card(
+        "insp-status-banner",
+        tree.column(
+            "insp-status-banner-col",
+            [
+                tree.text("insp-banner-title", banner_title, "h5"),
+                tree.text("insp-banner-body", banner_body, "body"),
+            ],
+        ),
+    )
+
+    # Connection facts with Change protocol shortcut.
+    conn_head = tree.row(
+        "insp-conn-head",
+        [
+            tree.text("insp-conn-title", _("Connection"), "h5"),
+            tree.button(
+                "insp-change-proto",
+                _("Change protocol"),
+                event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                "borderless",
+            ),
+        ],
+        justify="spaceBetween",
+        align="center",
+    )
+    conn_rows: list[str] = [
+        conn_head,
+        tree.fact("insp-protocol", _("Connection protocol"), proto_summary),
+        tree.fact("insp-signin-fact", _("Sign-in"), sign_in_text),
+    ]
+    if site.address:
+        conn_rows.append(tree.fact("insp-address", _("Address"), site.address))
+    ssh_profile = str(site.config.get("ssh_profile") or "").strip() if site.adapter == "ssh" else ""
+    if ssh_profile:
+        conn_rows.append(
+            tree.fact("insp-ssh-host", _("SSH host"), f"{ssh_profile} (~/.ssh/config)")
+        )
+    alloc_value = account or _("None, choose per job")
+    if account and tested_date:
+        alloc_value = _("{account} (Test, {date})", account=account, date=tested_date)
+    conn_rows.append(tree.fact("insp-allocation", _(allocation_term(scheduler)), alloc_value))
+    conn_rows.append(tree.fact("insp-security", _("Security"), security_name(site.policy)))
+    conn_rows.append(tree.fact("insp-spend", _("Spending"), spend_text(site.spend.ask)))
+
+    # Site details: separate Site skill and Resource graph rows, each with an eye button.
+    skill_summary = site_skill_summary(site, config_dir)
+    skill_card = tree.card(
+        "insp-skill-card",
+        tree.row(
+            "insp-skill-row",
+            [
+                tree.column(
+                    "insp-skill-info",
+                    [
+                        tree.text("insp-skill-label", _("Site skill"), "h5"),
+                        tree.text("insp-skill-sub", skill_summary, "caption"),
+                    ],
+                    weight=1,
+                ),
+                tree.icon_button(
+                    "insp-skill-view",
+                    "visibility",
+                    _("View site skill"),
+                    event(VIEW_SKILL, {"token": tokens.mint(VIEW_SKILL, site.id)}),
+                    tooltip=_("View site skill"),
+                ),
+            ],
+            justify="spaceBetween",
+            align="center",
+        ),
+    )
+
+    queues = [str(q) for q in cast(list[Any], snap.get("queues") or []) if q]
+    if tested_date and queues:
+        graph_summary = _(
+            "{n} queues, checked {date}",
+            n=len(queues),
+            date=tested_date,
+        )
+    elif tested_date:
+        graph_summary = _("Saved facts from {date}", date=tested_date)
+    else:
+        graph_summary = _("Not measured yet")
+    graph_card = tree.card(
+        "insp-graph-card",
+        tree.row(
+            "insp-graph-row",
+            [
+                tree.column(
+                    "insp-graph-info",
+                    [
+                        tree.text("insp-graph-label", _("Resource graph"), "h5"),
+                        tree.text("insp-graph-sub", graph_summary, "caption"),
+                    ],
+                    weight=1,
+                ),
+                tree.icon_button(
+                    "insp-graph-view",
+                    "visibility",
+                    _("View resource graph"),
+                    event(VIEW_GRAPH, {"token": tokens.mint(VIEW_GRAPH, site.id)}),
+                    tooltip=_("View resource graph"),
+                ),
+            ],
+            justify="spaceBetween",
+            align="center",
+        ),
+    )
+
+    body = tree.column(
+        "site-inspector-col",
+        [
+            header,
+            status_banner,
+            tree.divider("insp-div-1"),
+            *conn_rows,
+            tree.divider("insp-div-2"),
+            tree.text("insp-details-head", _("Site details"), "h5"),
+            skill_card,
+            graph_card,
+        ],
+    )
+    return tree.card("site-inspector", body, weight=2)
 
 
 def skill_dialog(tree: Tree, view: SiteView, config_dir: Path, tokens: ActionTokens) -> str:
@@ -265,14 +456,10 @@ def skill_dialog(tree: Tree, view: SiteView, config_dir: Path, tokens: ActionTok
     return tree.add(
         "skill-dialog",
         DIALOG,
-        title=_("{name} site skill", name=site_label(site)),
+        title=_("{name}: Site skill", name=site_label(site)),
         open=bound("/dialogs/skill"),
         width="wide",
         content=tree.column("skill-body", body_children),
-        back={
-            "label": _("Back to details"),
-            "action": event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
-        },
         cancel={"label": _("Close")},
         onClose=event(CANCEL, {"token": tokens.mint(CANCEL, site.id)}),
     )
@@ -286,14 +473,10 @@ def graph_dialog(tree: Tree, view: SiteView, tokens: ActionTokens) -> str:
     return tree.add(
         "graph-dialog",
         DIALOG,
-        title=_("{name} resource graph", name=site_label(site)),
+        title=_("{name}: Resource graph", name=site_label(site)),
         open=bound("/dialogs/graph"),
         width="wide",
         content=tree.column("graph-body", [viewer]),
-        back={
-            "label": _("Back to details"),
-            "action": event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
-        },
         cancel={"label": _("Close")},
         confirm={
             "label": _("Refresh from site"),

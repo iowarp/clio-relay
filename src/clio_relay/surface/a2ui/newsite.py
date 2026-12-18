@@ -588,7 +588,10 @@ def _build_unified(
             config = config | {"account": account}
 
     facts: list[tuple[str, str]] = [
-        (_("Computer"), ", ".join(part for part in (title, resolved_address) if part)),
+        (
+            _("Computer"),
+            ", ".join(dict.fromkeys(part for part in (title, resolved_address) if part)),
+        ),
         (_("Protocol"), _detail(protocol, config)),
     ]
     if reached is not None:
@@ -676,7 +679,10 @@ def build(
         if others != listed.alternatives:
             changes = {"alternatives": others} | changes
         facts = [
-            (_("Site"), ", ".join(part for part in (group.name, group.address) if part)),
+            (
+                _("Site"),
+                ", ".join(dict.fromkeys(part for part in (group.name, group.address) if part)),
+            ),
             (_("Protocol"), _detail(way.adapter, config)),
         ]
         if errors:
@@ -740,7 +746,7 @@ def build(
     if adapter == "ssh" and account:
         config = config | {"account": account}
     facts = [
-        (_("Computer"), ", ".join(part for part in (name, address) if part)),
+        (_("Computer"), ", ".join(dict.fromkeys(part for part in (name, address) if part))),
         (_("Protocol"), _detail(adapter, config) if adapter else ""),
     ]
     if errors:

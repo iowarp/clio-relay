@@ -125,6 +125,8 @@ def grouped(
     found = sites() if entries is None else entries
     groups: dict[str, list[CatalogEntry]] = {}
     for entry in found:
+        if only_offered and entry.id != entry.group and entry.adapter not in OFFERED_PROTOCOLS:
+            continue
         groups.setdefault(entry.group, []).append(entry)
     result: list[CatalogSite] = []
     for group_id, members in groups.items():

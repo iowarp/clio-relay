@@ -708,13 +708,32 @@ def _summarize_net(net: dict[str, Any]) -> str | None:
 # Site skill view for clio.markdown.v1
 
 
-def site_skill_view(site: SiteEntry, config_dir: Path) -> dict[str, Any]:
-    """Return ``clio.markdown.v1`` props for the site's written skill guide."""
+def resolved_site_skill(site: SiteEntry, config_dir: Path | None) -> site_skills.Skill | None:
+    """Resolve the site's written skill once, shared by the inspector and the skill pop-up."""
+    if config_dir is None:
+        return None
     known = site_skills.skills(config_dir)
     skill = site_skills.site_skill(site, config_dir, known)
     if skill is None and not site.skill:
-        # Check if a skill matching the site id exists in catalog or user folder
+        # Fall back to a skill matching the site id in the user folder or built-in catalog.
         skill = known.get(site.id)
+    return skill
+
+
+def site_skill_summary(site: SiteEntry, config_dir: Path | None) -> str:
+    """Return a concise one-line summary for the Site skill row, matching the skill pop-up."""
+    skill = resolved_site_skill(site, config_dir)
+    if skill is None:
+        return _("No skill linked yet")
+    filename = f"{skill.name}.md"
+    if skill.source == "person":
+        return _("{title} ({file}, local override)", title=skill.title, file=filename)
+    return _("{title} ({file})", title=skill.title, file=filename)
+
+
+def site_skill_view(site: SiteEntry, config_dir: Path) -> dict[str, Any]:
+    """Return ``clio.markdown.v1`` props for the site's written skill guide."""
+    skill = resolved_site_skill(site, config_dir)
     override_name = (
         site.skill if site.skill and "/" not in site.skill and "\\" not in site.skill else site.id
     )
@@ -729,8 +748,8 @@ def site_skill_view(site: SiteEntry, config_dir: Path) -> dict[str, Any]:
             ),
             "markdown": "",
             "empty": _(
-                "No written skill file is linked for {name}. Add a Markdown file at {path} or "
-                "set a skill name in Edit to give agents site-specific guidance.",
+                "No written skill file is linked for {name}. Add a Markdown file at {path} "
+                "to give agents site-specific guidance.",
                 name=site.title,
                 path=str(override_path),
             ),
@@ -823,6 +842,18 @@ def _ssh_agent_available(environ: dict[str, str] | None = None) -> bool:
     return False
 
 
+def _display_key_path(raw: str) -> str:
+    """Shorten home-relative key paths to ``~/...`` so they stay readable and Markdown-safe."""
+    text = raw.strip()
+    if not text:
+        return text
+    try:
+        rel = Path(text).expanduser().resolve(strict=False).relative_to(Path.home().resolve())
+        return f"~/{rel.as_posix()}"
+    except (OSError, ValueError):
+        return text.replace("\\", "/")
+
+
 def local_ssh_keys() -> list[str]:
     """Return existing default private key files under ``~/.ssh``."""
     ssh_dir = ssh_hosts.ssh_dir()
@@ -862,9 +893,11 @@ def protocol_readiness(
             where = f"{dest.user}@{dest.host}" if dest.user else dest.host
             found_parts.append(_("Host {where}", where=where))
             if chosen_key:
-                found_parts.append(_("Key {key}", key=chosen_key))
+                found_parts.append(_("Key {key}", key=_display_key_path(chosen_key)))
             elif dest.keys:
-                found_parts.append(_("Key {key} from ~/.ssh/config", key=dest.keys[0]))
+                found_parts.append(
+                    _("Key {key} from ~/.ssh/config", key=_display_key_path(dest.keys[0]))
+                )
             elif _ssh_agent_available(environ):
                 found_parts.append(_("Running SSH agent"))
             elif keys := local_ssh_keys():
@@ -1004,7 +1037,9 @@ def saved_sign_in_summary(
                 when_note=when_note,
             )
         tested = format_short_date(str(snap.get("tested_at") or ""))
-        key_note = str(snap.get("ssh_key_used") or site.config.get("identity_file") or "")
+        key_note = _display_key_path(
+            str(snap.get("ssh_key_used") or site.config.get("identity_file") or "")
+        )
         if tested and key_note:
             return _(
                 "SSH key authentication with {key} (tested {date}).",
