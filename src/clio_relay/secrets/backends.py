@@ -143,13 +143,85 @@ def inspect_os_keyring(
     return candidate, label, None
 
 
+def _is_winvault_backend(backend: Any) -> bool:
+    """Return True when ``backend`` is keyring's Windows Credential Manager backend."""
+    return _class_id(backend) == ("keyring.backends.Windows", "WinVaultKeyring")
+
+
+class _WinVaultCompoundRaw:
+    """Ensure every Windows Credential Manager entry uses ``<key>@<service>`` naming.
+
+    Legacy bare ``<service>`` entries are transparently migrated to ``<key>@<service>``
+    with read-back verification before the bare target is deleted, so existing sign-ins
+    continue working without re-login and no two keys collide on the bare service target.
+    """
+
+    def __init__(self, raw: Any) -> None:
+        self._raw = raw
+
+    def _compound_target(self, service: str, username: str) -> str:
+        return f"{username}@{service}"
+
+    def _migrate_bare_target(self, service: str, expected_key: str) -> str | None:
+        bare = self._raw._read_credential(service)
+        if not bare:
+            return None
+        username = str(bare.get("UserName") or "")
+        if username != expected_key:
+            return None
+        value = str(bare.value)
+        compound = self._compound_target(service, username)
+        self._raw._set_password(compound, username, value)
+        verify = self._raw._read_credential(compound)
+        if not verify or str(verify.value) != value:
+            raise RuntimeError(
+                f"WinVault compound migration verification failed for key {username!r}"
+            )
+        self._raw._delete_password(service)
+        return value
+
+    def get_password(self, service: str, username: str) -> str | None:
+        compound = self._compound_target(service, username)
+        found = self._raw._read_credential(compound)
+        if found:
+            return str(found.value)
+        return self._migrate_bare_target(service, username)
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        compound = self._compound_target(service, username)
+        self._raw._set_password(compound, username, password)
+        # Clean up any legacy bare target belonging to this exact username.
+        bare = self._raw._read_credential(service)
+        if bare and str(bare.get("UserName") or "") == username:
+            self._raw._delete_password(service)
+
+    def delete_password(self, service: str, username: str) -> None:
+        deleted = False
+        compound = self._compound_target(service, username)
+        if self._raw._read_credential(compound):
+            self._raw._delete_password(compound)
+            deleted = True
+        bare = self._raw._read_credential(service)
+        if bare and str(bare.get("UserName") or "") == username:
+            self._raw._delete_password(service)
+            deleted = True
+        if not deleted:
+            self._raw.delete_password(service, username)
+
+
 class OsKeyringBackend:
     """Allowlisted OS keyring backend using deterministic UTF-16 generation chunking."""
 
     kind: SecretBackendKind = "os_keyring"
 
     def __init__(self, raw: RawKeyringBackend, *, store_label: str) -> None:
-        self._raw = raw
+        if _is_winvault_backend(raw) and all(
+            callable(getattr(raw, attr, None))
+            for attr in ("_read_credential", "_set_password", "_delete_password")
+        ):
+            self._raw: RawKeyringBackend = cast(RawKeyringBackend, _WinVaultCompoundRaw(raw))
+        else:
+            self._raw = raw
         self.store_label = store_label
 
     @property
