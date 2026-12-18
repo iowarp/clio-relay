@@ -62,6 +62,7 @@ type IdentityFactory = Callable[[IdentityContext], IdentityProvider]
 
 # Built in, loaded on first use. A module that is not installed is skipped.
 _BUILTIN: dict[str, str] = {
+    "argonne": "clio_relay.identity.argonne:create",
     "globus": "clio_relay.identity.globus:create",
     "github": "clio_relay.identity.github:create",
     "ndp": "clio_relay.identity.ndp:create",
