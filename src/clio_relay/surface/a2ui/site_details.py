@@ -25,6 +25,7 @@ from clio_relay.jobs.records import write_json_atomic
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface import skills as site_skills
 from clio_relay.surface.a2ui.i18n import _
+from clio_relay.surface.a2ui.i18n import current as current_locale
 from clio_relay.surface.a2ui.surfaces import (
     SiteView,
     protocol_label,
@@ -37,26 +38,17 @@ from clio_relay.surface.settings import RelayPaths
 ALLOC_NONE = "__none__"
 ALLOC_OTHER = "__other__"
 
-_MONTHS = (
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-)
+_MONTHS_BY_LOCALE: dict[str, tuple[str, ...]] = {
+    "en": ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+    "es": ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"),
+    "el": ("Ιαν", "Φεβ", "Μαρ", "Απρ", "Μαΐ", "Ιουν", "Ιουλ", "Αυγ", "Σεπ", "Οκτ", "Νοε", "Δεκ"),
+}
 
 _DEFAULT_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa", "id_dsa")
 
 
 def format_short_date(value: str | None) -> str | None:
-    """Format an ISO date or timestamp as e.g. ``Dec 18``."""
+    """Format an ISO date or timestamp in the active locale (e.g. ``Dec 18``, ``18 Δεκ``)."""
     if not value:
         return None
     text = value.strip()
@@ -70,7 +62,13 @@ def format_short_date(value: str | None) -> str | None:
                 return None
         else:
             return None
-    month = _MONTHS[moment.month - 1]
+    lang = current_locale()
+    if lang == "ja":
+        return f"{moment.month}月{moment.day}日"
+    months = _MONTHS_BY_LOCALE.get(lang, _MONTHS_BY_LOCALE["en"])
+    month = months[moment.month - 1]
+    if lang in ("es", "el"):
+        return f"{moment.day} {month}"
     return f"{month} {moment.day}"
 
 
