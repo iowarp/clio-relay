@@ -24,6 +24,7 @@ PAGE_ONLY = {
     surfaces.REMOVE_SITE,
     surfaces.OPEN_DIALOG,
     surfaces.PICK,
+    surfaces.STOP_TEST,
     surfaces.BACK,
     surfaces.CLOSE_DIALOG,
 }
