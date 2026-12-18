@@ -19,6 +19,7 @@ from clio_relay.surface.a2ui.newsite import draft_key
 from clio_relay.surface.a2ui.surfaces import (
     CLOSE_DIALOG,
     REACHES,
+    STEP_NEXT,
     STOP_TEST,
     TEST_ENDPOINT,
     TabState,
@@ -146,12 +147,23 @@ def test_add_dialog_test_runs_off_lock_shows_busy_status_and_stops_cleanly(
             host = Host(client)
             await host.open()
             await host.add()
+            step1 = host.component("add-dialog")
+            next_event = step1["confirm"]["action"]["event"]
+            assert next_event["name"] == STEP_NEXT
+            await host.call(
+                STEP_NEXT,
+                {
+                    "token": next_event["context"]["token"],
+                    "values": {"step": 1, "address": "demo-host"},
+                },
+            )
             dialog = host.component("add-dialog")
-            test_action = dialog["test"]["action"]["event"]
+            test_action = dialog["confirm"]["action"]["event"]
             assert test_action["name"] == TEST_ENDPOINT
             values = {
-                "tab": "add-own",
-                "ownProtocol": "ssh",
+                "step": 2,
+                "address": "demo-host",
+                "protocol": "ssh",
                 "own": {"name": "demo"},
                 "config": {"ssh": {"ssh_profile": "demo-host"}},
             }
@@ -202,13 +214,23 @@ def test_closing_add_dialog_cancels_test_and_never_reopens(
             host = Host(client)
             await host.open()
             await host.add()
+            step1 = host.component("add-dialog")
+            next_event = step1["confirm"]["action"]["event"]
+            await host.call(
+                STEP_NEXT,
+                {
+                    "token": next_event["context"]["token"],
+                    "values": {"step": 1, "address": "demo-host"},
+                },
+            )
             dialog = host.component("add-dialog")
-            test_token = dialog["test"]["action"]["event"]["context"]["token"]
+            test_token = dialog["confirm"]["action"]["event"]["context"]["token"]
             close_event = dialog["onClose"]["event"]
             assert close_event["name"] == CLOSE_DIALOG
             values = {
-                "tab": "add-own",
-                "ownProtocol": "ssh",
+                "step": 2,
+                "address": "demo-host",
+                "protocol": "ssh",
                 "own": {"name": "demo"},
                 "config": {"ssh": {"ssh_profile": "demo-host"}},
             }
@@ -249,11 +271,21 @@ def test_another_relay_reads_testing_status_and_stops_test(
             reader_host = Host(reader)
             await reader_host.open()
             await reader_host.add()
+            step1 = reader_host.component("add-dialog")
+            next_event = step1["confirm"]["action"]["event"]
+            await reader_host.call(
+                STEP_NEXT,
+                {
+                    "token": next_event["context"]["token"],
+                    "values": {"step": 1, "address": "demo-host"},
+                },
+            )
             dialog = reader_host.component("add-dialog")
-            test_token = dialog["test"]["action"]["event"]["context"]["token"]
+            test_token = dialog["confirm"]["action"]["event"]["context"]["token"]
             values = {
-                "tab": "add-own",
-                "ownProtocol": "ssh",
+                "step": 2,
+                "address": "demo-host",
+                "protocol": "ssh",
                 "own": {"name": "demo"},
                 "config": {"ssh": {"ssh_profile": "demo-host"}},
             }

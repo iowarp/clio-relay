@@ -205,9 +205,19 @@
               "items": {
                 "type": "object",
                 "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
                   "title": {
                     "description": "The tab title.",
                     "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                  },
+                  "icon": {
+                    "type": "string"
+                  },
+                  "tooltip": {
+                    "type": "string"
                   },
                   "child": {
                     "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/ComponentId",
@@ -220,6 +230,14 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "activeTab": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
+              "description": "The id or child id of the selected tab."
+            },
+            "onTabChange": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action",
+              "description": "Fired when the person switches tabs, with {tab} merged into context."
             }
           },
           "required": [
@@ -293,6 +311,17 @@
                 "borderless"
               ],
               "default": "default"
+            },
+            "tone": {
+              "type": "string",
+              "enum": [
+                "default",
+                "destructive"
+              ],
+              "default": "default"
+            },
+            "tooltip": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
             },
             "action": {
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
@@ -443,6 +472,13 @@
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
               "description": "The text label for the input field."
             },
+            "help": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
+              "description": "One line of explanation under the label."
+            },
+            "placeholder": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+            },
             "value": {
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
               "description": "The value of the text field."
@@ -530,6 +566,9 @@
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString",
               "description": "The label for the group of options."
             },
+            "help": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+            },
             "variant": {
               "type": "string",
               "description": "A hint for how the choice picker should be displayed and behave.",
@@ -547,6 +586,10 @@
                 "properties": {
                   "label": {
                     "description": "The text to display for this option.",
+                    "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                  },
+                  "description": {
+                    "description": "Subtext shown under the option label in the dropdown.",
                     "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
                   },
                   "value": {
@@ -925,6 +968,12 @@
                               "minLength": 1,
                               "maxLength": 120
                             },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "tooltip": {
+                              "type": "string"
+                            },
                             "destructive": {
                               "type": "boolean"
                             },
@@ -1009,6 +1058,12 @@
                     "minLength": 1,
                     "maxLength": 120
                   },
+                  "icon": {
+                    "type": "string"
+                  },
+                  "tooltip": {
+                    "type": "string"
+                  },
                   "destructive": {
                     "type": "boolean"
                   },
@@ -1017,6 +1072,14 @@
                   }
                 }
               }
+            },
+            "rowActionsStyle": {
+              "type": "string",
+              "enum": [
+                "menu",
+                "icons"
+              ],
+              "default": "menu"
             },
             "add": {
               "type": "object",
@@ -1092,7 +1155,7 @@
             "tabs": {
               "type": "array",
               "minItems": 1,
-              "maxItems": 6,
+              "maxItems": 8,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1114,6 +1177,9 @@
                     "type": "string",
                     "description": "A kernel icon name. Narrow dialogs show only the icons."
                   },
+                  "tooltip": {
+                    "type": "string"
+                  },
                   "child": {
                     "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/ComponentId"
                   }
@@ -1123,6 +1189,10 @@
             "activeTab": {
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DataBinding",
               "description": "The id of the tab shown."
+            },
+            "onTabChange": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action",
+              "description": "Fired when the person switches dialog tabs, with {tab} merged into context."
             },
             "rail": {
               "type": "object",
@@ -1194,6 +1264,12 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "icon": {
+                      "type": "string"
+                    },
+                    "tooltip": {
+                      "type": "string"
+                    },
                     "action": {
                       "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
                     },
@@ -1201,6 +1277,26 @@
                       "type": "boolean"
                     }
                   }
+                }
+              }
+            },
+            "back": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "action"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "action": {
+                  "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
+                },
+                "enabled": {
+                  "type": "boolean"
                 }
               }
             },
@@ -1277,6 +1373,12 @@
               "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action",
               "description": "Fired when the person closes the dialog: Escape, the close button, or a cancel without an action."
             },
+            "footerNote": {
+              "type": "string"
+            },
+            "alert": {
+              "type": "boolean"
+            },
             "width": {
               "type": "string",
               "enum": [
@@ -1312,6 +1414,16 @@
               "const": "clio.picker.v1"
             },
             "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "help": {
+              "type": "string"
+            },
+            "hiddenNote": {
+              "type": "string"
+            },
+            "rowActionLabel": {
               "type": "string",
               "minLength": 1
             },
@@ -1486,6 +1598,352 @@
               ]
             }
           }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "clio.step-list.v1": {
+      "type": "object",
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/ComponentCommon"
+        },
+        {
+          "$ref": "#/$defs/CatalogComponentCommon"
+        },
+        {
+          "type": "object",
+          "description": "Ordered numbered steps for a live connection test, with inline prompts and an icon-only Stop button.",
+          "properties": {
+            "component": {
+              "const": "clio.step-list.v1"
+            },
+            "title": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "running",
+                "waiting",
+                "done",
+                "error",
+                "stopped"
+              ]
+            },
+            "numbered": {
+              "type": "boolean"
+            },
+            "stop": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "action": {
+                  "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "running",
+                      "waiting",
+                      "done",
+                      "error",
+                      "skipped"
+                    ]
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "title"
+                    ],
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "body": {
+                        "type": "string"
+                      },
+                      "verbatim": {
+                        "type": "string"
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "input": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "action"
+                        ],
+                        "properties": {
+                          "value": {
+                            "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                          },
+                          "placeholder": {
+                            "type": "string"
+                          },
+                          "obscured": {
+                            "type": "boolean"
+                          },
+                          "submitLabel": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "action": {
+                            "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "actions": {
+                        "type": "array",
+                        "maxItems": 6,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "label",
+                            "action"
+                          ],
+                          "properties": {
+                            "label": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "action": {
+                              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/Action"
+                            },
+                            "tone": {
+                              "type": "string",
+                              "enum": [
+                                "primary",
+                                "default",
+                                "destructive"
+                              ]
+                            },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "external": {
+                              "type": "boolean"
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "component",
+            "steps"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "clio.markdown.v1": {
+      "type": "object",
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/ComponentCommon"
+        },
+        {
+          "$ref": "#/$defs/CatalogComponentCommon"
+        },
+        {
+          "type": "object",
+          "description": "Rendered read-only Markdown document (used for the Site skill pop-up).",
+          "properties": {
+            "component": {
+              "const": "clio.markdown.v1"
+            },
+            "markdown": {
+              "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+            },
+            "dataUri": {
+              "type": "string",
+              "pattern": "^artifact://artifact_[A-Za-z0-9_-]+$",
+              "not": {
+                "pattern": "\\s"
+              }
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "type": "string"
+            },
+            "meta": {
+              "type": "string"
+            },
+            "empty": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "component"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "markdown"
+              ]
+            },
+            {
+              "required": [
+                "dataUri"
+              ]
+            }
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "clio.fact-groups.v1": {
+      "type": "object",
+      "allOf": [
+        {
+          "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/ComponentCommon"
+        },
+        {
+          "$ref": "#/$defs/CatalogComponentCommon"
+        },
+        {
+          "type": "object",
+          "description": "Grouped plain-language facts with secondary technical terms and provenance (used for the Resource graph pop-up).",
+          "properties": {
+            "component": {
+              "const": "clio.fact-groups.v1"
+            },
+            "meta": {
+              "type": "string"
+            },
+            "empty": {
+              "type": "string"
+            },
+            "unknownLabel": {
+              "type": "string",
+              "minLength": 1
+            },
+            "groups": {
+              "type": "array",
+              "maxItems": 24,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "title",
+                  "facts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "technical": {
+                    "type": "string"
+                  },
+                  "facts": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "technical": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "unknown": {
+                          "type": "boolean"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "sourceTone": {
+                          "type": "string",
+                          "enum": [
+                            "neutral",
+                            "positive",
+                            "warning",
+                            "muted"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "component",
+            "groups"
+          ]
         }
       ],
       "unevaluatedProperties": false
@@ -2129,6 +2587,15 @@
         },
         {
           "$ref": "#/components/clio.picker.v1"
+        },
+        {
+          "$ref": "#/components/clio.step-list.v1"
+        },
+        {
+          "$ref": "#/components/clio.markdown.v1"
+        },
+        {
+          "$ref": "#/components/clio.fact-groups.v1"
         }
       ],
       "discriminator": {

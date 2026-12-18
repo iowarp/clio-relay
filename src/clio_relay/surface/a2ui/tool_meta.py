@@ -28,6 +28,11 @@ TITLES = {
     surfaces.BACK: "Go back from a test in the add-site dialog",
     surfaces.CLOSE_DIALOG: "Close a dialog",
     surfaces.UNDO: "Undo the last addition or removal",
+    surfaces.VIEW_SITE: "View details for a site",
+    surfaces.VIEW_SKILL: "View a site's skill document",
+    surfaces.VIEW_GRAPH: "View a site's resource graph",
+    surfaces.STEP_NEXT: "Advance to the next step in the add-site dialog",
+    surfaces.TEST_ANSWER: "Submit an inline sign-in answer during site test",
 }
 
 
@@ -73,4 +78,9 @@ ANNOTATIONS = {
     surfaces.STOP_TEST: PAGE_ONLY,
     surfaces.SAVE_ENDPOINT: ADDS,
     surfaces.UNDO: REPLACES,
+    surfaces.VIEW_SITE: PAGE_ONLY,
+    surfaces.VIEW_SKILL: PAGE_ONLY,
+    surfaces.VIEW_GRAPH: PAGE_ONLY,
+    surfaces.STEP_NEXT: PAGE_ONLY,
+    surfaces.TEST_ANSWER: ADDS,
 }

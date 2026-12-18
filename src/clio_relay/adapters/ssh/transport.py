@@ -85,6 +85,8 @@ class SshTransport:
         options: list[str] = [self.config.ssh_command]
         if self.config.ssh_config:
             options += ["-F", os.path.expanduser(self.config.ssh_config)]
+        if self.config.identity_file:
+            options += ["-i", os.path.expanduser(self.config.identity_file)]
         options += [
             "-o",
             "BatchMode=yes",
