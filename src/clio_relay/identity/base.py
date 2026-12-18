@@ -22,9 +22,18 @@ if TYPE_CHECKING:
     from clio_relay.identity.grants import GrantFiles
     from clio_relay.identity.store import TokenStore
 
-IdentityState = Literal["signed_in", "signed_out", "expired"]
+IdentityState = Literal[
+    "signed_in",
+    "ready",
+    "signed_out",
+    "signing_in",
+    "checking",
+    "failed",
+    "expired",
+    "revoked",
+]
 TokenSource = Literal["grant", "keyring", "file"]
-SignInState = Literal["pending", "done", "failed", "slow_down", "expired"]
+SignInState = Literal["pending", "checking", "done", "failed", "slow_down", "expired"]
 
 # A token this close to expiry counts as expired, so a caller never gets one
 # that dies in flight.
@@ -61,6 +70,7 @@ class IdentityStatus(BaseModel):
     expires_at: datetime | None = None
     scopes: list[str] = Field(default_factory=list[str])
     detail: str | None = None
+    error_message: str | None = None
     stored_in: Literal["keyring", "file", "memory", "policy_blocked"] | None = Field(
         default=None, description="Where the sign-in for this identity is kept on this computer"
     )
