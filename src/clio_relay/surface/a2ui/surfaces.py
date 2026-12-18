@@ -279,7 +279,7 @@ def protocol_order(names: Iterable[str], first: str = "") -> list[str]:
 
 def security_name(policy: str) -> str:
     """Return a site policy as the page's Security word."""
-    return SECURITY.get(policy, (policy.capitalize(), ""))[0]
+    return _(SECURITY.get(policy, (policy.capitalize(), ""))[0])
 
 
 @dataclass(frozen=True)
@@ -465,19 +465,19 @@ def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
 def spend_text(ask: SpendAsk) -> str:
     """Return a spend setting as the page's Spending words."""
     if ask == "always":
-        return SPEND_ALWAYS[0]
+        return _(SPEND_ALWAYS[0])
     if ask == "never":
-        return SPEND_NEVER[0]
-    return f"Ask above {ask:g} node-hours"
+        return _(SPEND_NEVER[0])
+    return _("Ask above {limit} node-hours", limit=f"{ask:g}")
 
 
 def spend_sentence(ask: SpendAsk) -> str:
     """Return what a site does before it spends, as the rest of a sentence about the site."""
     if ask == "always":
-        return "asks before every job"
+        return _("asks before every job")
     if ask == "never":
-        return "submits jobs without asking"
-    return f"asks before a job that may use more than {ask:g} node-hours"
+        return _("submits jobs without asking")
+    return _("asks before a job that may use more than {limit} node-hours", limit=f"{ask:g}")
 
 
 def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
@@ -493,8 +493,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options = [
         {
             "value": "always",
-            "label": SPEND_ALWAYS[0],
-            "description": SPEND_ALWAYS[1],
+            "label": _(SPEND_ALWAYS[0]),
+            "description": _(SPEND_ALWAYS[1]),
             "icon": "notifications",
             "tone": "positive",
         }
@@ -502,8 +502,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options += [
         {
             "value": spend_value(limit),
-            "label": f"Ask above {limit:g}",
-            "description": f"Over {limit:g} node-hours, or no walltime",
+            "label": _("Ask above {limit}", limit=f"{limit:g}"),
+            "description": _("Over {limit} node-hours, or no walltime", limit=f"{limit:g}"),
             "icon": "payment",
             "tone": "neutral",
         }
@@ -512,8 +512,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options.append(
         {
             "value": "never",
-            "label": SPEND_NEVER[0],
-            "description": SPEND_NEVER[1],
+            "label": _(SPEND_NEVER[0]),
+            "description": _(SPEND_NEVER[1]),
             "icon": "notificationsOff",
             "tone": "warning",
         }
