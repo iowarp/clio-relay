@@ -741,7 +741,6 @@ def site_skill_view(site: SiteEntry, config_dir: Path) -> dict[str, Any]:
     if skill is None:
         return {
             "title": _("No site skill linked"),
-            "source": _("Local override: {path} (none)", path=str(override_path)),
             "meta": _(
                 "Agents still use this site's resource graph and scheduler facts "
                 "when planning jobs."
@@ -751,7 +750,7 @@ def site_skill_view(site: SiteEntry, config_dir: Path) -> dict[str, Any]:
                 "No written skill file is linked for {name}. Add a Markdown file at {path} "
                 "to give agents site-specific guidance.",
                 name=site.title,
-                path=str(override_path),
+                path=display_key_path(str(override_path)),
             ),
         }
     if skill.source == "catalog":
@@ -842,7 +841,7 @@ def _ssh_agent_available(environ: dict[str, str] | None = None) -> bool:
     return False
 
 
-def _display_key_path(raw: str) -> str:
+def display_key_path(raw: str) -> str:
     """Shorten home-relative key paths to ``~/...`` so they stay readable and Markdown-safe."""
     text = raw.strip()
     if not text:
@@ -893,10 +892,10 @@ def protocol_readiness(
             where = f"{dest.user}@{dest.host}" if dest.user else dest.host
             found_parts.append(_("Host {where}", where=where))
             if chosen_key:
-                found_parts.append(_("Key {key}", key=_display_key_path(chosen_key)))
+                found_parts.append(_("Key {key}", key=display_key_path(chosen_key)))
             elif dest.keys:
                 found_parts.append(
-                    _("Key {key} from ~/.ssh/config", key=_display_key_path(dest.keys[0]))
+                    _("Key {key} from ~/.ssh/config", key=display_key_path(dest.keys[0]))
                 )
             elif _ssh_agent_available(environ):
                 found_parts.append(_("Running SSH agent"))
@@ -1037,7 +1036,7 @@ def saved_sign_in_summary(
                 when_note=when_note,
             )
         tested = format_short_date(str(snap.get("tested_at") or ""))
-        key_note = _display_key_path(
+        key_note = display_key_path(
             str(snap.get("ssh_key_used") or site.config.get("identity_file") or "")
         )
         if tested and key_note:
