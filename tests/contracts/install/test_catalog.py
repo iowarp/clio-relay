@@ -42,7 +42,15 @@ def test_catalog_schema_is_the_entry_model() -> None:
 
 
 def test_entries_of_one_machine_are_one_site_with_its_protocols() -> None:
-    found = catalog.grouped()
+    offered = catalog.grouped()
+    offered_ids = [site.id for site in offered]
+    assert len(offered_ids) == len(set(offered_ids)), "each machine is listed once"
+    assert offered_ids[0] == "ares", "featured sites first"
+    assert "ares-tapis" not in offered_ids
+    for site in offered:
+        assert all(way.adapter in registry.OFFERED_PROTOCOLS for way in site.ways)
+
+    found = catalog.grouped(only_offered=False)
     ids = [site.id for site in found]
     assert len(ids) == len(set(ids)), "each machine is listed once"
     assert ids[0] == "ares" and ids[-1] == "local", "featured sites first, this computer last"
@@ -86,7 +94,7 @@ def test_catalog_site_names_no_person_or_described_facts(entry: CatalogEntry) ->
 
 
 def test_every_catalog_entry_loads_as_a_site_of_its_protocols() -> None:
-    grouped = catalog.grouped()
+    grouped = catalog.grouped(only_offered=False)
     reached = {way.entry for site in grouped for way in site.ways}
     assert reached == {entry.id for entry in ENTRIES}, "every entry is offered by a site"
     for site in grouped:

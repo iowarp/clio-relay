@@ -121,8 +121,13 @@ def saved_tab(
     return tree.column(SAVED_TAB, [picker])
 
 
-def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
-    """Return picker props for the Compute page's collapsed ``~/.ssh/config`` group."""
+def ssh_config_picker(
+    saved: list[SavedItem],
+    *,
+    rich: bool,
+    hidden_note: str | None = None,
+) -> dict[str, Any]:
+    """Return picker props for the Compute page's ``From ~/.ssh/config`` section."""
     shown: dict[str, Any] = {
         "items": [
             {
@@ -136,12 +141,20 @@ def ssh_config_picker(saved: list[SavedItem], *, rich: bool) -> dict[str, Any]:
         ]
     }
     if rich:
-        shown = _saved_table(saved)
-    return {
+        table_props = _saved_table(saved)
+        # Keep the main-page ~/.ssh/config hosts open so Set up is immediately clickable.
+        for group in table_props.get("groups", []):
+            group.pop("collapsed", None)
+        shown = table_props
+    props: dict[str, Any] = {
         "search": _("Search ~/.ssh/config"),
-        "hint": _("Pick a host from ~/.ssh/config to test and add it as a site."),
+        "help": _("Hosts found in your ~/.ssh/config that are not yet added as sites."),
+        "rowActionLabel": _("Set up"),
         **shown,
     }
+    if hidden_note:
+        props["hiddenNote"] = hidden_note
+    return props
 
 
 __all__ = ["saved_tab", "ssh_config_picker"]

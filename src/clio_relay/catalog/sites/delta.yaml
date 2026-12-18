@@ -1,0 +1,20 @@
+# NCSA facility pages this entry was written from:
+#   https://docs.ncsa.illinois.edu/systems/delta/en/latest/ (login nodes, Slurm, accounts)
+id: delta
+name: NCSA Delta
+summary: NCSA, Slurm
+address: dt-login03.delta.ncsa.illinois.edu
+adapter: ssh
+config: {}
+alternatives:
+  worker: {}
+protocols:
+  ssh: Your own ssh and key or two-factor sign-in to dt-login03.delta.ncsa.illinois.edu
+  worker: A worker on NCSA Delta
+policy: guarded
+spend:
+  ask: always
+source: https://docs.ncsa.illinois.edu/systems/delta/en/latest/
+description: >-
+  NCSA's GPU and CPU system at the University of Illinois, under Slurm. Reached
+  over SSH at dt-login03.delta.ncsa.illinois.edu.

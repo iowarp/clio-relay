@@ -51,15 +51,18 @@ from clio_relay.surface.a2ui.actions import Handler, Outcome, TabActions
 from clio_relay.surface.a2ui.dialog_actions import DIALOG_PATHS, TEST_TIMEOUT_S
 from clio_relay.surface.a2ui.forms import Form, form
 from clio_relay.surface.a2ui.protocol import (
+    COMPUTE_REDESIGN,
     MIME_TYPE,
     RELAY_CATALOG_ID,
     TABLE_PICKER,
     A2UIClient,
     Message,
     a2ui_client,
+    downgrade_v0911,
     embedded,
     request_locale,
 )
+from clio_relay.surface.a2ui.site_details import facts_file, load_site_facts
 from clio_relay.surface.a2ui.surfaces import (
     ADD_DIALOG,
     ADD_SURFACE,
@@ -255,10 +258,19 @@ class ComputeTab(TabActions):
         asyncio.get_running_loop().create_task(self._handle_sign_in_event(site_id, ask_id, state))
 
     async def _handle_sign_in_event(self, site_id: str, ask_id: str, state: str) -> None:
+        resume_add = False
         if state == "done":
             async with self._lock:
                 await asyncio.to_thread(self._load_state)
                 changed = False
+                if self.state.add.get("sign_in_ask") == ask_id:
+                    self.state.add.pop("sign_in_ask", None)
+                    self.state.add.pop("sign_in", None)
+                    draft = as_dict(self.state.add.get("draft"))
+                    draft["detected_interactive"] = True
+                    self.state.add["draft"] = draft
+                    resume_add = self.state.dialog == ADD_DIALOG
+                    changed = True
                 if self.state.sign_ins.get(site_id) == ask_id:
                     self.state.sign_ins.pop(site_id, None)
                     changed = True
@@ -272,12 +284,31 @@ class ComputeTab(TabActions):
                 self._reading.pop(site_id, None)
                 await self._clear_probe(site_id)
                 if changed:
-                    site = self._site(site_id)
-                    title = site.title if site is not None else site_id
-                    self.state.notice = f"Connected to {title}."
+                    if not resume_add:
+                        site = self._site(site_id)
+                        title = site.title if site is not None else site_id
+                        self.state.notice = f"Connected to {title}."
                     await asyncio.to_thread(self._save_state)
                     self._seen = await asyncio.to_thread(self._snapshot)
+            if resume_add:
+                await self._resume_add_test()
+                return
             await self.views(READ_BUDGET_S, again=True)
+        await self.changes.resource_updated(TAB_URI)
+
+    async def _resume_add_test(self) -> None:
+        """Re-run Step 3 Test automatically once an inline SSH sign-in succeeds."""
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            if self.state.dialog != ADD_DIALOG:
+                return
+            draft = as_dict(self.state.add.get("draft"))
+        handler = await self.test_first("add", draft)
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            await handler("add", draft)
+            await asyncio.to_thread(self._save_state)
+            self._seen = await asyncio.to_thread(self._snapshot)
         await self.changes.resource_updated(TAB_URI)
 
     # What the tab remembers, shared by every relay process serving it
@@ -555,6 +586,27 @@ class ComputeTab(TabActions):
         except (OSError, TypeError, ValueError):  # the next process reads the sites again
             logger.debug("could not store the tab's site views", exc_info=True)
 
+    def _held_signed_in(self, site: SiteEntry) -> bool | None:
+        """Read whether a connection is currently held locally (never connects)."""
+        try:
+            adapter = self.service.adapter_for(site, "describe")
+        except Exception:
+            return None
+        transport: Any = getattr(adapter, "transport", None)
+        signed_in_fn: Any = getattr(transport, "signed_in", None)
+        if callable(signed_in_fn):
+            try:
+                return bool(signed_in_fn())
+            except Exception:
+                return None
+        adapter_signed_in: Any = getattr(adapter, "signed_in", None)
+        if callable(adapter_signed_in):
+            try:
+                return bool(adapter_signed_in())
+            except Exception:
+                return None
+        return None
+
     async def views(
         self, budget_s: float | None = None, *, again: bool | None = None
     ) -> list[SiteView]:
@@ -568,6 +620,7 @@ class ComputeTab(TabActions):
         """
         identities = self._identities()
         probes = load_probes(self.service.paths)
+        site_facts = load_site_facts(self.service.paths)
         sites = self.service.sites.list()
         if self._known is None:
             await asyncio.to_thread(self._known_views)
@@ -595,7 +648,14 @@ class ComputeTab(TabActions):
                     view = SiteView(site=site, status=dict(CHECKING))
                 elif _stale(view):
                     view = replace(view, status=_last_known_status(view))
-            found.append(_reconcile_probe(view, probe))
+            reconciled = _reconcile_probe(view, probe)
+            found.append(
+                replace(
+                    reconciled,
+                    held_signed_in=self._held_signed_in(site),
+                    facts=site_facts.get(site.id),
+                )
+            )
         self._shown = {view.site.id: view for view in found}
         if late:
             self._late.update(late)
@@ -628,10 +688,28 @@ class ComputeTab(TabActions):
 
     def _catalog(self) -> list[SiteEntry]:
         try:
-            return list(catalog.sites())
+            return [
+                entry for entry in catalog.sites() if entry.adapter in registry.OFFERED_PROTOCOLS
+            ]
         except Refusal as refusal:
             logger.warning("reading the catalog for the tab: %s", refusal.message)
             return []
+
+    def _refresh_add_sign_in(self) -> None:
+        """Keep the inline Step 3 SSH sign-in snapshot current without writing state."""
+        ask_id = str(self.state.add.get("sign_in_ask") or "")
+        if not ask_id:
+            self.state.add.pop("sign_in", None)
+            return
+        ask = self.service.asks.get(ask_id)
+        if ask is None or outcome(ask) is not None:
+            self.state.add.pop("sign_in_ask", None)
+            self.state.add.pop("sign_in", None)
+            return
+        snap_fn = getattr(self.service.ask_provider, "sign_in_snapshot", None)
+        snap = as_dict(snap_fn(ask)) if callable(snap_fn) else {}
+        if snap:
+            self.state.add["sign_in"] = snap
 
     async def _surfaces(
         self, views: list[SiteView], client: A2UIClient
@@ -640,12 +718,22 @@ class ComputeTab(TabActions):
         forms = self.forms()
         self.state.sign_in_status = await asyncio.to_thread(self.sign_in_states)
         self.state.links = await asyncio.to_thread(self.sign_in_links)
+        await asyncio.to_thread(self._refresh_add_sign_in)
         self.state.testing = self.testing_status()
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
             inputs.rich = client.knows(TABLE_PICKER)
-            page = table.endpoints_surface(views, self.state, forms, self.tokens, inputs)
-            return {SITES_SURFACE: page}
+            components, data = table.endpoints_surface(
+                views,
+                self.state,
+                forms,
+                self.tokens,
+                inputs,
+                config_dir=self.service.paths.config_dir,
+            )
+            if not client.knows(COMPUTE_REDESIGN):
+                components = downgrade_v0911(components)
+            return {SITES_SURFACE: (components, data)}
         return {
             SITES_SURFACE: cards.sites_surface(views, self.state, forms, self.tokens),
             ADD_SURFACE: adding.add_surface(forms, self._catalog(), self.state, self.tokens),
@@ -681,6 +769,7 @@ class ComputeTab(TabActions):
             self.service.paths.sites_file,
             self.service.sites.defaults_path,
             probes_file(self.service.paths),
+            facts_file(self.service.paths),
             self._state_file,
         ):
             try:
@@ -835,7 +924,7 @@ class ComputeTab(TabActions):
         seconds = time.monotonic() - started_at
 
         async def record(_subject: str, _values: dict[str, Any]) -> Outcome:
-            return self._apply_test(built, test_id, started_key, result, seconds)
+            return await self._apply_test(built, test_id, started_key, result, seconds)
 
         return record
 
@@ -990,7 +1079,7 @@ class _HideFromPlainClients(Middleware):
         return [item for item in resources if str(getattr(item, "uri", "")) != TAB_URI]
 
 
-def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
+def _action_tool(server: FastMCP[Any], compute_tab: ComputeTab, action: str) -> None:
     async def act(
         ctx: Context,
         token: Annotated[
@@ -1002,15 +1091,31 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         row: Annotated[str, PydanticField(description="The table row the action came from")] = "",
         column: Annotated[str, PydanticField(description="The table column picked in")] = "",
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
+        tab: Annotated[str, PydanticField(description="The tab selected in Tabs.onTabChange")] = "",
+        step: Annotated[str, PydanticField(description="The step id in clio.step-list.v1")] = "",
+        prompt_id: Annotated[
+            str, PydanticField(description="Prompt id for inline SSH sign-in answer")
+        ] = "",
         reaches: Annotated[
             Any,
             PydanticField(description="Where the button connects; for the page, not used here"),
         ] = None,
     ) -> ToolResult:
-        # A table row adds row, column and value; a picker adds value.
-        choice = {"column": column, "value": value} if (column or value is not None) else None
+        # A table row adds row, column and value; Tabs adds tab; step-list adds value/step.
+        choice_map: dict[str, Any] = {}
+        if column:
+            choice_map["column"] = column
+        if value is not None:
+            choice_map["value"] = value
+        if tab:
+            choice_map["tab"] = tab
+        if step:
+            choice_map["step"] = step
+        if prompt_id:
+            choice_map["prompt_id"] = prompt_id
+        choice = choice_map or None
         del row, reaches
-        return await tab.act(ctx, action, token, values, choice)
+        return await compute_tab.act(ctx, action, token, values, choice)
 
     server.tool(
         name=action,

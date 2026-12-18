@@ -27,6 +27,10 @@ PAGE_ONLY = {
     surfaces.STOP_TEST,
     surfaces.BACK,
     surfaces.CLOSE_DIALOG,
+    surfaces.VIEW_SITE,
+    surfaces.VIEW_SKILL,
+    surfaces.VIEW_GRAPH,
+    surfaces.STEP_NEXT,
 }
 REPLACES = {
     surfaces.SAVE_SITE,

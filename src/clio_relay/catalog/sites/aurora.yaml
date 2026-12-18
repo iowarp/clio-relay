@@ -15,6 +15,9 @@ config:
   start:
     adapter: worker
     command: [globus-compute-endpoint, start, clio-relay]
+alternatives:
+  ssh: {}
+  worker: {}
 policy: guarded
 spend:
   ask: always

@@ -19,8 +19,10 @@ A client that renders only the Basic catalog gets the cards of
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from clio_relay.adapters.registry import OFFERED_PROTOCOLS
 from clio_relay.surface.a2ui.components import PICKER, TABLE, Tree, bound, event
 from clio_relay.surface.a2ui.dialog import (
     ADD,
@@ -34,30 +36,45 @@ from clio_relay.surface.a2ui.dialog_saved import ssh_config_picker
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import SAVED_HOST
+from clio_relay.surface.a2ui.site_details import (
+    MergedSite,
+    hidden_hosts_note,
+    merge_host_views,
+    split_ssh_hosts,
+)
 from clio_relay.surface.a2ui.site_dialogs import (
+    detail_dialog,
     edit_data,
     edit_dialog,
+    graph_dialog,
+    remove_dialog,
     sign_in_dialog,
+    skill_dialog,
     ssh_sign_in_data,
     ssh_sign_in_dialog,
 )
 from clio_relay.surface.a2ui.surfaces import (
     ADD_SUBJECT,
-    CONFIRM_REMOVE,
     CONNECT_SITE,
     DEFAULTS,
     DEFAULTS_SUBJECT,
+    DETAIL_DIALOG,
     EDIT_DIALOG,
     EDIT_SITE,
+    GRAPH_DIALOG,
     HOST_SIGN_IN,
     OPEN_DIALOG,
     PROBE_SITE,
     PROTOCOLS,
+    REMOVE_DIALOG,
+    REMOVE_SITE,
     SECURITY,
     SECURITY_HELP,
     SET_VALUE,
     SIGN_IN_DIALOG,
+    SKILL_DIALOG,
     SPEND_HELP,
+    VIEW_SITE,
     SiteView,
     TabState,
     can_connect,
@@ -119,7 +136,7 @@ def _spend_options(state: TabState, views: list[SiteView]) -> list[dict[str, str
 def _columns(
     forms: dict[str, Form], views: list[SiteView], state: TabState
 ) -> list[dict[str, Any]]:
-    listed = [name for name, item in forms.items() if item.listed]
+    listed = [name for name in OFFERED_PROTOCOLS if name in forms and forms[name].listed]
     used = [name for view in views for name in (view.site.adapter, *view.site.alternatives)]
     protocols: list[dict[str, Any]] = []
     for name in protocol_order([*listed, *used]):
@@ -185,17 +202,35 @@ def _caption(view: SiteView) -> str | None:
 
 def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
     site = view.site
-    items: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = [
+        {
+            "id": "view",
+            "label": _("View details"),
+            "icon": "visibility",
+            "tooltip": _("View details"),
+            "action": event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
+        },
+    ]
     if can_connect(view):
         if view.host_sign_in:
             action = event(f"{HOST_SIGN_IN}{view.host_sign_in}", {})
         else:
             action = event(CONNECT_SITE, {"token": tokens.mint(CONNECT_SITE, site.id)})
-        items.append({"id": "connect", "label": _("Connect"), "action": action})
+        items.append(
+            {
+                "id": "connect",
+                "label": _("Sign in"),
+                "icon": "key",
+                "tooltip": _("Sign in"),
+                "action": action,
+            }
+        )
     items += [
         {
             "id": "test",
             "label": _("Test"),
+            "icon": "play",
+            "tooltip": _("Test connection"),
             "action": event(
                 PROBE_SITE,
                 {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
@@ -204,13 +239,17 @@ def _menu(view: SiteView, tokens: ActionTokens) -> list[dict[str, Any]]:
         {
             "id": "edit",
             "label": _("Edit"),
+            "icon": "edit",
+            "tooltip": _("Edit site"),
             "action": event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
         },
         {
             "id": "remove",
             "label": _("Remove"),
+            "icon": "delete",
+            "tooltip": _("Remove site"),
             "destructive": True,
-            "action": event(CONFIRM_REMOVE, {"token": tokens.mint(CONFIRM_REMOVE, site.id)}),
+            "action": event(REMOVE_SITE, {"token": tokens.mint(REMOVE_SITE, site.id)}),
         },
     ]
     return items
@@ -221,7 +260,8 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
 
 
-def _row(view: SiteView, state: TabState, tokens: ActionTokens) -> dict[str, Any]:
+def _row(merged: MergedSite, state: TabState, tokens: ActionTokens) -> dict[str, Any]:
+    view = merged.primary
     site = view.site
     values = {
         "protocol": site.adapter,
@@ -234,11 +274,12 @@ def _row(view: SiteView, state: TabState, tokens: ActionTokens) -> dict[str, Any
     inherited = [
         column for column in ("security", "spend") if values[column] == state.default(column)
     ]
+    protocol_choices = list(dict.fromkeys([site.adapter, *site.alternatives, *merged.protocols]))
     row: dict[str, Any] = {
         "id": site.id,
         "title": _clip(site_label(site), _LABEL),
         "values": values,
-        "options": {"protocol": [site.adapter, *site.alternatives]},
+        "options": {"protocol": protocol_choices},
         "context": {"token": tokens.mint(SET_VALUE, site.id)},
         "menu": _menu(view, tokens),
     }
@@ -247,6 +288,10 @@ def _row(view: SiteView, state: TabState, tokens: ActionTokens) -> dict[str, Any
     if site.address:
         row["subtitle"] = _clip(site.address, _LABEL)
     caption = _caption(view)
+    if len(merged.members) > 1:
+        extra_protos = ", ".join(protocol_label(p) for p in protocol_choices)
+        merged_note = _("Protocols configured: {list}", list=extra_protos)
+        caption = f"{caption}. {merged_note}" if caption else merged_note
     if caption:
         row["caption"] = _clip(caption, _LABEL)
     error = state.errors.get(site.id, {}).get(FORM_ERROR)
@@ -268,10 +313,13 @@ def endpoints_surface(
     forms: dict[str, Form],
     tokens: ActionTokens,
     inputs: DialogInputs | None = None,
+    config_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return the page as components, and its data model."""
     tree = Tree()
     found = inputs or DialogInputs()
+    # Merge entries reaching the same computer across different protocols into one row.
+    merged_rows = merge_host_views(views)
     adding = add_dialog(tree, state, forms, tokens, found, add_trigger(tree, tokens))
     lead = tree.text(
         "page-lead", _("Where jobs and services run for your conversations."), "caption"
@@ -282,15 +330,16 @@ def endpoints_surface(
             "endpoints",
             TABLE,
             label=_("Sites"),
+            rowActionsStyle="icons",
             columns=_columns(forms, views, state),
-            rows=[_row(view, state, tokens) for view in views],
+            rows=[_row(merged, state, tokens) for merged in merged_rows],
             defaults={
                 "title": _("Defaults for new sites"),
                 "values": {column: state.default(column) for column in DEFAULTS},
                 "context": {"token": tokens.mint(SET_VALUE, DEFAULTS_SUBJECT)},
             },
             onChoose=event(SET_VALUE, {}),
-            empty=_("No sites yet"),
+            empty=_("No sites yet. Add a site or set up a host from ~/.ssh/config below."),
         )
     )
     data: dict[str, Any] = {
@@ -298,27 +347,71 @@ def endpoints_surface(
         ADD.strip("/"): add_data(state, forms),
         "drafts": {},
     }
-    ssh_config = [item for item in found.saved if item.key.startswith(SAVED_HOST)]
-    if ssh_config:
+    raw_ssh_config = [item for item in found.saved if item.key.startswith(SAVED_HOST)]
+    visible_ssh, hidden_ssh = split_ssh_hosts(raw_ssh_config)
+    if visible_ssh or hidden_ssh:
         children.append(tree.divider("ssh-config-divider"))
         children.append(
             tree.add(
                 "ssh-config-hosts",
                 PICKER,
-                label=_("SSH config hosts"),
+                label=_("From ~/.ssh/config"),
                 value=bound("/sshConfig"),
                 onPick=event(
                     OPEN_DIALOG,
                     {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT), "value": bound("/sshConfig")},
                 ),
-                **ssh_config_picker(ssh_config, rich=found.rich),
+                **ssh_config_picker(
+                    visible_ssh,
+                    rich=found.rich,
+                    hidden_note=hidden_hosts_note(hidden_ssh),
+                ),
             )
         )
         data["sshConfig"] = ""
+
     editing = _open_view(views, state, EDIT_DIALOG)
     if editing is not None:
         children.append(edit_dialog(tree, editing, state, forms, tokens, rich=found.rich))
         data["drafts"][editing.site.id] = edit_data(editing, state, forms)
+    else:
+        data["dialogs"]["edit"] = False
+
+    removing = _open_view(views, state, REMOVE_DIALOG)
+    if removing is not None:
+        children.append(remove_dialog(tree, removing, tokens))
+    else:
+        data["dialogs"]["remove"] = False
+
+    viewing = _open_view(views, state, DETAIL_DIALOG)
+    if viewing is not None:
+        merged_match = next(
+            (m for m in merged_rows if any(v.site.id == viewing.site.id for v in m.members)),
+            None,
+        )
+        children.append(
+            detail_dialog(
+                tree,
+                viewing,
+                tokens,
+                protocols=list(merged_match.protocols) if merged_match is not None else None,
+            )
+        )
+    else:
+        data["dialogs"]["detail"] = False
+
+    skill_view = _open_view(views, state, SKILL_DIALOG)
+    if skill_view is not None and config_dir is not None:
+        children.append(skill_dialog(tree, skill_view, config_dir, tokens))
+    else:
+        data["dialogs"]["skill"] = False
+
+    graph_view = _open_view(views, state, GRAPH_DIALOG)
+    if graph_view is not None:
+        children.append(graph_dialog(tree, graph_view, tokens))
+    else:
+        data["dialogs"]["graph"] = False
+
     signing = _open_view(views, state, SIGN_IN_DIALOG)
     ssh_info = state.sign_in_status.get(signing.site.id) if signing is not None else None
     link = state.links.get(signing.site.id) if signing is not None else None

@@ -28,11 +28,17 @@ COMPONENTS = frozenset(
         "clio.choice-table.v1",
         "clio.dialog.v1",
         "clio.picker.v1",
+        "clio.step-list.v1",
+        "clio.markdown.v1",
+        "clio.fact-groups.v1",
     }
 )
 TABLE = "clio.choice-table.v1"
 DIALOG = "clio.dialog.v1"
 PICKER = "clio.picker.v1"
+STEP_LIST = "clio.step-list.v1"
+MARKDOWN = "clio.markdown.v1"
+FACT_GROUPS = "clio.fact-groups.v1"
 
 Component = dict[str, Any]
 
@@ -78,10 +84,20 @@ class Tree:
         label: str,
         action: dict[str, Any],
         variant: str = "default",
+        tone: str | None = None,
+        tooltip: str | None = None,
     ) -> str:
         """Add a button labelled ``label``."""
         label_id = self.text(f"{component_id}-label", label)
-        return self.add(component_id, "Button", child=label_id, action=action, variant=variant)
+        return self.add(
+            component_id,
+            "Button",
+            child=label_id,
+            action=action,
+            variant=variant,
+            tone=tone,
+            tooltip=tooltip,
+        )
 
     def icon_label(self, component_id: str, icon: str, label: str) -> str:
         """Add an icon and a label side by side, as one button's child."""
@@ -89,8 +105,17 @@ class Tree:
         text_id = self.text(f"{component_id}-text", label)
         return self.row(component_id, [icon_id, text_id], align="center")
 
-    def icon_button(self, component_id: str, icon: str, label: str, action: dict[str, Any]) -> str:
-        """Add a button that shows only ``icon``, named ``label`` for hover and screen readers."""
+    def icon_button(
+        self,
+        component_id: str,
+        icon: str,
+        label: str,
+        action: dict[str, Any],
+        *,
+        tooltip: str | None = None,
+        tone: str | None = None,
+    ) -> str:
+        """Add a uniform square button showing only ``icon``, with a shared tooltip."""
         icon_id = self.add(f"{component_id}-icon", "Icon", name=icon)
         return self.add(
             component_id,
@@ -98,8 +123,22 @@ class Tree:
             child=icon_id,
             action=action,
             variant="borderless",
-            accessibility={"label": label},
+            tone=tone,
+            tooltip=tooltip or label,
+            accessibility={"label": tooltip or label},
         )
+
+    def step_list(self, component_id: str, steps: list[dict[str, Any]], **props: Any) -> str:
+        """Add a ``clio.step-list.v1`` component."""
+        return self.add(component_id, STEP_LIST, steps=steps, **props)
+
+    def markdown(self, component_id: str, **props: Any) -> str:
+        """Add a ``clio.markdown.v1`` component."""
+        return self.add(component_id, MARKDOWN, **props)
+
+    def fact_groups(self, component_id: str, groups: list[dict[str, Any]], **props: Any) -> str:
+        """Add a ``clio.fact-groups.v1`` component."""
+        return self.add(component_id, FACT_GROUPS, groups=groups, **props)
 
     def fact(self, component_id: str, label: str, value: str) -> str:
         """Add a caption and its value side by side, with no separator between them."""

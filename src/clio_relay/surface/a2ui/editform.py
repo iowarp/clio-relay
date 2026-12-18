@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
+from clio_relay.adapters.registry import OFFERED_PROTOCOLS
 from clio_relay.sites.models import SiteEntry
-from clio_relay.surface.a2ui.components import Tree, bound, event
+from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event
 from clio_relay.surface.a2ui.forms import Form, draft, field_rows, form_error
 from clio_relay.surface.a2ui.i18n import _
+from clio_relay.surface.a2ui.site_details import (
+    ALLOC_NONE,
+    ALLOC_OTHER,
+    allocation_picker_items,
+    allocation_term,
+    saved_sign_in_summary,
+)
 from clio_relay.surface.a2ui.surfaces import (
     CANCEL,
     EDIT_FIELDS,
@@ -23,43 +31,71 @@ from clio_relay.surface.a2ui.surfaces import (
     spend_text,
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
+from clio_relay.surface.a2ui.values import as_dict
+
+# EDIT_FIELDS without raw account text (rendered as unified Allocation picker in dialog).
+_EDIT_FIELDS_NO_ACCOUNT = tuple(item for item in EDIT_FIELDS if item.key != "account")
 
 
-def _common_draft(site: SiteEntry) -> dict[str, Any]:
+def _common_draft(site: SiteEntry, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    saved_account = site.defaults.account or str(site.config.get("account") or "").strip() or None
     values: dict[str, Any] = {
         "name": site.name,
         "address": site.address,
         "policy": site.policy,
         **spend_draft(site.spend.ask),
         "skill": site.skill,
-        "account": site.defaults.account,
+        "account": saved_account,
         "queue": site.defaults.queue,
     }
-    return draft(EDIT_FIELDS, values)
+    base = draft(EDIT_FIELDS, values)
+    snap = snapshot or {}
+    accounts = [str(item) for item in cast(list[Any], snap.get("accounts") or []) if item]
+    if not saved_account:
+        base["account"] = ALLOC_NONE
+        base["account_other"] = ""
+    elif saved_account in accounts or not accounts:
+        base["account"] = saved_account
+        base["account_other"] = ""
+    else:
+        base["account"] = saved_account
+        base["account_other"] = ""
+    return base
 
 
 def _edit_order(site: SiteEntry, forms: dict[str, Form], pending: str = "") -> list[str]:
-    order = [site.adapter, *site.alternatives]
-    if pending and pending not in order:
-        order.insert(0, pending)  # the tab that opens first is the one to fill in
-    rest = [name for name, item in forms.items() if item.listed and name not in order]
-    return order + protocol_order(rest)
+    """Return protocol tabs offered for Edit (plus site's saved protocol if hidden)."""
+    names = [name for name in OFFERED_PROTOCOLS if name in forms and forms[name].listed]
+    for extra in (site.adapter, *site.alternatives, pending):
+        if extra and extra in forms and extra not in names:
+            names.append(extra)
+    return protocol_order(names)
 
 
-def edit_draft(site: SiteEntry, forms: dict[str, Form], pending: str = "") -> dict[str, Any]:
+def edit_draft(
+    site: SiteEntry,
+    forms: dict[str, Form],
+    pending: str = "",
+    snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return the edit form's starting draft for ``site``.
 
-    ``pending`` is a protocol picked for it that needs settings first, so it starts in use.
+    ``activeProtocol`` tracks which protocol tab is selected; saving switches ``site.adapter``
+    to ``activeProtocol``.
     """
     adapters: dict[str, Any] = {}
-    for name in _edit_order(site, forms):
+    for name in _edit_order(site, forms, pending):
         adapter_form = forms.get(name)
         if adapter_form is None:
             continue
         config = site.config if name == site.adapter else site.alternatives.get(name, {})
-        use = name in site.alternatives or name == pending
+        use = name == site.adapter or name in site.alternatives or name == pending
         adapters[name] = {"use": use, **draft(adapter_form.fields, config)}
-    return {"site": _common_draft(site), "adapters": adapters}
+    return {
+        "activeProtocol": pending or site.adapter,
+        "site": _common_draft(site, snapshot),
+        "adapters": adapters,
+    }
 
 
 def edit_form(
@@ -72,21 +108,96 @@ def edit_form(
     facts: Sequence[str] = (),
     in_dialog: bool = False,
     rich: bool = False,
+    view: SiteView | None = None,
 ) -> str:
     """Add one endpoint's edit form and return its id; ``facts`` go under its heading.
 
     ``in_dialog`` leaves out the heading and the buttons, which the dialog holds.
+    Edit shows only saved state and never triggers a live network check.
     """
     base = f"e-{site.id}"
     path = f"/drafts/{site.id}"
-    children = [] if in_dialog else [tree.text(f"{base}-title", f"Edit {site.title}", "h4")]
-    children += facts
-    children += form_error(tree, base, errors)
-    children += field_rows(
-        tree, f"{base}-s", EDIT_FIELDS, f"{path}/site", errors, "site.", path, rich
+    children: list[str] = (
+        [] if in_dialog else [tree.text(f"{base}-title", f"Edit {site.title}", "h4")]
     )
-    children.append(tree.text(f"{base}-ways", _("Protocols"), "h5"))
-    tabs: list[dict[str, str]] = []
+    children += facts
+    if view is not None:
+        # Saved-only sign-in status: never runs a live network check in Edit.
+        summary = saved_sign_in_summary(
+            site,
+            held_signed_in=view.held_signed_in,
+            snapshot=view.facts,
+            identity_state=view.identity,
+        )
+        children.append(tree.fact(f"{base}-saved-signin", _("Sign-in"), summary))
+    children += form_error(tree, base, errors)
+
+    if in_dialog and rich:
+        # Render fields with unified Allocation picker between Skill and Queue.
+        top_fields = tuple(item for item in _EDIT_FIELDS_NO_ACCOUNT if item.key != "queue")
+        queue_fields = tuple(item for item in _EDIT_FIELDS_NO_ACCOUNT if item.key == "queue")
+        children += field_rows(
+            tree, f"{base}-s", top_fields, f"{path}/site", errors, "site.", path, rich
+        )
+        snap = as_dict(view.facts) if view is not None else {}
+        accounts = [str(item) for item in cast(list[Any], snap.get("accounts") or []) if item]
+        scheduler = cast(str | None, snap.get("scheduler"))
+        tested_at = cast(str | None, snap.get("tested_at"))
+        current_account = (
+            site.defaults.account or str(site.config.get("account") or "").strip() or None
+        )
+        alloc_items, alloc_help = allocation_picker_items(
+            accounts,
+            scheduler=scheduler,
+            tested_at=tested_at,
+            current=current_account,
+        )
+        children.append(
+            tree.add(
+                f"{base}-s-account",
+                PICKER,
+                label=_(allocation_term(scheduler)),
+                help=alloc_help,
+                variant="select",
+                items=alloc_items,
+                value=bound(f"{path}/site/account"),
+            )
+        )
+        children.append(
+            tree.add(
+                f"{base}-s-account-other",
+                "TextField",
+                label=_("Custom allocation"),
+                placeholder=_("Enter allocation when Other is chosen"),
+                value=bound(f"{path}/site/account_other"),
+                variant="shortText",
+                enabled={
+                    "call": "regex",
+                    "args": {
+                        "value": bound(f"{path}/site/account"),
+                        "pattern": f"^{ALLOC_OTHER}$",
+                    },
+                    "returnType": "boolean",
+                },
+            )
+        )
+        children += field_rows(
+            tree, f"{base}-sq", queue_fields, f"{path}/site", errors, "site.", path, rich
+        )
+    else:
+        children += field_rows(
+            tree, f"{base}-s", EDIT_FIELDS, f"{path}/site", errors, "site.", path, rich
+        )
+
+    children.append(tree.text(f"{base}-ways", _("Connection protocol"), "h5"))
+    children.append(
+        tree.text(
+            f"{base}-ways-help",
+            _("Select a protocol tab and save to switch how this site connects."),
+            "caption",
+        )
+    )
+    tabs: list[dict[str, Any]] = []
     for name in _edit_order(site, forms, pending):
         adapter_form = forms.get(name)
         if adapter_form is None:
@@ -95,24 +206,44 @@ def edit_form(
         adapter_path = f"{path}/adapters/{name}"
         rows: list[str] = []
         if name == site.adapter:
-            rows.append(tree.text(f"{tab_base}-inuse", _("In use"), "caption"))
+            rows.append(tree.text(f"{tab_base}-inuse", _("Current active protocol"), "caption"))
         else:
             rows.append(
                 tree.add(
                     f"{tab_base}-use",
                     "CheckBox",
-                    label=_("Also reach it this way"),
+                    label=_("Also keep as fallback protocol"),
                     value=bound(f"{adapter_path}/use"),
                 )
             )
         rows += field_rows(
-            tree, tab_base, adapter_form.fields, adapter_path, errors, f"adapters.{name}.", path
+            tree,
+            tab_base,
+            adapter_form.fields,
+            adapter_path,
+            errors,
+            f"adapters.{name}.",
+            path,
+            rich,
         )
         if not adapter_form.fields:
             rows.append(tree.text(f"{tab_base}-none", _("No settings"), "caption"))
-        title = protocol_label(name)
-        tabs.append({"title": title, "child": tree.column(f"{tab_base}-col", rows)})
-    children.append(tree.add(f"{base}-tabs", "Tabs", tabs=tabs))
+        tabs.append(
+            {
+                "id": name,
+                "title": protocol_label(name),
+                "child": tree.column(f"{tab_base}-col", rows),
+            }
+        )
+    # Plain tab row bound to activeProtocol so switching really switches protocol on Save.
+    children.append(
+        tree.add(
+            f"{base}-tabs",
+            "Tabs",
+            tabs=tabs,
+            activeTab=bound(f"{path}/activeProtocol"),
+        )
+    )
     if in_dialog:
         return tree.column(base, children)
     save = tree.button(
@@ -156,8 +287,9 @@ def settings_rows(tree: Tree, base: str, view: SiteView, fields: bool = True) ->
     defaults = site.defaults
     if fields:
         rows.append(tree.fact(f"{base}-spend", "Spending", spend_text(site.spend.ask)))
-        if defaults.account:
-            rows.append(tree.fact(f"{base}-account", "Default account", defaults.account))
+        account = defaults.account or str(site.config.get("account") or "").strip()
+        if account:
+            rows.append(tree.fact(f"{base}-account", "Allocation", account))
         if defaults.queue:
             rows.append(tree.fact(f"{base}-queue", "Default queue", defaults.queue))
     if defaults.duration is not None:
@@ -167,7 +299,7 @@ def settings_rows(tree: Tree, base: str, view: SiteView, fields: bool = True) ->
     if view.has_system_id:
         shown = view.system_id or _("Registered automatically after you sign in")
         rows.append(tree.fact(f"{base}-system", "System ID", shown))
-    if view.skill:
+    if view.skill and fields:
         rows.append(tree.fact(f"{base}-skill", "Skill", str(view.skill.get("linked") or "")))
         note = view.skill.get("uri") or view.skill.get("detail")
         if note:

@@ -13,6 +13,8 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from clio_relay import catalog
@@ -29,6 +31,10 @@ from clio_relay.surface.a2ui.newsite import (
     REMOVED,
     SAVED_TAB,
     SSH_REACHED,
+    STEP_COMPUTER,
+    STEP_PROTOCOL,
+    STEP_SAVE,
+    STEP_TEST,
     Built,
     build,
     catalog_matches,
@@ -39,19 +45,33 @@ from clio_relay.surface.a2ui.newsite import (
     removed_record,
     saved_items,
 )
+from clio_relay.surface.a2ui.site_details import (
+    ALLOC_NONE,
+    load_site_facts,
+    record_live_test,
+    recorded_live_tests,
+    save_site_fact,
+    snapshot_from_info,
+)
 from clio_relay.surface.a2ui.surfaces import (
     ADD_DIALOG,
     ADD_SUBJECT,
+    DETAIL_DIALOG,
     EDIT_DIALOG,
+    GRAPH_DIALOG,
     HOST_SIGN_IN,
+    REMOVE_DIALOG,
     REMOVED_KEPT,
     SIGN_IN_DIALOG,
     SIGN_IN_PATH,
     SITES_SURFACE,
+    SKILL_DIALOG,
     UNDO,
     UNDO_SUBJECT,
     TabState,
+    protocol_label,
     protocol_name,
+    scheduler_name,
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
 from clio_relay.surface.a2ui.values import as_dict, first, sentence
@@ -65,6 +85,8 @@ logger = logging.getLogger(__name__)
 TEST_TIMEOUT_S = 90.0
 """How long Test waits for a site to answer before it calls it unreachable."""
 _DRAFT_KEYS = (
+    "step",
+    "address",
     "tab",
     "site",
     "saved",
@@ -73,6 +95,7 @@ _DRAFT_KEYS = (
     "ownProtocol",
     "own",
     "config",
+    "detected_interactive",
 )
 _PICKED = {"site", "saved", "protocol", "ownProtocol"}
 DIALOG_PATHS = ("/dialogs", "/add", SIGN_IN_PATH, "/sshConfig")
@@ -166,7 +189,7 @@ class DialogActions:
         return [site.id for site in self._saved_sites()]
 
     def dialog_inputs(self) -> DialogInputs:
-        """Return what the dialogs list: the catalog's sites and the Saved tab's computers."""
+        """Return what the dialogs list: catalog sites, saved SSH hosts, recorded tests, facts."""
         try:
             sites = catalog.grouped()
         except Refusal as refusal:
@@ -177,6 +200,8 @@ class DialogActions:
             sites=sites,
             saved=saved_items(self.state.removed, [site.id for site in saved_sites]),
             added=catalog_matches(sites, saved_sites),
+            recorded_tests=recorded_live_tests(self.service.paths),
+            site_facts=load_site_facts(self.service.paths),
         )
 
     def toast(
@@ -197,29 +222,55 @@ class DialogActions:
     async def open_dialog(self, subject: str, values: dict[str, Any]) -> Outcome:
         if subject == ADD_SUBJECT:
             self._cancel_test()
+            await self._cancel_add_sign_in()
             picked = first(values.get("value"))
             if picked:
                 item = next(
                     (entry for entry in self.dialog_inputs().saved if entry.key == picked), None
                 )
+                adapter = item.adapter if item is not None else "ssh"
+                address = ""
+                cfg: dict[str, Any] = {}
+                if item is not None and item.host is not None:
+                    address = item.host.hostname or item.host.alias
+                    if adapter in SSH_REACHED:
+                        cfg = {adapter: {"ssh_profile": item.host.alias}}
+                elif item is not None and item.removed is not None:
+                    address = str(item.removed.get("address") or item.title)
+                    cfg = {adapter: as_dict(item.removed.get("config"))}
+                # Set up on an ~/.ssh/config host jumps straight to Step 2 (Connection protocol).
                 self.state.add = {
                     "draft": {
-                        "tab": SAVED_TAB,
+                        "step": STEP_PROTOCOL,
+                        "address": address,
                         "saved": picked,
-                        "savedProtocol": item.adapter if item is not None else "",
+                        "savedProtocol": adapter,
+                        "protocol": adapter,
+                        "config": cfg,
                     }
                 }
             elif self.state.dialog != ADD_DIALOG:
-                self.state.add = {}
+                self.state.add = {"draft": {"step": STEP_COMPUTER, "protocol": "ssh"}}
             self.state.dialog = ADD_DIALOG
             self.state.errors.pop(ADD_DIALOG, None)
         else:
             return _outcome(False)
         return _outcome(True)
 
+    async def _cancel_add_sign_in(self) -> None:
+        ask_id = str(self.state.add.pop("sign_in_ask", "") or "")
+        self.state.add.pop("sign_in", None)
+        if ask_id:
+            cancel_fn: Callable[[str], Awaitable[Any]] | None = getattr(
+                self.service.ask_provider, "cancel_sign_in", None
+            )
+            if callable(cancel_fn):
+                await cancel_fn(ask_id)
+
     async def close_dialog(self, subject: str, _values: dict[str, Any]) -> Outcome:
         if subject == ADD_SUBJECT:
             self._cancel_test()
+            await self._cancel_add_sign_in()
             self.state.add = {}
             self.state.errors.pop(ADD_DIALOG, None)
             if self.state.dialog == ADD_DIALOG:
@@ -230,8 +281,12 @@ class DialogActions:
         if subject != ADD_SUBJECT:
             return _outcome(False)
         was_running = self._cancel_test()
-        if was_running and self.state.dialog == ADD_DIALOG:
+        had_sign_in = bool(self.state.add.get("sign_in_ask"))
+        await self._cancel_add_sign_in()
+        if (was_running or had_sign_in) and self.state.dialog == ADD_DIALOG:
             draft = as_dict(self.state.add.get("draft"))
+            draft["step"] = STEP_TEST
+            self.state.add["draft"] = draft
             self.state.add["test"] = {
                 "state": "stopped",
                 "key": draft_key(draft),
@@ -241,14 +296,27 @@ class DialogActions:
         return _outcome(True)
 
     def close_site_dialog(self, site_id: str) -> None:
-        """Close the edit or sign-in dialog of ``site_id``, if it is the one open."""
-        if self.state.dialog in (EDIT_DIALOG + site_id, SIGN_IN_DIALOG + site_id):
+        """Close any site-scoped dialog for ``site_id`` if it is currently open."""
+        if self.state.dialog in (
+            EDIT_DIALOG + site_id,
+            SIGN_IN_DIALOG + site_id,
+            REMOVE_DIALOG + site_id,
+            DETAIL_DIALOG + site_id,
+            SKILL_DIALOG + site_id,
+            GRAPH_DIALOG + site_id,
+        ):
             self.state.dialog = ""
 
     # The add dialog
 
     def _set_draft(self, values: dict[str, Any]) -> dict[str, Any]:
+        prev = as_dict(self.state.add.get("draft"))
         draft = clean_draft(values)
+        # Preserve step and detected_interactive when a client payload omits them.
+        if "step" not in draft and "step" in prev:
+            draft["step"] = prev["step"]
+        if "detected_interactive" not in draft and "detected_interactive" in prev:
+            draft["detected_interactive"] = prev["detected_interactive"]
         self.state.add["draft"] = draft
         self.state.dialog = ADD_DIALOG
         return draft
@@ -258,9 +326,40 @@ class DialogActions:
         self.state.add.pop("facts", None)
         self.state.add.pop("view", None)
         self.state.add.pop("duplicate", None)
+        self.state.add.pop("snapshot", None)
+
+    def _prefill_catalog_configs(self, draft: dict[str, Any], site_id: str) -> None:
+        """Pre-fill config fields for each way of a selected catalog facility."""
+        found = {site.id: site for site in self.dialog_inputs().sites}
+        group = found.get(site_id)
+        if group is None:
+            return
+        if group.address:
+            draft["address"] = group.address
+        configs = dict(as_dict(draft.get("config")))
+        alias = own_alias(group.address, names=(group.id, group.name))
+        for way in group.ways:
+            try:
+                source = catalog.site(way.entry)
+                listed = source.to_site(None, way.adapter)
+            except Refusal:
+                continue
+            current = as_dict(configs.get(way.adapter))
+            merged = dict(listed.config) | {k: v for k, v in current.items() if v not in (None, "")}
+            if way.adapter in SSH_REACHED and not merged.get("ssh_profile"):
+                merged["ssh_profile"] = alias or group.address or ""
+            configs[way.adapter] = merged
+        draft["config"] = configs
 
     async def pick(self, _subject: str, values: dict[str, Any]) -> Outcome:
         column = str(values.get("column") or "")
+        if column == "save:account":
+            draft = self._set_draft(values)
+            save = as_dict(draft.get("save"))
+            save["account"] = first(values.get("value")) or ALLOC_NONE
+            draft["save"] = save
+            self.state.errors.pop(ADD_DIALOG, None)
+            return _outcome(True)
         if column.startswith("config:"):
             parts = column.split(":", 2)
             if len(parts) != 3 or not parts[1] or not parts[2]:
@@ -277,23 +376,105 @@ class DialogActions:
         if column not in _PICKED:
             return _outcome(False)
         self._cancel_test()
+        await self._cancel_add_sign_in()
         draft = self._set_draft(values)
-        draft[column] = first(values.get("value"))
+        chosen = first(values.get("tab")) or first(values.get("value"))
+        draft[column] = chosen
         if column == "site":
             draft["tab"] = CATALOG_TAB
             found = {site.id: site for site in self.dialog_inputs().sites}
-            group = found.get(draft["site"])
-            draft["protocol"] = group.ways[0].adapter if group is not None else ""
+            group = found.get(chosen)
+            draft["protocol"] = group.ways[0].adapter if group is not None else "ssh"
+            self._prefill_catalog_configs(draft, chosen)
         elif column == "saved":
             draft["tab"] = SAVED_TAB
-            item = next(
-                (item for item in self.dialog_inputs().saved if item.key == draft["saved"]), None
-            )
-            draft["savedProtocol"] = item.adapter if item is not None else ""
+            item = next((item for item in self.dialog_inputs().saved if item.key == chosen), None)
+            draft["savedProtocol"] = item.adapter if item is not None else "ssh"
+            draft["protocol"] = draft["savedProtocol"]
         if column in ("site", "protocol"):
             self._prefill_alias(draft)
         self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
+        return _outcome(True)
+
+    async def step_next(self, _subject: str, values: dict[str, Any]) -> Outcome:
+        """Advance the 4-step Add site dialog: Computer -> Protocol, or Test -> Save."""
+        draft = self._set_draft(values)
+        current_step = draft.get("step")
+        step = current_step if isinstance(current_step, int) else STEP_COMPUTER
+        if step == STEP_COMPUTER:
+            address = str(draft.get("address") or "").strip()
+            site_id = str(draft.get("site") or "").strip()
+            saved_key = str(draft.get("saved") or "").strip()
+            if not address and not site_id and not saved_key:
+                self.state.errors[ADD_DIALOG] = {
+                    "add.address": _("Enter a cluster address or pick a facility")
+                }
+                return _outcome(False)
+            # Match a typed address against catalog sites automatically when no site was picked.
+            if not site_id and address:
+                wanted = address.rpartition("@")[-1].strip().lower().rstrip(".")
+                match = next(
+                    (
+                        item
+                        for item in self.dialog_inputs().sites
+                        if (item.address or "").strip().lower().rstrip(".") == wanted
+                    ),
+                    None,
+                )
+                if match is not None:
+                    site_id = match.id
+                    draft["site"] = site_id
+            if site_id:
+                self._prefill_catalog_configs(draft, site_id)
+                if not draft.get("protocol"):
+                    group = next(
+                        (item for item in self.dialog_inputs().sites if item.id == site_id), None
+                    )
+                    draft["protocol"] = group.ways[0].adapter if group is not None else "ssh"
+            else:
+                draft.setdefault("protocol", "ssh")
+            self._prefill_alias(draft)
+            draft["step"] = STEP_PROTOCOL
+            self.state.errors.pop(ADD_DIALOG, None)
+            return _outcome(True)
+        if step == STEP_TEST:
+            if not passed(self.state):
+                self.state.errors[ADD_DIALOG] = {
+                    FORM_ERROR: _("Complete the connection test before saving")
+                }
+                return _outcome(False)
+            draft["step"] = STEP_SAVE
+            self.state.errors.pop(ADD_DIALOG, None)
+            return _outcome(True)
+        return _outcome(True)
+
+    async def test_answer(self, _subject: str, values: dict[str, Any]) -> Outcome:
+        """Answer an inline SSH prompt or host-key confirmation inside Step 3."""
+        ask_id = str(self.state.add.get("sign_in_ask") or "")
+        ask = self.service.asks.get(ask_id) if ask_id else None
+        if ask is None:
+            return _outcome(False)
+        provider: Any = self.service.ask_provider
+        answer_prompt: Callable[[Any, str, str], Awaitable[Any]] | None = getattr(
+            provider, "answer_prompt", None
+        )
+        if not callable(answer_prompt):
+            return _outcome(False)
+        prompt_id = str(values.get("prompt_id") or "")
+        if not prompt_id:
+            snap_fn: Callable[[Any], Any] | None = getattr(provider, "sign_in_snapshot", None)
+            snap = as_dict(snap_fn(ask)) if callable(snap_fn) else {}
+            prompt = as_dict(snap.get("prompt"))
+            if prompt:
+                prompt_id = str(prompt.get("prompt_id") or "")
+        if not prompt_id:
+            return _outcome(True)
+        raw_answer = values.get("value")
+        if raw_answer is None:
+            raw_answer = values.get("answer")
+        answer = "" if raw_answer is None else str(raw_answer)
+        await answer_prompt(ask, prompt_id, answer)
         return _outcome(True)
 
     def where_tested(self, values: dict[str, Any], row: str = "") -> list[dict[str, Any]]:
@@ -310,7 +491,7 @@ class DialogActions:
             return []
 
     def _prefill_alias(self, draft: dict[str, Any]) -> None:
-        """Fill the chosen protocol's ssh host with a host already entered or the person's alias."""
+        """Fill the chosen protocol's ssh host with a host already entered, alias, or address."""
         protocol = str(draft.get("protocol") or "")
         if protocol not in SSH_REACHED:
             return
@@ -328,17 +509,33 @@ class DialogActions:
         )
         found = {site.id: site for site in self.dialog_inputs().sites}
         group = found.get(str(draft.get("site") or ""))
-        alias = entered or own_alias(
-            group.address if group is not None else None,
-            names=(group.id, group.name) if group is not None else (),
+        address = str(draft.get("address") or "").strip()
+        target_addr = group.address if (group is not None and group.address) else address
+        alias = (
+            entered
+            or own_alias(
+                target_addr or None,
+                names=(group.id, group.name) if group is not None else (),
+            )
+            or address
         )
         if alias:
             draft["config"] = configs | {protocol: current | {"ssh_profile": alias}}
 
     async def back(self, _subject: str, values: dict[str, Any]) -> Outcome:
         self._cancel_test()
-        self._set_draft(values)
-        self._forget_test()
+        await self._cancel_add_sign_in()
+        draft = self._set_draft(values)
+        raw_step = draft.get("step")
+        step = raw_step if isinstance(raw_step, int) else STEP_PROTOCOL
+        if step == STEP_SAVE:
+            draft["step"] = STEP_TEST
+        elif step == STEP_TEST:
+            draft["step"] = STEP_PROTOCOL
+            self._forget_test()
+        else:
+            draft["step"] = STEP_COMPUTER
+            self._forget_test()
         self.state.errors.pop(ADD_DIALOG, None)
         return _outcome(True)
 
@@ -362,6 +559,8 @@ class DialogActions:
         if built.entry is None:
             self.state.errors[ADD_DIALOG] = built.errors
             return None
+        draft["step"] = STEP_TEST
+        self.state.add["draft"] = draft
         self.state.errors.pop(ADD_DIALOG, None)
         test_id = uuid.uuid4().hex
         self._test_id = test_id
@@ -376,7 +575,45 @@ class DialogActions:
         }
         return built, draft, test_id, started_key
 
-    def _apply_test(
+    async def _prepare_inline_sign_in(self, entry: SiteEntry, test: dict[str, Any]) -> None:
+        """Attach the adapter's own SignInNeed (browser URL or inline SSH prompt) to Step 3."""
+        try:
+            adapter = self.service.adapter_for(entry, "describe")
+            need = await adapter.sign_in_offer()
+        except Exception:
+            need = None
+        if need is None:
+            return
+        provider: Any = self.service.ask_provider
+        test["need_title"] = _("Sign in with {provider}", provider=need.provider)
+        if need.text:
+            test["need_body"] = need.text
+        uses_askpass: Callable[[SiteEntry, Any], bool] | None = getattr(
+            provider, "uses_askpass", None
+        )
+        start_sign_in: Callable[[Any], Awaitable[Any]] | None = getattr(
+            provider, "start_sign_in", None
+        )
+        if callable(uses_askpass) and callable(start_sign_in) and uses_askpass(entry, need):
+            try:
+                ask = await self.service.ask_provider.url(site=entry, operation_id=None, need=need)
+                await start_sign_in(ask)
+                self.state.add["sign_in_ask"] = ask.ask_id
+                draft = as_dict(self.state.add.get("draft"))
+                draft["detected_interactive"] = True
+                self.state.add["draft"] = draft
+            except Refusal:
+                pass
+            return
+        try:
+            ask = await self.service.ask_provider.url(site=entry, operation_id=None, need=need)
+            url = self.service.ask_provider.page_address(ask)
+            if url:
+                test["url"] = url
+        except Refusal:
+            pass
+
+    async def _apply_test(
         self,
         built: Built,
         test_id: str,
@@ -407,15 +644,21 @@ class DialogActions:
         state, detail, info = result
         protocol = protocol_name(entry.adapter)
         draft = as_dict(self.state.add.get("draft"))
-        test: dict[str, Any] = {"state": state, "key": started_key}
+        draft["step"] = STEP_TEST
+        now_iso = datetime.now(UTC).isoformat()
+        test: dict[str, Any] = {"state": state, "key": started_key, "tested_at": now_iso}
         if state in SAVABLE:
             save = as_dict(draft.get("save"))
-            # The draft holds every field, empty until the person fills it: fill the empty ones.
-            filled = {"name": built.title, "policy": [self.state.default("security")]}
+            filled: dict[str, Any] = {
+                "name": built.title,
+                "policy": [self.state.default("security")],
+            }
             from clio_relay.surface.a2ui.surfaces import spend_draft
             from clio_relay.surface.a2ui.values import spend_ask
 
             filled.update(spend_draft(spend_ask(self.state.default("spend"))))
+            found_accounts = list(getattr(info, "accounts", None) or []) if info is not None else []
+            filled["account"] = found_accounts[0] if found_accounts else ALLOC_NONE
             for key, value in filled.items():
                 if save.get(key) in (None, "", []):
                     save[key] = value
@@ -425,17 +668,74 @@ class DialogActions:
             test["line"] = ready_line(built.title, entry.adapter, info, seconds)
             if detail:
                 test["detail"] = detail
+            if info is not None:
+                test["accounts"] = list(getattr(info, "accounts", None) or [])
+                test["scheduler"] = getattr(info, "scheduler", None)
+                sched_parts: list[str] = []
+                sched_label = scheduler_name(getattr(info, "scheduler", None))
+                if sched_label:
+                    sched_parts.append(sched_label)
+                parts = list(getattr(info, "partitions", None) or [])
+                if parts:
+                    sched_parts.append(
+                        _("1 partition") if len(parts) == 1 else _("{n} partitions", n=len(parts))
+                    )
+                accts = test["accounts"]
+                if accts:
+                    sched_parts.append(
+                        _("1 allocation") if len(accts) == 1 else _("{n} allocations", n=len(accts))
+                    )
+                test["scheduler_detail"] = ", ".join(sched_parts)
+                self.state.add["snapshot"] = snapshot_from_info(
+                    info,
+                    tested_at=now_iso,
+                    interactive_sign_in_at=now_iso if draft.get("detected_interactive") else None,
+                    ssh_key_used=str(entry.config.get("identity_file") or "") or None,
+                )
+            # Record who is signed in when already authenticated.
+            if entry.adapter == "ssh":
+                ssh_user = str(entry.config.get("user") or "").strip()
+                if not ssh_user:
+                    from clio_relay.adapters.ssh import hosts as ssh_hosts
+
+                    ssh_host = str(
+                        entry.config.get("profile") or entry.config.get("host") or ""
+                    ).strip()
+                    dest = (
+                        ssh_hosts.resolve(ssh_host, entry.config.get("ssh_config"))
+                        if ssh_host
+                        else None
+                    )
+                    if dest and dest.user:
+                        ssh_user = dest.user
+                if not ssh_user and info is not None:
+                    facts_map = as_dict(getattr(info, "facts", None))
+                    home = str(facts_map.get("home") or "").strip()
+                    if home and "/" in home:
+                        ssh_user = home.rstrip("/").rsplit("/", 1)[-1]
+                key_file = str(entry.config.get("identity_file") or "").strip()
+                if ssh_user:
+                    test["signed_in_as"] = ssh_user
+                else:
+                    test["signed_in_as"] = (
+                        _("SSH key ({key})", key=key_file) if key_file else _("SSH session")
+                    )
+            elif entry.identity:
+                test["signed_in_as"] = protocol_label(entry.adapter)
         elif state == "needs_sign_in":
             provider = (entry.identity or entry.adapter).lower()
+            prov_label = provider.upper() if len(provider) <= 4 else provider.capitalize()
+            test["provider_label"] = prov_label
             test["line"] = _(
                 "{protocol} needs your {provider} sign-in first",
                 protocol=protocol,
-                provider=provider.upper() if len(provider) <= 4 else provider.capitalize(),
+                provider=prov_label,
             )
             if detail:
                 test["detail"] = detail
             if provider in self.service.paths.grant_files:
                 test["host_sign_in"] = HOST_SIGN_IN + provider
+            await self._prepare_inline_sign_in(entry, test)
         elif state == "missing_allocation":
             test["line"] = _("Reached {site}, but this account has no allocation", site=built.title)
         elif state == "not_configured":
@@ -480,10 +780,11 @@ class DialogActions:
                 if self._test_task is task:
                     self._test_task = None
         seconds = time.monotonic() - started_at
-        return self._apply_test(built, test_id, started_key, result, seconds)
+        return await self._apply_test(built, test_id, started_key, result, seconds)
 
     async def save_endpoint(self, _subject: str, values: dict[str, Any]) -> Outcome:
         self._cancel_test()
+        await self._cancel_add_sign_in()
         draft = self._set_draft(values)
         if not passed(self.state):
             self.state.errors[ADD_DIALOG] = {FORM_ERROR: _("Test it again before you save it")}
@@ -525,8 +826,16 @@ class DialogActions:
                 pasted_token,
                 site_id=added.id,
             )
+        # Persist discovered facts (resource graph + allocations) and recorded live test.
+        snapshot = as_dict(self.state.add.get("snapshot"))
+        if snapshot:
+            save_site_fact(self.service.paths, added.id, snapshot)
+        test_state = str(as_dict(self.state.add.get("test")).get("state") or "")
+        catalog_id = str(draft.get("site") or "").strip()
+        if test_state == "ready" and catalog_id:
+            record_live_test(self.service.paths, catalog_id, added.adapter)
         picked = str(draft.get("saved") or "")
-        if draft.get("tab") == SAVED_TAB and picked.startswith(REMOVED):
+        if picked.startswith(REMOVED):
             self._unremember(added.id)
         self.state.add = {}
         self.state.errors.pop(ADD_DIALOG, None)
@@ -561,6 +870,9 @@ class DialogActions:
                 pasted_token,
                 site_id=updated.id,
             )
+        snapshot = as_dict(self.state.add.get("snapshot"))
+        if snapshot:
+            save_site_fact(self.service.paths, updated.id, snapshot)
         self.state.add = {}
         self.state.errors.pop(ADD_DIALOG, None)
         self.state.dialog = ""

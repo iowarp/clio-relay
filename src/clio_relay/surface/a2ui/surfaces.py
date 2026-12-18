@@ -52,6 +52,11 @@ SAVE_ENDPOINT = "compute_save_endpoint"
 BACK = "compute_back"
 CLOSE_DIALOG = "compute_close_dialog"
 UNDO = "compute_undo"
+VIEW_SITE = "compute_view_site"
+VIEW_SKILL = "compute_view_skill"
+VIEW_GRAPH = "compute_view_graph"
+STEP_NEXT = "compute_step_next"
+TEST_ANSWER = "compute_test_answer"
 ACTIONS = (
     OPEN_ADD,
     ADD_SITE,
@@ -74,6 +79,11 @@ ACTIONS = (
     BACK,
     CLOSE_DIALOG,
     UNDO,
+    VIEW_SITE,
+    VIEW_SKILL,
+    VIEW_GRAPH,
+    STEP_NEXT,
+    TEST_ANSWER,
 )
 REACHES = "compute_reaches"
 """The page's read-only tool that says where a button's test or probe connects."""
@@ -98,6 +108,10 @@ DIALOG_SUBJECT = "@dialog"
 ADD_DIALOG = "add"
 EDIT_DIALOG = "edit:"
 SIGN_IN_DIALOG = "signin:"
+REMOVE_DIALOG = "remove:"
+DETAIL_DIALOG = "detail:"
+SKILL_DIALOG = "skill:"
+GRAPH_DIALOG = "graph:"
 # The add dialog's tabs, by the id of each tab's child.
 ADD_TABS = ("add-catalog", "add-saved", "add-own")
 REMOVED_KEPT = 10
@@ -116,24 +130,32 @@ CATALOG_SITE_ERROR = "catalog.id"
 CATALOG_ID_ERROR = "catalog.site_id"
 
 # Each protocol (an adapter) by name, as a person reads it, with what it does.
+# Order is user-confirmed: SSH, Worker, Tapis, Globus Compute, IRI, SkyPilot (when offered).
 PROTOCOLS = {
     "ssh": ("SSH", "Runs over an SSH connection to a login node"),
     "worker": ("Worker", "A worker on the site runs the work"),
     "tapis": ("Tapis", "Runs through a Tapis tenant such as TACC's"),
-    "globus": ("Globus", "Runs on a Globus Compute endpoint"),
+    "globus": ("Globus Compute", "Runs on a Globus Compute endpoint"),
     "iri": ("IRI", "Runs through a facility's IRI API"),
     "sky": ("SkyPilot", "Runs on cloud machines SkyPilot launches"),
     "local": ("Local", "Runs on this computer"),
 }
 # Security is the site's policy; the stored values stay guarded and open.
 SECURITY = {
-    "guarded": ("Secure", "Allows only reviewed packages"),
+    "guarded": (
+        "Secure",
+        "Runs only JARVIS packages you approved once on this site; free-form commands are refused.",
+    ),
     "open": ("Open", "Allows any code the agent writes"),
 }
-SECURITY_HELP = "Secure allows only reviewed packages. Open allows any code the agent writes."
+SECURITY_HELP = (
+    "Controls what agents can run on this site. Secure runs only approved JARVIS packages; "
+    "Open allows any code."
+)
 # When relay asks before it submits a job. A threshold is a number of node-hours.
 SPEND_HELP = "When to check with you before a job is submitted."
 SPEND_ALWAYS = ("Ask every time", "Asks before it submits any job")
+SPEND_ABOVE_SUB = "Asks when a job could exceed your node-hour limit"
 SPEND_NEVER = (
     "Always allow",
     "Never asks, for unlimited allocations",
@@ -151,6 +173,7 @@ POLICY = Field(
     help=SECURITY_HELP,
     options=tuple(SECURITY),
     labels=tuple(label for label, _ in SECURITY.values()),
+    option_subtitles=tuple(desc for _, desc in SECURITY.values()),
 )
 SPEND = Field(
     "spend",
@@ -159,6 +182,7 @@ SPEND = Field(
     help=SPEND_HELP,
     options=("always", SPEND_ABOVE, "never"),
     labels=(SPEND_ALWAYS[0], "Ask above a limit", SPEND_NEVER[0]),
+    option_subtitles=(SPEND_ALWAYS[1], SPEND_ABOVE_SUB, SPEND_NEVER[1]),
 )
 SPEND_LIMIT_FIELD = Field(
     SPEND_LIMIT,
@@ -273,6 +297,10 @@ class SiteView:
     host_sign_in: str | None = None
     seen_at: str | None = None
     """When relay's live read of the site found this status."""
+    held_signed_in: bool = False
+    """Whether an in-memory connection/sign-in is currently held (read without network I/O)."""
+    facts: dict[str, Any] | None = None
+    """Saved per-site facts snapshot from ``site-facts.json``."""
 
 
 @dataclass
@@ -373,7 +401,14 @@ class TabState:
         self.links.pop(site_id, None)
         self.sign_in_status.pop(site_id, None)
         self.pending.pop(site_id, None)
-        if self.dialog in (EDIT_DIALOG + site_id, SIGN_IN_DIALOG + site_id):
+        if self.dialog in (
+            EDIT_DIALOG + site_id,
+            SIGN_IN_DIALOG + site_id,
+            REMOVE_DIALOG + site_id,
+            DETAIL_DIALOG + site_id,
+            SKILL_DIALOG + site_id,
+            GRAPH_DIALOG + site_id,
+        ):
             self.dialog = ""
 
 

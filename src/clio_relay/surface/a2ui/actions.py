@@ -14,6 +14,7 @@ import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -35,6 +36,12 @@ from clio_relay.surface.a2ui.dialog_actions import (
 )
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form, FormError
 from clio_relay.surface.a2ui.i18n import _
+from clio_relay.surface.a2ui.site_details import (
+    ALLOC_NONE,
+    ALLOC_OTHER,
+    save_site_fact,
+    snapshot_from_info,
+)
 from clio_relay.surface.a2ui.surfaces import (
     ADD_FIELDS,
     ADD_PATH,
@@ -46,12 +53,16 @@ from clio_relay.surface.a2ui.surfaces import (
     CATALOG_SITE_ERROR,
     DEFAULTS,
     DEFAULTS_SUBJECT,
+    DETAIL_DIALOG,
     EDIT_DIALOG,
     EDIT_FIELDS,
+    GRAPH_DIALOG,
+    REMOVE_DIALOG,
     SECURITY,
     SIGN_IN_DIALOG,
     SIGN_IN_PATH,
     SITES_SURFACE,
+    SKILL_DIALOG,
     TabState,
     defaults_state,
     protocol_name,
@@ -118,11 +129,16 @@ class TabActions(DialogActions):
             surfaces.SIGN_IN_ANSWER: self.sign_in_answer,
             surfaces.OPEN_DIALOG: self.open_dialog,
             surfaces.PICK: self.pick,
+            surfaces.STEP_NEXT: self.step_next,
             surfaces.TEST_ENDPOINT: self.test_endpoint,
+            surfaces.TEST_ANSWER: self.test_answer,
             surfaces.STOP_TEST: self.stop_test,
             surfaces.SAVE_ENDPOINT: self.save_endpoint,
             surfaces.BACK: self.back,
             surfaces.CLOSE_DIALOG: self.close_dialog,
+            surfaces.VIEW_SITE: self.view_site,
+            surfaces.VIEW_SKILL: self.view_skill,
+            surfaces.VIEW_GRAPH: self.view_graph,
             surfaces.UNDO: self.undo,
         }
 
@@ -269,30 +285,69 @@ class TabActions(DialogActions):
         if site is None:
             return Outcome(ok=False)
         errors: dict[str, str] = {}
-        common = site_values(EDIT_FIELDS, as_dict(values.get("site")), errors)
+        site_raw = as_dict(values.get("site"))
+        common = site_values(EDIT_FIELDS, site_raw, errors)
+        # Resolve unified Allocation picker ("__none__" -> None, "__other__" -> account_other).
+        picked_alloc = first(site_raw.get("account"))
+        if picked_alloc == ALLOC_NONE:
+            resolved_account: str | None = None
+        elif picked_alloc == ALLOC_OTHER:
+            resolved_account = str(site_raw.get("account_other") or "").strip() or None
+        elif picked_alloc:
+            resolved_account = picked_alloc
+        else:
+            resolved_account = common.get("account")
+        common["account"] = resolved_account
+
         drafts = as_dict(values.get("adapters"))
-        config = site.config
-        if site.adapter in drafts:
-            prefix = f"adapters.{site.adapter}."
-            config = config_values(site.adapter, as_dict(drafts[site.adapter]), errors, prefix)
+        active_proto = first(values.get("activeProtocol")) or site.adapter
+        if active_proto not in drafts and active_proto != site.adapter:
+            active_proto = site.adapter
+
+        config: dict[str, Any] | None = site.config
+        if active_proto in drafts:
+            prefix = f"adapters.{active_proto}."
+            config = config_values(active_proto, as_dict(drafts[active_proto]), errors, prefix)
+        elif active_proto in site.alternatives:
+            config = site.alternatives[active_proto]
+
         alternatives: dict[str, dict[str, Any]] = {}
-        order = [*site.alternatives, *(name for name in drafts if name not in site.alternatives)]
+        order = [
+            site.adapter,
+            *site.alternatives,
+            *(name for name in drafts if name not in site.alternatives and name != site.adapter),
+        ]
+        seen_alts: set[str] = set()
         for name in order:
-            if name == site.adapter:
+            if name == active_proto or name in seen_alts:
                 continue
+            seen_alts.add(name)
             draft = drafts.get(name)
             if draft is None:
-                if name in site.alternatives:
+                if name == site.adapter:
+                    alternatives[name] = site.config
+                elif name in site.alternatives:
                     alternatives[name] = site.alternatives[name]
                 continue
-            if not as_dict(draft).get("use"):
+            draft_dict = as_dict(draft)
+            # Keep the previous active protocol as an alternative unless explicitly disabled.
+            if name != site.adapter and not draft_dict.get("use"):
                 continue
-            parsed = config_values(name, as_dict(draft), errors, f"adapters.{name}.")
+            if name == site.adapter and draft_dict.get("use") is False:
+                continue
+            parsed = config_values(name, draft_dict, errors, f"adapters.{name}.")
             if parsed is not None:
                 alternatives[name] = parsed
+
         if errors or config is None:
             return self._fail(site_id, errors)
-        clean_config, pasted_token = extract_worker_token(site.adapter, config)
+        clean_config, pasted_token = extract_worker_token(active_proto, config)
+        if active_proto == "ssh":
+            clean_config = dict(clean_config)
+            if resolved_account:
+                clean_config["account"] = resolved_account
+            else:
+                clean_config.pop("account", None)
         clean_alts: dict[str, dict[str, Any]] = {}
         for alt_name, alt_cfg in alternatives.items():
             cleaned, alt_token = extract_worker_token(alt_name, alt_cfg)
@@ -303,13 +358,14 @@ class TabActions(DialogActions):
             "account": common.get("account"),
             "queue": common.get("queue"),
         }
-        changes = {
+        changes: dict[str, Any] = {
             "name": common.get("name"),
             "address": common.get("address"),
             "policy": common.get("policy") or site.policy,
             "spend": {"ask": common.get("spend") or site.spend.ask},
             "skill": common.get("skill"),
             "defaults": defaults,
+            "adapter": active_proto,
             "config": clean_config,
             "alternatives": clean_alts,
         }
@@ -330,8 +386,10 @@ class TabActions(DialogActions):
         self.state.errors.pop(site_id, None)
         self.close_site_dialog(site_id)
         done = f"Saved {saved.title}."
+        if active_proto != site.adapter:
+            done += f" It now uses {protocol_name(active_proto)}."
         wanted = self.state.pending.pop(site_id, None)
-        if wanted and wanted in saved.alternatives:
+        if wanted and wanted != active_proto and wanted in saved.alternatives:
             try:
                 saved = self.service.sites.switch(site_id, wanted)
                 done += f" It now uses {protocol_name(wanted)}."
@@ -371,21 +429,42 @@ class TabActions(DialogActions):
                 await cancel_sign_in(ask_id)
         return Outcome(ok=True)
 
+    async def view_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
+        if self._site(site_id) is None:
+            return Outcome(ok=False)
+        self.state.dialog = DETAIL_DIALOG + site_id
+        return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
+
+    async def view_skill(self, site_id: str, _values: dict[str, Any]) -> Outcome:
+        if self._site(site_id) is None:
+            return Outcome(ok=False)
+        self.state.dialog = SKILL_DIALOG + site_id
+        return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
+
+    async def view_graph(self, site_id: str, _values: dict[str, Any]) -> Outcome:
+        if self._site(site_id) is None:
+            return Outcome(ok=False)
+        self.state.dialog = GRAPH_DIALOG + site_id
+        return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
+
     async def remove_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
             return Outcome(ok=False)
-        self.state.confirming.add(site_id)
-        return Outcome(ok=True)
+        self.state.confirming.discard(site_id)
+        self.state.dialog = REMOVE_DIALOG + site_id
+        return Outcome(ok=True, resend={SITES_SURFACE: ("/dialogs",)})
 
     async def confirm_remove(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         try:
             removed = self.service.sites.remove(site_id)
         except Refusal as refusal:
             self.state.forget(site_id)
+            self.close_site_dialog(site_id)
             self.state.notice = sentence(refusal.message) + "."
             return Outcome(ok=False)
         await self._clear_probe(site_id)
         self.state.forget(site_id)
+        self.close_site_dialog(site_id)
         self.remember_removed(removed)
         message = _("Removed {name}", name=removed.title)
         self.state.notice = message + "."
@@ -440,6 +519,15 @@ class TabActions(DialogActions):
             write_json_atomic(probes_file(self.service.paths), current)
 
         await asyncio.to_thread(record)
+        info = getattr(result, "info", None)
+        if result.state == "ready" and info is not None:
+            now_iso = datetime.now(UTC).isoformat()
+            snapshot = snapshot_from_info(
+                info,
+                tested_at=now_iso,
+                ssh_key_used=str(site.config.get("identity_file") or "") or None,
+            )
+            await asyncio.to_thread(save_site_fact, self.service.paths, site.id, snapshot)
         found = surfaces.probe_text(result.state)
         self.state.notice = f"Probed {site.title}. {found}."
         return Outcome(ok=True)
@@ -484,7 +572,11 @@ class TabActions(DialogActions):
             picked = {str(values["column"]): values.get("value")}
         else:
             picked = {key: values[key] for key in DEFAULTS if key in values}
-        listed = {name for name, item in self.forms().items() if item.listed}
+        listed = {
+            name
+            for name in registry.OFFERED_PROTOCOLS
+            if name in self.forms() and self.forms()[name].listed
+        }
         changed: dict[str, Any] = {}
         for column, raw in picked.items():
             value = first(raw)
@@ -548,8 +640,8 @@ class TabActions(DialogActions):
             return Outcome(ok=True)
         if value in site.alternatives:
             return await self.switch_adapter(site.id, {"adapter": [value]})
-        if value not in self.forms():
-            return self._fail(site.id, {FORM_ERROR: f"There is no protocol named {value}"})
+        if value not in registry.OFFERED_PROTOCOLS or value not in self.forms():
+            return self._fail(site.id, {FORM_ERROR: f"Protocol {value} is not available here"})
         try:
             config = registry.validate_config(value, {})
         except Refusal:

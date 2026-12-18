@@ -395,8 +395,14 @@ class RelayService:
         changes: dict[str, Any] = {}
         if attributes.queue_name is None and site.defaults.queue is not None:
             changes["queue_name"] = site.defaults.queue
-        if attributes.account is None and site.defaults.account is not None:
-            changes["account"] = site.defaults.account
+        if attributes.account is None:
+            fallback_account = site.defaults.account
+            if fallback_account is None:
+                raw_account = site.config.get("account")
+                if isinstance(raw_account, str) and raw_account.strip():
+                    fallback_account = raw_account.strip()
+            if fallback_account is not None:
+                changes["account"] = fallback_account
         if attributes.duration is None and site.defaults.duration is not None:
             changes["duration"] = site.defaults.duration
         if not changes:
