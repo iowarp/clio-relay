@@ -476,20 +476,20 @@ def settings_rows(tree: Tree, base: str, view: SiteView, fields: bool = True) ->
     site = view.site
     rows: list[str] = []
     if fields:
-        rows.append(tree.fact(f"{base}-policy", "Security", security_name(site.policy)))
+        rows.append(tree.fact(f"{base}-policy", _("Security"), security_name(site.policy)))
     if view.reviewed is not None and site.policy == "guarded":
-        rows.append(tree.fact(f"{base}-reviewed", "Reviewed packages", str(view.reviewed)))
+        rows.append(tree.fact(f"{base}-reviewed", _("Reviewed packages"), str(view.reviewed)))
     defaults = site.defaults
     if fields:
-        rows.append(tree.fact(f"{base}-spend", "Spending", spend_text(site.spend.ask)))
+        rows.append(tree.fact(f"{base}-spend", _("Spending"), spend_text(site.spend.ask)))
         account = defaults.account or str(site.config.get("account") or "").strip()
         if account:
-            rows.append(tree.fact(f"{base}-account", "Allocation", account))
+            rows.append(tree.fact(f"{base}-account", _("Allocation"), account))
         if defaults.queue:
-            rows.append(tree.fact(f"{base}-queue", "Default queue", defaults.queue))
+            rows.append(tree.fact(f"{base}-queue", _("Default queue"), defaults.queue))
     if defaults.duration is not None:
         rows.append(
-            tree.fact(f"{base}-duration", "Default duration", duration_text(defaults.duration))
+            tree.fact(f"{base}-duration", _("Default duration"), duration_text(defaults.duration))
         )
     if view.has_system_id:
         shown = view.system_id or _("Registered automatically after you sign in")
