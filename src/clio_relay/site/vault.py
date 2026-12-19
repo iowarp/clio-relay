@@ -113,7 +113,7 @@ def vault_script(
     store_env = f"CLIO_VAULT_STORE={shlex.quote(vault_store)}"
     if op == "where":
         lines.append(
-            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site --json where '
+            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site where --json '
             "</dev/null"
         )
     elif op == "receive":
@@ -123,12 +123,12 @@ def vault_script(
     elif op == "release":
         assert delegation_id is not None
         lines.append(
-            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site --json '
-            f"release {shlex.quote(delegation_id)} </dev/null"
+            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site '
+            f"release {shlex.quote(delegation_id)} --json </dev/null"
         )
     else:
         lines.append(
-            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site --json list '
+            f'{store_env} "$PY" -m clio_agent.vault --vault-dir "$VDIR" --role site list --json '
             "</dev/null"
         )
     return "\n".join(lines) + "\n"
