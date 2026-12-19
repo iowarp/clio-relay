@@ -83,6 +83,18 @@ class SiteEntry(BaseModel):
         default_factory=dict[str, Any],
         description="Service settings for this site, validated by the serve hook",
     )
+    clio_python: str | None = Field(
+        default=None,
+        description="Path to the Python interpreter running clio-agent on the site",
+    )
+    vault_dir: str | None = Field(
+        default=None,
+        description="Path to the site's CLIO token vault directory",
+    )
+    vault_store: Literal["auto", "files", "os"] = Field(
+        default="auto",
+        description="Site vault store preference: auto, files, or os",
+    )
 
     @property
     def title(self) -> str:

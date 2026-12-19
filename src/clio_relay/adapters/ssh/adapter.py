@@ -23,6 +23,8 @@ from clio_relay.adapters.base import (
     Reach,
     SignInNeed,
     SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
     Verb,
 )
 from clio_relay.adapters.ssh import hosts as ssh_hosts
@@ -42,6 +44,7 @@ from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.quoting import quoted
 from clio_relay.site.jobs import SiteJobs
 from clio_relay.site.settings import SiteSettings
+from clio_relay.site.vault import run_site_vault
 from clio_relay.site_prune import (
     jobs_script,
     parse_live,
@@ -76,7 +79,9 @@ class SshAdapter(BaseAdapter[SshConfig]):
 
     name: ClassVar[str] = "ssh"
     Config: ClassVar[type[BaseModel]] = SshConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "serve"})
+    implements: ClassVar[frozenset[Verb]] = frozenset(
+        {"describe", "run", "exec", "files", "serve", "vault"}
+    )
     runs_packages: ClassVar[bool] = True
     reads_service_runtimes: ClassVar[bool] = True
     clean_over_connection: ClassVar[bool] = True
@@ -245,6 +250,30 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 verb="serve",
             ) from exc
         return cast(Endpoint, await serve_module.start_for(self, spec, operation_id=operation_id))
+
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials over SSH."""
+        return await run_site_vault(
+            self.transport,
+            op,
+            site_id=self.context.site_id,
+            title=self.context.title,
+            timeout_s=self.config.command_timeout_s,
+            bundle=bundle,
+            delegation_id=delegation_id,
+            clio_python=clio_python,
+            vault_dir=vault_dir,
+            vault_store=vault_store,
+        )
 
     # stream
 

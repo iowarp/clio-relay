@@ -62,7 +62,15 @@ from pydantic import BaseModel, ValidationError
 
 import clio_relay
 from clio_relay import jarvis_batch, jarvis_plan, programs
-from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
+from clio_relay.adapters.base import (
+    BaseAdapter,
+    Reach,
+    SignInNeed,
+    SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
+    Verb,
+)
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.adapters.worker import ownership, placement, reconnect, shared
@@ -181,7 +189,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     name: ClassVar[str] = "worker"
     Config: ClassVar[type[BaseModel]] = WorkerConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "serve"})
+    implements: ClassVar[frozenset[Verb]] = frozenset(
+        {"describe", "run", "exec", "files", "serve", "vault"}
+    )
     # The site's local adapter hands a package job to jarvis ppl submit.
     runs_packages: ClassVar[bool] = True
     # and reads the port the package bound from JARVIS, so relay forwards that one.
@@ -1533,6 +1543,45 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             ) from exc
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
+
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials over the worker link."""
+        connection = await self._connection()
+        spec = connection.spec
+        if spec.protocol != "ssh" and (spec.frp is None or not spec.frp.use_encryption):
+            raise Refusal(
+                RefusalReason.INVALID_CONFIG,
+                "the worker's frp link has transport.useEncryption off; "
+                "enable transport.useEncryption before sending credentials",
+            )
+        body: dict[str, Any] = {
+            "op": op,
+            "vault_store": vault_store,
+        }
+        if bundle is not None:
+            body["bundle"] = base64.b64encode(bundle).decode("ascii")
+        if delegation_id is not None:
+            body["delegation_id"] = delegation_id
+        if clio_python is not None:
+            body["clio_python"] = clio_python
+        if vault_dir is not None:
+            body["vault_dir"] = vault_dir
+        result = await self.call("/vault", body, timeout_s=_CALL_S)
+        if not isinstance(result, dict):
+            raise Refusal(
+                RefusalReason.UNREACHABLE,
+                f"the worker on {self.context.title} returned an unexpected vault payload",
+            )
+        return cast(dict[str, Any], result)
 
     async def open_stream(
         self,
