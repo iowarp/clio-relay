@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Relay installs jarvis-cd `ad6bdeb4`. A package's `install_query` now accepts
+- Relay installs jarvis-cd `ca160d4f` (pip unpacks beside the environment it fills). A package's `install_query` now accepts
   every valid Spack spec form, so a spec with virtual edge attributes such as
   `paraview@5.13.1 +mpi +adios2 +python ~qt ^[virtuals=gl] osmesa` no longer
   fails as `invalid_spec`.

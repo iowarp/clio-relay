@@ -51,6 +51,7 @@ class FixtureAdapter(BaseAdapter[FixtureConfig]):
     implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files"})
     # A package job is simulated like any other, as if JARVIS had accepted it.
     runs_packages: ClassVar[bool] = True
+    exec_is_a_shell: ClassVar[bool] = False  # it answers a few named commands itself
     listed: ClassVar[bool] = False
 
     def __init__(self, config: FixtureConfig, context: AdapterContext) -> None:

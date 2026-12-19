@@ -502,7 +502,7 @@ provides-extras = ["tapis", "globus", "iri", "testing"]
 [package.metadata.requires-dev]
 dev = [
     { name = "hatchling", specifier = "==1.31.0" },
-    { name = "jarvis-cd", git = "https://github.com/grc-iit/jarvis-cd?rev=ad6bdeb4c845ec3b9851114658dff0cdc1d949d3" },
+    { name = "jarvis-cd", git = "https://github.com/grc-iit/jarvis-cd?rev=ca160d4f6615aede4c8051fe048f3eef1b6d5c5b" },
     { name = "pip-audit", specifier = ">=2.10.0" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },
@@ -1045,8 +1045,8 @@ wheels = [
 
 [[package]]
 name = "jarvis-cd"
-version = "1.9.31.post1.dev63+gad6bdeb4"
-source = { git = "https://github.com/grc-iit/jarvis-cd?rev=ad6bdeb4c845ec3b9851114658dff0cdc1d949d3#ad6bdeb4c845ec3b9851114658dff0cdc1d949d3" }
+version = "1.9.31.post1.dev66+gca160d4f"
+source = { git = "https://github.com/grc-iit/jarvis-cd?rev=ca160d4f6615aede4c8051fe048f3eef1b6d5c5b#ca160d4f6615aede4c8051fe048f3eef1b6d5c5b" }
 dependencies = [
     { name = "pandas" },
     { name = "podman-compose" },

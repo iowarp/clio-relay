@@ -45,6 +45,7 @@ from clio_relay.adapters.hooks import (
     said_yes,
     split_question,
 )
+from clio_relay.guard import allowance
 from clio_relay.jarvis_submit import not_run_here
 from clio_relay.jobs import declines, endings
 from clio_relay.jobs.content import ContentStore
@@ -1319,7 +1320,9 @@ class RelayService:
         approved: Ask | None = None
         if not decision.allowed:
             guarded = site.policy == "guarded" and not read_only
-            if plan is None or not guarded or decision.reason != RefusalReason.POLICY_REFUSED:
+            a_job = decision.data.get("next_step") == "package"  # no plan makes it a package
+            refused = decision.reason != RefusalReason.POLICY_REFUSED
+            if plan is None or not guarded or a_job or refused:
                 decision.raise_if_refused()
             else:
                 approved = await exec_plan.approve(self, site, command, plan, typed=confirm)
@@ -1330,7 +1333,10 @@ class RelayService:
             approved = await confirm_card.exec_confirm(self, site, command)
         name, config, skipped = self.route(site, "exec")
         adapter = self._build(site, name, config)
-        argv = light_argv(command, exec_plan.PLAN_LIMITS) if light else command
+        limits = exec_plan.PLAN_LIMITS if light else None
+        if limits is None and not read_only and adapter.exec_is_a_shell:
+            limits = allowance.limits_for(self.guard, site)  # the login allowance
+        argv = light_argv(command, limits) if limits is not None else command
         try:
             result = await adapter.exec(
                 argv, timeout_s=timeout_s, max_output_bytes=max_output_bytes, on_stall=on_stall
@@ -1344,6 +1350,8 @@ class RelayService:
         shown["argv"] = list(command)
         if light:
             shown["light"] = True
+        if limits is not None and not light:
+            allowance.annotate(shown, limits)
         if approved is not None:
             shown["ask_id"] = approved.ask_id
         if skipped:

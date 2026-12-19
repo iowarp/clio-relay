@@ -39,6 +39,18 @@ def relay_paths(tmp_path: Path) -> RelayPaths:
     return RelayPaths(config_dir=tmp_path / "config", state_dir=tmp_path / "state")
 
 
+PACKAGE_JOB: dict[str, Any] = {
+    "package": {"name": "demo.hello", "version": "0.1.0", "sha256": "a" * 64}
+}
+"""A job spec naming a JARVIS package: the kind of job ``run`` takes on any site.
+
+The fixture site simulates it for ``run_s`` seconds, so a test needs no repository.
+A bare executable is refused on every site, so a test that only needs some job uses this."""
+
+LONG_RUN_CONFIG: dict[str, Any] = {"queue_s": 0.2, "run_s": 300}
+"""A fixture site config whose package job stays running for the length of a test."""
+
+
 def add_site(
     paths: RelayPaths,
     site_id: str = "fx",
