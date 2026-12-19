@@ -48,7 +48,7 @@ from clio_relay.session_api import (
 if TYPE_CHECKING:
     from clio_relay.adapters.worker.config import Rendezvous, WorkerLink
 
-WORKER_PROTOCOL: Final = 7
+WORKER_PROTOCOL: Final = 8
 """3: the site's local adapter hands package jobs to ``jarvis ppl submit``. 4: it also
 stops them, installs their software and installs jarvis-cd (``/stop``, ``/install``,
 ``/install-jarvis``), and takes multi-package pipelines. 5: it runs light on the login
@@ -57,7 +57,8 @@ on ``/shutdown``, and holds an ``stcp`` or ``xtcp`` proxy as placement chose. 6:
 link is one of ``ssh``, ``stcp`` or ``xtcp`` (:mod:`clio_relay.links`); for ``xtcp`` it
 holds the ``stcp`` proxy too, so calls have a path while the punch fails. 7: it reports
 its :func:`relay_code`, and works in the ``work_dir`` relay sends, relay's directory on
-the account, which the ``ssh`` adapter shares."""
+the account, which the ``ssh`` adapter shares. 8: it serves ``/adapter/vault`` and sets
+``transport.useEncryption = true`` on its frp proxies."""
 REPLACE_FROM_PROTOCOL: Final = 7
 """The oldest worker protocol whose worker can place its successor: it writes files,
 runs a command and stops on ``/shutdown`` as the replacement needs."""
@@ -143,6 +144,10 @@ class WorkerConnection:
     @property
     def cluster(self) -> str:
         return self._cluster
+
+    @property
+    def spec(self) -> LinkSpec:
+        return self._spec
 
     @property
     def connected(self) -> bool:
@@ -477,6 +482,7 @@ def connection_for(
             secret=link.stcp_secret,
             server_name=host.address,
             stun_server=host.stun_server,
+            use_encryption=True,
         )
         spec = LinkSpec(
             protocol=link.link_mode, ports=(port,), frp=frp, wait_s=host.direct_wait_s, label=label

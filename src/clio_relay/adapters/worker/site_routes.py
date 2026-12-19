@@ -27,7 +27,7 @@ from fastapi import Body, FastAPI
 from fastapi.params import Depends
 from pydantic import ValidationError
 
-from clio_relay.adapters.base import AdapterContext
+from clio_relay.adapters.base import AdapterContext, VaultOp, VaultStoreChoice
 from clio_relay.adapters.local import LocalAdapter, LocalConfig
 from clio_relay.adapters.worker.site_adapter import SiteAdapter
 from clio_relay.jobs.content import ContentStore
@@ -470,3 +470,38 @@ def register_adapter_routes(
     @app.post(f"{prefix}/files/{{op}}", dependencies=[auth_dependency])
     async def adapter_files(op: str, body: dict[str, Any] = _BODY) -> dict[str, Any]:
         return await _answer(lambda: _file_op(_site_adapter(ctx, body), op, body))
+
+    @app.post(f"{prefix}/vault", dependencies=[auth_dependency])
+    async def adapter_vault(body: dict[str, Any] = _BODY) -> dict[str, Any]:
+        async def action() -> Any:
+            raw_op = body.get("op")
+            if raw_op not in ("where", "receive", "release", "list"):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "invalid vault op")
+            op: VaultOp = raw_op
+            raw_bundle = body.get("bundle")
+            bundle: bytes | None = None
+            if raw_bundle is not None:
+                bundle = _decode(raw_bundle)
+            raw_del = body.get("delegation_id")
+            if raw_del is not None and not isinstance(raw_del, str):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "delegation_id must be a string")
+            raw_py = body.get("clio_python")
+            if raw_py is not None and not isinstance(raw_py, str):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "clio_python must be a string")
+            raw_dir = body.get("vault_dir")
+            if raw_dir is not None and not isinstance(raw_dir, str):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "vault_dir must be a string")
+            raw_store = body.get("vault_store", "auto")
+            if raw_store not in ("auto", "files", "os"):
+                raise Refusal(RefusalReason.INVALID_ARGUMENTS, "invalid vault_store")
+            store: VaultStoreChoice = raw_store
+            return await _site_adapter(ctx, body).vault(
+                op,
+                bundle=bundle,
+                delegation_id=raw_del,
+                clio_python=raw_py,
+                vault_dir=raw_dir,
+                vault_store=store,
+            )
+
+        return await _answer(action)

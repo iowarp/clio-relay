@@ -27,8 +27,10 @@ from clio_relay.surface.settings import RelayPaths
 app = typer.Typer(no_args_is_help=True, help="Relay: run work on the sites you use.")
 site_app = typer.Typer(no_args_is_help=True, help="Add, edit and remove sites.")
 rendezvous_app = typer.Typer(no_args_is_help=True, help="Where services meet relay's forwards.")
+vault_app = typer.Typer(no_args_is_help=True, help="Deliver and inspect site vault credentials.")
 app.add_typer(site_app, name="site")
 app.add_typer(rendezvous_app, name="rendezvous")
+app.add_typer(vault_app, name="vault")
 
 
 app.add_typer(asks_app, name="asks")
@@ -579,11 +581,167 @@ def site_edit(
     _saved(edited)
 
 
+def _discover_local_clio_endpoints() -> list[tuple[str, str]]:
+    """Return ``(base_url, bearer_token)`` candidates for a running local CLIO agent server."""
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(url: str, token: str) -> None:
+        cleaned = url.strip().rstrip("/")
+        if not cleaned or cleaned in seen:
+            return
+        seen.add(cleaned)
+        candidates.append((cleaned, token))
+
+    env_url = os.environ.get("CLIO_API_URL", "").strip()
+    env_token = os.environ.get("CLIO_API_TOKEN", "").strip()
+    if env_url:
+        add(env_url, env_token)
+
+    runtime_bases: list[Path] = []
+    for env_name in (
+        "CLIO_RUNTIME_STATE_DIR",
+        "CLIO_HOST_STATE_DIR",
+        "CLIO_RUNTIME_DIR",
+        "XDG_RUNTIME_DIR",
+    ):
+        raw = os.environ.get(env_name, "").strip()
+        if raw:
+            base = Path(raw)
+            runtime_bases.append(base / "clio-agent" if env_name == "XDG_RUNTIME_DIR" else base)
+    for home_env in ("CLIO_AGENT_HOME", "CLIO_USER_DIR"):
+        raw_home = os.environ.get(home_env, "").strip()
+        if raw_home:
+            runtime_bases.append(Path(raw_home) / "state")
+    try:
+        from platformdirs import user_runtime_dir, user_state_dir
+
+        runtime_bases.append(Path(user_state_dir("clio-agent", appauthor=False)))
+        runtime_bases.append(Path(user_runtime_dir("clio-agent", appauthor=False)))
+        runtime_bases.append(Path(user_state_dir("clio-agent")))
+        runtime_bases.append(Path(user_runtime_dir("clio-agent")))
+    except ImportError:
+        pass
+    home = Path.home()
+    runtime_bases.extend(
+        [
+            home / ".local" / "state" / "clio-agent",
+            home / ".config" / "clio-agent" / "runtime",
+        ]
+    )
+    runtime_dirs: list[Path] = []
+    for base in runtime_bases:
+        runtime_dirs.append(base / "gact-servers")
+        runtime_dirs.append(base)
+    for directory in runtime_dirs:
+        if not directory.is_dir():
+            continue
+        try:
+            files = sorted(directory.glob("*.json"))
+        except OSError:
+            continue
+        for meta_file in files:
+            try:
+                loaded: object = json.loads(meta_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(loaded, dict):
+                continue
+            info = cast(dict[str, Any], loaded)
+            raw_url = info.get("url") or info.get("api_url") or info.get("base_url")
+            url = raw_url if isinstance(raw_url, str) else ""
+            if not url:
+                raw_host = info.get("host")
+                host = raw_host if isinstance(raw_host, str) and raw_host else "127.0.0.1"
+                port = info.get("port")
+                if (
+                    host in ("127.0.0.1", "localhost", "::1")
+                    and isinstance(port, int)
+                    and not isinstance(port, bool)
+                ):
+                    url = f"http://{host}:{port}"
+            if not url:
+                continue
+            tok = (
+                info.get("bearer_token") or info.get("token") or info.get("api_token") or env_token
+            )
+            add(url, tok if isinstance(tok, str) else "")
+
+    add("http://127.0.0.1:17800", env_token)
+    return candidates
+
+
+def _recall_site_delegations(site_id: str, *, timeout_s: float = 5.0) -> None:
+    """Best-effort ask a running local CLIO agent server to recall delegations for ``site_id``."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    for base_url, token in _discover_local_clio_endpoints():
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        list_url = f"{base_url}/v1/auth/delegations?site={urllib.parse.quote(site_id, safe='')}"
+        req = urllib.request.Request(list_url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw_body = resp.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, TimeoutError, OSError):
+            continue
+        try:
+            parsed: object = json.loads(raw_body)
+        except json.JSONDecodeError:
+            continue
+        items: list[object]
+        if isinstance(parsed, list):
+            items = cast(list[object], parsed)
+        elif isinstance(parsed, dict):
+            raw_list = cast(dict[str, Any], parsed).get("delegations")
+            items = cast(list[object], raw_list) if isinstance(raw_list, list) else []
+        else:
+            items = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            entry = cast(dict[str, Any], item)
+            status = str(entry.get("state") or entry.get("status") or "").lower()
+            if status in ("ended", "revoked", "recalled", "expired", "released"):
+                continue
+            del_id = entry.get("delegation_id") or entry.get("id")
+            if not isinstance(del_id, str) or not del_id:
+                continue
+            recall_url = (
+                f"{base_url}/v1/auth/delegations/{urllib.parse.quote(del_id, safe='')}/recall"
+            )
+            recall_req = urllib.request.Request(
+                recall_url,
+                data=b"{}",
+                headers={**headers, "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(recall_req, timeout=timeout_s):
+                    pass
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                typer.echo(
+                    f"warning: could not recall delegation {del_id} for {site_id}: {exc}",
+                    err=True,
+                )
+        return
+
+
 @site_app.command("remove")
 def site_remove(site_id: str) -> None:
     """Remove a site."""
+    store = SiteStore(_paths().sites_file)
     try:
-        removed = SiteStore(_paths().sites_file).remove(site_id)
+        store.get(site_id)
+    except Refusal as refusal:
+        _fail(refusal)
+        return
+    _recall_site_delegations(site_id)
+    try:
+        removed = store.remove(site_id)
     except Refusal as refusal:
         _fail(refusal)
         return
@@ -692,6 +850,81 @@ def site_clean(
         _print(asyncio.run(go()))
     except Refusal as refusal:
         _fail(refusal)
+
+
+def _run_vault_cli(
+    site: str,
+    op: str,
+    *,
+    handoff_path: str | None = None,
+    bundle: bytes | None = None,
+    delegation_id: str | None = None,
+) -> None:
+    from clio_relay.adapters.base import VaultOp
+    from clio_relay.surface.service import RelayService
+
+    async def go() -> dict[str, Any]:
+        service = RelayService(_paths())
+        try:
+            return await service.vault(
+                site,
+                cast(VaultOp, op),
+                handoff_path=handoff_path,
+                bundle=bundle,
+                delegation_id=delegation_id,
+            )
+        finally:
+            await service.close()
+
+    try:
+        _print(asyncio.run(go()))
+    except Refusal as refusal:
+        _fail(refusal)
+
+
+@vault_app.command("where")
+def vault_where(
+    site: Annotated[str, typer.Option("--site", help="The site id.")],
+) -> None:
+    """Inspect where a site's CLIO token vault lives and whether it is supported."""
+    _run_vault_cli(site, "where")
+
+
+@vault_app.command("receive")
+def vault_receive(
+    site: Annotated[str, typer.Option("--site", help="The site id.")],
+    handoff_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--handoff-file",
+            help="One-shot handoff file containing the bundle JSON; deleted before delivery. "
+            "Reads stdin when omitted.",
+        ),
+    ] = None,
+) -> None:
+    """Deliver a delegated credential bundle to a site's CLIO token vault."""
+    if handoff_file is not None:
+        _run_vault_cli(site, "receive", handoff_path=str(handoff_file))
+    else:
+        bundle = sys.stdin.buffer.read()
+        _run_vault_cli(site, "receive", bundle=bundle)
+
+
+@vault_app.command("release")
+def vault_release(
+    site: Annotated[str, typer.Option("--site", help="The site id.")],
+    delegation: Annotated[str, typer.Option("--delegation", help="Delegation id to release.")],
+) -> None:
+    """Release a delegation from a site's CLIO token vault."""
+    _run_vault_cli(site, "release", delegation_id=delegation)
+
+
+@vault_app.command("list")
+def vault_list(
+    site: Annotated[str, typer.Option("--site", help="The site id.")],
+) -> None:
+    """List credential entries currently stored in a site's CLIO token vault."""
+    _run_vault_cli(site, "list")
 
 
 def main() -> None:

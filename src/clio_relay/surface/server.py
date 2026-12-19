@@ -812,6 +812,47 @@ class RelayServer:
                 structured_content=stopped,
             )
 
+        @server.tool(
+            name="vault",
+            title="Deliver and inspect site vault credentials",
+            annotations=_CHANGE,
+        )
+        async def vault(  # pyright: ignore[reportUnusedFunction]
+            site: Annotated[str, Field(description="The site id")],
+            op: Annotated[
+                Literal["where", "receive", "release", "list"],
+                Field(description="Vault operation: where, receive, release, or list"),
+            ],
+            handoff_path: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "Path to the one-shot bundle handoff file for receive; "
+                        "read and deleted before delivery"
+                    )
+                ),
+            ] = None,
+            delegation_id: Annotated[
+                str | None,
+                Field(description="Delegation id to release for release"),
+            ] = None,
+        ) -> ToolResult:
+            """Deliver, inspect, list, or release delegated credentials in a site's
+            CLIO token vault."""
+            try:
+                answered = await relay.service.vault(
+                    site,
+                    op,
+                    handoff_path=handoff_path,
+                    delegation_id=delegation_id,
+                )
+            except Refusal as refusal:
+                return refusal_result(refusal)
+            return ToolResult(
+                content=[mcp_types.TextContent(type="text", text=_text(answered))],
+                structured_content=answered,
+            )
+
         server.add_extension(self.tasks)
         server.add_provider(self.skills)
         self.changes.install(server)
