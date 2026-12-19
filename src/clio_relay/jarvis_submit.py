@@ -76,7 +76,7 @@ from clio_relay.jarvis_site_script import GRAPH_LOOKUP as GRAPH_LOOKUP
 from clio_relay.jarvis_site_script import SITE_SCRIPT as SITE_SCRIPT
 from clio_relay.jobs.handles import VIEW_METADATA, JobState, JobStatus, OutputRef
 from clio_relay.jobs.refusals import Refusal, RefusalReason
-from clio_relay.jobs.spec import CustomValue, JobSpec, PackageRef, step_id, step_ids
+from clio_relay.jobs.spec import JobSpec, PackageRef, ParamValue, step_id, step_ids
 from clio_relay.jobs.stopping import DEFAULT_STOP_BUDGET, stop_phase_line
 from clio_relay.quoting import quoted
 
@@ -200,7 +200,10 @@ EXIT_REFUSED = 5
 RECHECK = "clio_relay_recheck"
 """The key in :func:`install_command`'s answers that makes it a ``recheck``: a job in
 which JARVIS checks the software with the person's answers, and builds nothing."""
-RELAY_ANSWERS = (RECHECK,)
+KEEP_TIME = "clio_relay_keep_time"
+"""The key in :func:`install_pipeline`'s answers that keeps the spec's ``attributes.duration``
+as the install job's walltime (used for ``relay_install``, not a ``run``'s install)."""
+RELAY_ANSWERS = (RECHECK, KEEP_TIME)
 """Relay's own keys in the answers; JARVIS's answers file gets none of them."""
 
 REFUSAL_SCHEMA = "jarvis.refusal.v1"
@@ -664,7 +667,7 @@ def connector_command(spec: JobSpec, *, job_dir: str) -> str:
     )
 
 
-def _parameter(key: str, value: CustomValue) -> CustomValue:
+def _parameter(key: str, value: ParamValue) -> ParamValue:
     if key in _RESERVED_PARAMETERS:
         raise Refusal(
             RefusalReason.INVALID_SPEC,
@@ -682,13 +685,18 @@ def input_paths(spec: JobSpec, job_dir: str) -> dict[str, str]:
 _PLACEHOLDER = re.compile(r"[$%]|\{[^}]*\}|<[^>]*>")
 
 
-def _resolved(key: str, value: CustomValue, paths: Mapping[str, str], package: str) -> CustomValue:
+def _resolved(key: str, value: ParamValue, paths: Mapping[str, str], package: str) -> ParamValue:
     """Return ``value`` with a run input's name turned into its absolute path.
 
-    ``./name`` resolves as ``name`` does. A value that wraps an input's name in
-    a placeholder such as ``{job_dir}/name`` or ``$JOB/name`` is refused: relay
-    puts the path in itself, and nothing on the site expands the placeholder.
+    ``./name`` resolves as ``name`` does, and so does each string in a list or
+    map. A value that wraps an input's name in a placeholder such as
+    ``{job_dir}/name`` or ``$JOB/name`` is refused: relay puts the path in
+    itself, and nothing on the site expands the placeholder.
     """
+    if isinstance(value, list):
+        return [_resolved(key, item, paths, package) for item in value]
+    if isinstance(value, dict):
+        return {name: _resolved(key, item, paths, package) for name, item in value.items()}
     if not isinstance(value, str) or not paths:
         return value
     if value in paths:
@@ -767,7 +775,7 @@ def render_pipeline(document: Mapping[str, object]) -> str:
 
 # The site script (clio_relay.jarvis_site_script)
 
-SiteMode = Literal["submit", "plan", "install", "check", "recheck"]
+SiteMode = Literal["submit", "plan", "install", "install_plan", "check", "recheck", "recheck_plan"]
 
 
 def steps_argument(spec: JobSpec) -> str:
@@ -786,12 +794,12 @@ def site_arguments(
 ) -> list[str]:
     """Return the site script's arguments after ``$0``.
 
-    ``answers`` is for ``install`` and ``recheck`` only. ``pipeline`` is the YAML
-    text, for an adapter that cannot place ``relay.pipeline.yaml`` in the job
-    directory itself.
+    ``answers`` is for ``install``, ``install_plan``, ``recheck`` and ``recheck_plan`` only.
+    ``pipeline`` is the YAML text, for an adapter that cannot place ``relay.pipeline.yaml``
+    in the job directory itself.
     """
     arguments = [mode, jarvis, execution, steps_argument(spec)]
-    if mode in ("install", "recheck"):
+    if mode in ("install", "install_plan", "recheck", "recheck_plan"):
         arguments.append(json.dumps(dict(answers or {}), sort_keys=True, separators=(",", ":")))
     return arguments if pipeline is None else [*arguments, pipeline]
 
@@ -859,24 +867,31 @@ def install_pipeline(
     JARVIS sizes its own build job (``ppl install +submit``: one node, one task,
     the whole node, and its walltime from its estimate of the build). Relay
     drops its own ``pre_cmds`` (the install job serves nothing, so a package
-    service's connector does not start in it) and the run's ``time``, which is
-    the run's and not the build's. It gives a walltime as
-    ``scheduler.install.time`` only when the site sets one (``walltime_s``) and
-    the pipeline sets none; a check job (``answers`` make it a ``recheck``)
-    builds nothing, so then it gets the shorter of ``walltime_s`` and
+    service's connector does not start in it), the run's ``output``/``error``
+    (so JARVIS keeps the install job's stdout/stderr in the install execution
+    directory), and the run's ``time``. When ``answers`` carries :data:`KEEP_TIME`
+    (a direct ``install`` call whose ``attributes.duration`` is the install job's),
+    that walltime becomes ``scheduler.install.time``. Otherwise it sets
+    ``scheduler.install.time`` only when the site sets ``walltime_s`` and the
+    pipeline sets none; a check job (``answers`` make it a ``recheck``) builds
+    nothing, so then it gets the shorter of ``walltime_s`` and
     :data:`INSTALL_CHECK_WALLTIME_S`.
     """
     found = document.get("scheduler")
     if not isinstance(found, Mapping):
         return render_pipeline(document)
+    found_map = cast(Mapping[str, object], found)
     scheduler = {
         key: value
-        for key, value in cast(Mapping[str, object], found).items()
-        if key not in ("pre_cmds", "time")
+        for key, value in found_map.items()
+        if key not in ("pre_cmds", "time", "output", "error")
     }
     install = scheduler.get("install")
     own = dict(cast(Mapping[str, object], install)) if isinstance(install, Mapping) else {}
-    if walltime_s:
+    asked_time = found_map.get("time")
+    if answers.get(KEEP_TIME) and isinstance(asked_time, str) and asked_time:
+        own.setdefault("time", asked_time)
+    elif walltime_s:
         seconds = min(walltime_s, INSTALL_CHECK_WALLTIME_S) if is_recheck(answers) else walltime_s
         own.setdefault("time", slurm_time(timedelta(seconds=seconds)))
     if own:
@@ -896,8 +911,9 @@ def install_command(
     script: str = SCRIPT_FILE,
     home: str | None = None,
     graph: str = "",
+    plan: bool = False,
 ) -> str:
-    """Return the shell command that submits the install job for ``spec``'s software.
+    """Return the shell command that plans or submits the install job for ``spec``'s software.
 
     It runs in the job directory after a submit exited 3, with the person's ``answers``
     (:func:`answers_document`). The install job is ``install_execution_id(operation_id)``
@@ -905,14 +921,18 @@ def install_command(
     ``pipeline`` is the YAML of :func:`install_pipeline`, which the site script keeps as
     :data:`INSTALL_PIPELINE_FILE`; without it the install builds with the run's.
 
-    Answers with :data:`RECHECK` set make it a ``recheck`` instead: a job in which
-    JARVIS checks the software with the answers (``+check +submit``) and builds
-    nothing.
+    With ``plan=True`` it runs ``install_plan`` (``ppl install +submit +plan``) and
+    submits nothing. Otherwise, answers with :data:`RECHECK` set make it a ``recheck``
+    instead: a job in which JARVIS checks the software with the answers
+    (``+check +submit``) and builds nothing.
     """
-    recheck = is_recheck(answers)
+    if plan:
+        mode: SiteMode = "recheck_plan" if is_recheck(answers) else "install_plan"
+    else:
+        mode = "recheck" if is_recheck(answers) else "install"
     arguments = site_arguments(
         spec,
-        mode="recheck" if recheck else "install",
+        mode=mode,
         jarvis=jarvis,
         execution=install_execution_id(operation_id),
         answers={key: value for key, value in answers.items() if key not in RELAY_ANSWERS},
@@ -1100,6 +1120,9 @@ def record_status(
     ``scheduler_end`` is JARVIS's ``metadata.scheduler_end``
     (``jarvis.scheduler.end.v1``): how the scheduler itself says a final job ended.
     Relay reads the scheduler only through JARVIS.
+
+    ``native_state`` is the scheduler's own word (:func:`scheduler_word`), None when
+    it said nothing; ``jarvis_state`` is JARVIS's execution state.
     """
     native = str(record.get("state") or "unknown")
     code = record.get("return_code")
@@ -1112,7 +1135,8 @@ def record_status(
     if native == "unknown" or native not in _STATES:
         return JobStatus(
             state=last if last is not None and not last.final else JobState.RUNNING,
-            native_state=native,
+            native_state=scheduler_word(metadata, final=False),
+            jarvis_state=native,
             message="jarvis can't see the scheduler's job right now",
             control=control,
             progress=progress,
@@ -1122,8 +1146,9 @@ def record_status(
             started_at=scheduler_start(record, job_id),
         )
     state = _STATES[native]
-    queue = _dict(metadata.get("queue"))
-    waiting = state == JobState.QUEUED and queue.get("state", "pending") == "pending"
+    raw_queue = _dict(metadata.get("queue"))
+    waiting = state == JobState.QUEUED and raw_queue.get("state", "pending") == "pending"
+    queue = _stable_queue(raw_queue) if waiting and raw_queue else {}
     message = _control_message(control, state) or (
         error if isinstance(error, str) and error else None
     )
@@ -1145,11 +1170,12 @@ def record_status(
     return JobStatus(
         state=state,
         exit_code=exit_code if state.final else None,
-        native_state=native,
+        native_state=scheduler_word(metadata, final=state.final),
+        jarvis_state=native,
         message=message,
         control=control,
         progress=progress,
-        queue=queue if waiting and queue else None,
+        queue=queue or None,
         issues=issues,
         site_facts=_dict(metadata.get("site_facts")) or None,
         outcomes=_dict(metadata.get("outcomes")) or None,
@@ -1157,6 +1183,41 @@ def record_status(
         ended_at=scheduler_end_time(record) if state.final else None,
         scheduler_end=(_dict(metadata.get("scheduler_end")) or None) if state.final else None,
     )
+
+
+def scheduler_word(metadata: Mapping[str, Any], *, final: bool) -> str | None:
+    """What the scheduler itself calls the job, as JARVIS recorded it, or None.
+
+    An ended job reads ``metadata.scheduler_end.native_state`` (Slurm's ``CD``);
+    a live one reads what the queue last said (``metadata.scheduler_observation``
+    ``provider_state`` with ``basis: queue``, PSI/J's ``QUEUED`` or ``ACTIVE``).
+    Words JARVIS made itself (an exit code file's ``EXITED``) are not the scheduler's.
+    """
+    if final:
+        said = _dict(metadata.get("scheduler_end")).get("native_state")
+    else:
+        observed = _dict(metadata.get("scheduler_observation"))
+        said = observed.get("provider_state") if observed.get("basis") == "queue" else None
+    return str(said) if said else None
+
+
+def _stable_queue(queue: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep scheduler queue facts without per-poll countdowns or look timestamps.
+
+    ``starts_in_s`` ticks down on every poll and ``observed_at`` stamps the look;
+    persisting either makes an unchanged pending job look changed every few seconds.
+    """
+    stable = {
+        key: value for key, value in queue.items() if key not in ("starts_in_s", "observed_at")
+    }
+    estimated = stable.get("estimated_start")
+    if not (isinstance(estimated, str) and estimated):
+        starts = _int(queue.get("starts_in_s"))
+        if starts is not None and starts >= 0:
+            stable["estimated_start"] = (
+                datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=starts)
+            ).isoformat()
+    return stable
 
 
 def spoken_duration(seconds: int) -> str:
@@ -1173,12 +1234,14 @@ def queue_message(queue: Mapping[str, Any]) -> str:
     where = f" in {partition}" if isinstance(partition, str) and partition else ""
     reason = queue.get("reason")
     why = f" ({reason})" if isinstance(reason, str) and reason else ""
-    starts = _int(queue.get("starts_in_s"))
     when = ""
-    if starts is not None:
-        when = f"; the scheduler expects it to start in about {spoken_duration(starts)}"
-    elif isinstance(queue.get("estimated_start"), str):
-        when = f"; the scheduler expects it to start at {queue['estimated_start']}"
+    estimated = queue.get("estimated_start")
+    if isinstance(estimated, str) and estimated:
+        when = f"; the scheduler expects it to start at {estimated}"
+    else:
+        starts = _int(queue.get("starts_in_s"))
+        if starts is not None:
+            when = f"; the scheduler expects it to start in about {spoken_duration(starts)}"
     fits = [
         str(item.get("partition"))
         for item in (_dict(raw) for raw in cast(list[Any], queue.get("partitions") or []))

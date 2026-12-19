@@ -45,6 +45,7 @@ class FrpLinkConfig:
     secret_key: str
     proxy_name: str
     stun_server: str | None = None
+    use_encryption: bool = True
 
     @classmethod
     def from_cluster(
@@ -146,5 +147,6 @@ def render_proxy_config(
             secret_key=config.secret_key,
             stun_server=config.stun_server if direct else None,
             extra_proxies=extra_proxies,
+            use_encryption=config.use_encryption,
         )
     )

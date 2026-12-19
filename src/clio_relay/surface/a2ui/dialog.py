@@ -1,72 +1,82 @@
-"""The Compute page's add dialog (RL32). Editing and signing in are in site_dialogs.
-
-Each dialog is one ``clio.dialog.v1`` whose ``open`` is bound under ``/dialogs``.
-The add dialog is a wide one with three tabs (Catalog, Saved, Your own), each
-ending in Test. A
-test that passes leads to the Save step: the name, Security and Spending, with
-the defaults marked. Save stays off until the test passes on what is shown.
-Every control calls one of the page's tools with a single-use token, as the
-rest of the page does; the dialog's data lives under ``/add``.
-"""
+"""The Compute page's 4-step add dialog: Computer, Connection protocol, Test, Save."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from clio_relay.catalog import CatalogSite
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui.components import DIALOG, PICKER, Tree, bound, event, open_url
-from clio_relay.surface.a2ui.dialog_saved import saved_tab
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Field, Form, draft, field_rows, valid_map
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.newsite import (
-    CATALOG_TAB,
-    OWN_FIELDS,
-    OWN_TAB,
     SAVE_FIELDS,
-    SAVED_TAB,
+    SSH_REACHED,
+    STEP_COMPUTER,
+    STEP_PROTOCOL,
+    STEP_SAVE,
+    STEP_TEST,
     SavedItem,
     draft_key,
+    remote_protocols,
     shown_fields,
+)
+from clio_relay.surface.a2ui.site_details import (
+    ALLOC_NONE,
+    ALLOC_OTHER,
+    allocation_picker_items,
+    allocation_term,
+    display_key_path,
+    protocol_readiness,
 )
 from clio_relay.surface.a2ui.surfaces import (
     ADD_DIALOG,
     ADD_SUBJECT,
     BACK,
     CLOSE_DIALOG,
+    DETAIL_DIALOG,
     EDIT_DIALOG,
     EDIT_SITE,
+    GRAPH_DIALOG,
     OPEN_DIALOG,
     PICK,
-    PROTOCOLS,
+    REMOVE_DIALOG,
     SAVE_ENDPOINT,
     SECURITY,
     SECURITY_HELP,
     SIGN_IN_DIALOG,
+    SKILL_DIALOG,
     SPEND_PRESETS,
+    STEP_NEXT,
+    STOP_TEST,
+    TEST_ANSWER,
     TEST_ENDPOINT,
     TabState,
     protocol_label,
-    protocol_order,
     reach_declaration,
 )
 from clio_relay.surface.a2ui.tokens import ActionTokens
-from clio_relay.surface.a2ui.values import as_dict
+from clio_relay.surface.a2ui.values import as_dict, first
 
 ADD = "/add"
-ADD_ERRORS = ("site.", "config.", "own.")
-_TAB_ICONS = {CATALOG_TAB: "book", SAVED_TAB: "bookmark", OWN_TAB: "link"}
-_STEPS = ("Site", "Protocol", "Test", "Save")
+ADD_ERRORS = ("site.", "config.", "own.", "add.")
+_STEPS = ("Computer", "Connection protocol", "Test", "Save")
 
 
 @dataclass
 class DialogInputs:
-    """What the dialogs show besides the endpoints: the catalog and the Saved tab."""
+    """What the dialogs show besides the endpoints: catalog, saved SSH hosts, recorded tests."""
 
     sites: list[CatalogSite] = field(default_factory=list[CatalogSite])
     saved: list[SavedItem] = field(default_factory=list[SavedItem])
     added: dict[str, SiteEntry] = field(default_factory=dict[str, SiteEntry])
+    # Recorded live tests keyed by ``(catalog_site_id, adapter) -> ISO date``.
+    recorded_tests: dict[tuple[str, str], str] = field(default_factory=dict[tuple[str, str], str])
+    # Local identity provider states keyed by provider name (read without network I/O).
+    identity_states: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    # Saved per-site facts from ``site-facts.json``, keyed by site id.
+    site_facts: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     # The reader knows schemas 0.9.1: a table picker, groups, and a field's ``enabled``.
     rich: bool = False
 
@@ -77,6 +87,10 @@ def dialog_flags(state: TabState) -> dict[str, bool]:
         "add": state.dialog == ADD_DIALOG,
         "edit": state.dialog.startswith(EDIT_DIALOG),
         "signin": state.dialog.startswith(SIGN_IN_DIALOG),
+        "remove": state.dialog.startswith(REMOVE_DIALOG),
+        "detail": state.dialog.startswith(DETAIL_DIALOG),
+        "skill": state.dialog.startswith(SKILL_DIALOG),
+        "graph": state.dialog.startswith(GRAPH_DIALOG),
     }
 
 
@@ -88,9 +102,17 @@ def _test(state: TabState) -> dict[str, Any]:
     return as_dict(state.add.get("test"))
 
 
+def _step(state: TabState) -> int:
+    raw = _draft(state).get("step")
+    if isinstance(raw, int) and STEP_COMPUTER <= raw <= STEP_SAVE:
+        return raw
+    if state.add.get("view") == "test":
+        return STEP_SAVE if passed(state) else STEP_TEST
+    return STEP_COMPUTER
+
+
 SAVABLE = ("ready", "needs_sign_in")
-"""Test states a draft can be saved in. A site that needs a sign-in is saved first,
-and its row then starts the sign-in, as ``site add`` does when signed out."""
+"""Test states a draft can be saved in."""
 
 
 def passed(state: TabState) -> bool:
@@ -102,28 +124,33 @@ def passed(state: TabState) -> bool:
 def add_data(state: TabState, forms: dict[str, Form]) -> dict[str, Any]:
     """Return ``/add``: the draft the dialog binds to, with every field it shows."""
     current = _draft(state)
+    protocol = str(current.get("protocol") or "ssh")
     data: dict[str, Any] = {
-        "tab": str(current.get("tab") or CATALOG_TAB),
+        "step": _step(state),
+        "address": str(current.get("address") or ""),
         "site": str(current.get("site") or ""),
         "saved": str(current.get("saved") or ""),
-        "protocol": str(current.get("protocol") or ""),
-        "ownProtocol": str(current.get("ownProtocol") or ""),
+        "protocol": protocol,
+        "testAnswer": "",
     }
-    data["own"] = draft(OWN_FIELDS, as_dict(current.get("own")))
     configs = as_dict(current.get("config"))
     data["config"] = {}
-    for name in {data["protocol"], data["ownProtocol"], *configs}:
+    for name in {*remote_protocols(forms, include_local=True), protocol, *configs}:
         if not name:
             continue
         fields = shown_fields(forms.get(name))
         data["config"][name] = draft(fields, as_dict(configs.get(name)), pickers=True)
-    data["save"] = draft(SAVE_FIELDS, as_dict(current.get("save")))
+    save_raw = as_dict(current.get("save"))
+    save_draft = draft(SAVE_FIELDS, save_raw)
+    save_draft["account"] = first(save_raw.get("account")) or ALLOC_NONE
+    save_draft["account_other"] = str(save_raw.get("account_other") or "")
+    data["save"] = save_draft
     errors = state.errors.get(ADD_DIALOG, {})
     data["valid"] = valid_map(errors, ADD_ERRORS)
     return data
 
 
-# The add dialog
+# Step 1: Computer
 
 
 def _pick_action(tokens: ActionTokens, column: str) -> dict[str, Any]:
@@ -132,60 +159,33 @@ def _pick_action(tokens: ActionTokens, column: str) -> dict[str, Any]:
     )
 
 
-def _protocol_fields(
-    tree: Tree,
-    base: str,
-    forms: dict[str, Form],
-    adapter: str,
-    errors: dict[str, str],
-    current: dict[str, Any],
-    tokens: ActionTokens,
-) -> list[str]:
-    fields = shown_fields(forms.get(adapter))
-    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)), pickers=True)
-    return field_rows(
-        tree,
-        base,
-        fields,
-        f"{ADD}/config/{adapter}",
-        errors,
-        f"config.{adapter}.",
-        ADD,
-        values=shown,
-        on_pick=lambda key: _pick_action(tokens, f"config:{adapter}:{key}"),
-    )
-
-
-def _catalog_tab(
+def _step_computer(
     tree: Tree,
     state: TabState,
-    forms: dict[str, Form],
     tokens: ActionTokens,
     inputs: DialogInputs,
 ) -> str:
     current = _draft(state)
     errors = state.errors.get(ADD_DIALOG, {})
-    items = [
-        {
-            "value": site.id,
-            "title": _(site.name),
-            **({"subtitle": _(site.summary)} if site.summary else {}),
-            "chips": [protocol_label(way.adapter) for way in site.ways],
-            **({"meta": _("Added")} if site.id in inputs.added else {}),
-        }
-        for site in inputs.sites
-    ]
-    children = [
+    address_error = errors.get("add.address")
+    children: list[str] = [
         tree.add(
-            "add-site",
-            PICKER,
-            label=_("Site"),
-            search=_("Search sites"),
-            items=items,
-            value=bound(f"{ADD}/site"),
-            onPick=_pick_action(tokens, "site"),
-            empty=_("No sites match"),
-            error=errors.get("add.site"),
+            "add-address",
+            "TextField",
+            label=_("Cluster address"),
+            value=bound(f"{ADD}/address"),
+            variant="shortText",
+            placeholder=_("login.cluster.edu or user@host"),
+            help=_("Hosts in your ~/.ssh/config are already listed on the Sites page with Set up."),
+            **(
+                {
+                    "checks": [
+                        {"condition": bound(f"{ADD}/valid/add.address"), "message": address_error}
+                    ]
+                }
+                if address_error
+                else {}
+            ),
         )
     ]
     chosen = next((site for site in inputs.sites if site.id == current.get("site")), None)
@@ -203,98 +203,596 @@ def _catalog_tab(
                 event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, existing.id)}),
             )
             children.append(
-                tree.row(
-                    "add-existing",
-                    [note, open_btn],
-                    justify="spaceBetween",
-                    align="center",
-                )
+                tree.row("add-existing", [note, open_btn], justify="spaceBetween", align="center")
             )
-        way = chosen.way(str(current.get("protocol") or "") or None)
-        if len(chosen.ways) > 1:
-            ways = [
-                {
-                    "value": item.adapter,
-                    "title": protocol_label(item.adapter),
-                    "subtitle": _(item.note)
-                    if item.note
-                    else _(PROTOCOLS[item.adapter][1])
-                    if item.adapter in PROTOCOLS
-                    else "",
-                    **({"meta": _("Suggested")} if index == 0 else {}),
-                }
-                for index, item in enumerate(chosen.ways)
-            ]
-            children.append(
-                tree.add(
-                    "add-protocol",
-                    PICKER,
-                    label=_("Protocol"),
-                    items=ways,
-                    value=bound(f"{ADD}/protocol"),
-                    onPick=_pick_action(tokens, "protocol"),
-                )
-            )
-        children += _protocol_fields(tree, "add-c", forms, way.adapter, errors, current, tokens)
-    return tree.column(CATALOG_TAB, children)
 
-
-def _own_tab(tree: Tree, state: TabState, forms: dict[str, Form], tokens: ActionTokens) -> str:
-    current = _draft(state)
-    errors = state.errors.get(ADD_DIALOG, {})
-    children = field_rows(
-        tree,
-        "add-o",
-        OWN_FIELDS,
-        f"{ADD}/own",
-        errors,
-        "own.",
-        ADD,
-        values=draft(OWN_FIELDS, as_dict(current.get("own"))),
-    )
-    listed = protocol_order(name for name, item in forms.items() if item.listed)
-    names = [protocol_label(name) for name in listed if name != "local"]
+    catalog_label = _("Facility catalog (optional)")
+    browse_group = _("Browse facilities")
+    items: list[dict[str, Any]] = []
+    for site in inputs.sites:
+        # Badged as tested ONLY from recorded live tests, never from YAML claims.
+        is_tested = any((site.id, way.adapter) in inputs.recorded_tests for way in site.ways)
+        meta: str | None = None
+        if site.id in inputs.added:
+            meta = _("Added")
+        elif is_tested:
+            meta = _("Tested")
+        items.append(
+            {
+                "value": site.id,
+                "title": _(site.name),
+                **({"subtitle": _(site.summary)} if site.summary else {}),
+                "chips": [protocol_label(way.adapter) for way in site.ways],
+                "group": browse_group,
+                **({"meta": meta} if meta else {}),
+            }
+        )
     children.append(
         tree.add(
-            "add-own-protocol",
+            "add-site",
             PICKER,
-            label=_("Protocol"),
-            hint=_("{names} or {last}", names=", ".join(names[:-1]), last=names[-1])
-            if len(names) > 1
-            else None,
-            variant="select",
-            items=[
+            label=catalog_label,
+            search=_("Search facilities"),
+            variant="list",
+            groups=[
                 {
-                    "value": name,
-                    "title": protocol_label(name),
-                    **({"subtitle": _(PROTOCOLS[name][1])} if name in PROTOCOLS else {}),
+                    "title": browse_group,
+                    "note": _("Pre-fills connection details for known facilities"),
+                    "collapsed": True,
                 }
-                for name in listed
             ],
-            value=bound(f"{ADD}/ownProtocol"),
-            onPick=_pick_action(tokens, "ownProtocol"),
-            error=errors.get("add.ownProtocol"),
+            items=items,
+            value=bound(f"{ADD}/site"),
+            onPick=_pick_action(tokens, "site"),
+            empty=_("No facilities match"),
+            error=errors.get("add.site"),
         )
     )
-    adapter = str(current.get("ownProtocol") or "")
-    if adapter:
-        children += _protocol_fields(tree, "add-of", forms, adapter, errors, current, tokens)
-    return tree.column(OWN_TAB, children)
+    return tree.column("add-step-computer", children)
 
 
-def _save_fields(tree: Tree, state: TabState, rich: bool) -> list[str]:
-    errors = state.errors.get(ADD_DIALOG, {})
-    fields = tuple(_marked(item, state) for item in SAVE_FIELDS)
-    shown = draft(SAVE_FIELDS, as_dict(_draft(state).get("save")))
+# Step 2: Connection protocol
+
+
+def _protocol_fields(
+    tree: Tree,
+    base: str,
+    forms: dict[str, Form],
+    adapter: str,
+    errors: dict[str, str],
+    current: dict[str, Any],
+    tokens: ActionTokens,
+    rich: bool,
+) -> list[str]:
+    fields = shown_fields(forms.get(adapter))
+    shown = draft(fields, as_dict(as_dict(current.get("config")).get(adapter)), pickers=True)
     return field_rows(
-        tree, "add-s", fields, f"{ADD}/save", errors, "site.", ADD, rich, values=shown
+        tree,
+        base,
+        fields,
+        f"{ADD}/config/{adapter}",
+        errors,
+        f"config.{adapter}.",
+        ADD,
+        rich=rich,
+        values=shown,
+        on_pick=lambda key: _pick_action(tokens, f"config:{adapter}:{key}"),
     )
+
+
+def _step_protocol(
+    tree: Tree,
+    state: TabState,
+    forms: dict[str, Form],
+    tokens: ActionTokens,
+    inputs: DialogInputs,
+) -> str:
+    current = _draft(state)
+    errors = state.errors.get(ADD_DIALOG, {})
+    address = str(current.get("address") or "").strip()
+    chosen = next((site for site in inputs.sites if site.id == current.get("site")), None)
+    heading = chosen.name if chosen is not None else address
+    subtitle = chosen.address if (chosen is not None and chosen.address) else ""
+    children: list[str] = []
+    if heading:
+        label_text = f"{heading} ({subtitle})" if (subtitle and subtitle != heading) else heading
+        children.append(tree.fact("add-target-summary", _("Computer"), label_text))
+
+    include_local = chosen is not None and any(way.adapter == "local" for way in chosen.ways)
+    listed = remote_protocols(forms, include_local=include_local)
+    configs = as_dict(current.get("config"))
+    tabs: list[dict[str, Any]] = []
+    for adapter in listed:
+        tab_base = f"add-proto-{adapter}"
+        cfg = as_dict(configs.get(adapter))
+        # Read only local config/agent/token state for Needs / Found / Missing; never connect here.
+        id_state = inputs.identity_states.get(adapter)
+        readiness = protocol_readiness(adapter, cfg, address=address, identity_state=id_state)
+        tab_rows: list[str] = [
+            tree.fact(f"{tab_base}-needs", _("Needs"), readiness["needs"]),
+            tree.fact(f"{tab_base}-found", _("Found"), readiness["found"]),
+            tree.fact(f"{tab_base}-missing", _("Missing"), readiness["missing"]),
+            tree.divider(f"{tab_base}-div"),
+        ]
+        tab_rows += _protocol_fields(
+            tree, f"{tab_base}-f", forms, adapter, errors, current, tokens, inputs.rich
+        )
+        tabs.append(
+            {
+                "id": adapter,
+                "title": protocol_label(adapter),
+                "child": tree.column(f"{tab_base}-col", tab_rows),
+            }
+        )
+    # Plain tab row in exact confirmed order with no scroll caption.
+    children.append(
+        tree.add(
+            "add-protocol-tabs",
+            "Tabs",
+            tabs=tabs,
+            activeTab=bound(f"{ADD}/protocol"),
+            onTabChange=_pick_action(tokens, "protocol"),
+        )
+    )
+    return tree.column("add-step-protocol", children)
+
+
+# Step 3: Test
+
+
+def _target_host(state: TabState, inputs: DialogInputs) -> str:
+    """Return the host or computer name shown in the dialog title and Step 3 header."""
+    current = _draft(state)
+    address = str(current.get("address") or "").strip()
+    if address:
+        return address
+    chosen = next((site for site in inputs.sites if site.id == current.get("site")), None)
+    if chosen is not None:
+        return chosen.address or chosen.name
+    configs = as_dict(current.get("config"))
+    adapter = str(current.get("protocol") or "ssh")
+    cfg = as_dict(configs.get(adapter))
+    profile = str(cfg.get("ssh_profile") or cfg.get("host") or "").strip()
+    return profile
+
+
+def _step_connection_details(state: TabState, inputs: DialogInputs) -> tuple[str, str]:
+    """Return local ``(resolve_detail, reach_detail)`` strings for Steps 1 and 2."""
+    current = _draft(state)
+    adapter = str(current.get("protocol") or "ssh")
+    configs = as_dict(current.get("config"))
+    cfg = as_dict(configs.get(adapter))
+    host = _target_host(state, inputs)
+    if adapter in SSH_REACHED:
+        from clio_relay.adapters.ssh import hosts as ssh_hosts
+
+        alias = str(cfg.get("ssh_profile") or host).strip()
+        ssh_config = str(cfg.get("ssh_config") or "").strip() or None
+        dest = ssh_hosts.resolve(alias, ssh_config) if alias else None
+        hostname = (dest.host if dest and dest.host else alias) or host
+        port = dest.port if dest and dest.port else 22
+        user = str(cfg.get("user") or (dest.user if dest and dest.user else "") or "").strip()
+        key = str(cfg.get("identity_file") or "").strip()
+        if not key and dest and dest.keys:
+            key = dest.keys[0]
+        if key:
+            key = display_key_path(key)
+        endpoint = (
+            f"{user}@{hostname}:{port}" if user else (f"{hostname}:{port}" if hostname else "")
+        )
+        resolve_parts = [p for p in (endpoint, key) if p]
+        reach_detail = f"{hostname}:{port}" if hostname else ""
+        return ", ".join(resolve_parts), reach_detail
+    return protocol_label(adapter), host
+
+
+def _build_test_steps(
+    state: TabState,
+    tokens: ActionTokens,
+    inputs: DialogInputs,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """Return ``(header_title, list_status, steps)`` for ``clio.step-list.v1`` in Step 3."""
+    current = _draft(state)
+    adapter = str(current.get("protocol") or "ssh")
+    test = _test(state)
+    is_ssh = adapter in SSH_REACHED
+    host = _target_host(state, inputs) or protocol_label(adapter)
+    resolve_title = _("Resolve SSH configuration") if is_ssh else _("Resolve configuration")
+    reach_title = _("Reach login node") if is_ssh else _("Reach service")
+    resolve_detail, reach_detail = _step_connection_details(state, inputs)
+    seconds = test.get("seconds")
+    reach_done_detail = (
+        f"{reach_detail}, {seconds:.1f} s"
+        if reach_detail and isinstance(seconds, (int, float))
+        else reach_detail
+    )
+    ssh_sign_in = as_dict(state.add.get("sign_in"))
+
+    def _opt_detail(text: str) -> dict[str, str]:
+        return {"detail": text} if text else {}
+
+    if state.testing:
+        phase = _("reaching login node") if is_ssh else _("reaching service")
+        header = _("Testing {host}, step 2 of 4 ({phase})", host=host, phase=phase)
+        steps: list[dict[str, Any]] = [
+            {
+                "id": "resolve",
+                "title": resolve_title,
+                "state": "done",
+                **_opt_detail(resolve_detail),
+            },
+            {"id": "reach", "title": reach_title, "state": "running", **_opt_detail(reach_detail)},
+            {"id": "auth", "title": _("Authenticate"), "state": "pending"},
+            {"id": "scheduler", "title": _("Check scheduler and allocations"), "state": "pending"},
+        ]
+        return header, "running", steps
+
+    if ssh_sign_in and ssh_sign_in.get("state") == "running":
+        prompt = as_dict(ssh_sign_in.get("prompt"))
+        kind = str(prompt.get("kind") or "secret")
+        prompt_text = str(prompt.get("text") or "")
+        prompt_id = str(prompt.get("prompt_id") or "")
+        is_host_key = (
+            kind == "confirm"
+            or "authenticity of host" in prompt_text.lower()
+            or "fingerprint" in prompt_text.lower()
+        )
+        answer_action = event(
+            TEST_ANSWER,
+            {
+                "token": tokens.mint(TEST_ANSWER, ADD_SUBJECT),
+                "values": {"prompt_id": prompt_id, "draft": bound(ADD)},
+            },
+        )
+        if is_host_key and prompt_text:
+            header = _(
+                "Testing {host}, step 2 of 4 (waiting for host-key confirmation)",
+                host=host,
+            )
+            reach_prompt: dict[str, Any] = {
+                "title": _("OpenSSH asked to verify this host's key"),
+                "verbatim": prompt_text,
+                "actions": [
+                    {
+                        "label": _("Trust & save to ~/.ssh/known_hosts"),
+                        "action": event(
+                            TEST_ANSWER,
+                            {
+                                "token": tokens.mint(TEST_ANSWER, ADD_SUBJECT),
+                                "values": {
+                                    "prompt_id": prompt_id,
+                                    "value": "yes",
+                                    "draft": bound(ADD),
+                                },
+                            },
+                        ),
+                        "tone": "primary",
+                    },
+                    {
+                        "label": _("Reject"),
+                        "action": event(STOP_TEST, {"token": tokens.mint(STOP_TEST, ADD_SUBJECT)}),
+                    },
+                ],
+            }
+            return (
+                header,
+                "waiting",
+                [
+                    {
+                        "id": "resolve",
+                        "title": resolve_title,
+                        "state": "done",
+                        **_opt_detail(resolve_detail),
+                    },
+                    {
+                        "id": "reach",
+                        "title": reach_title,
+                        "state": "waiting",
+                        **_opt_detail(reach_detail),
+                        "prompt": reach_prompt,
+                    },
+                    {"id": "auth", "title": _("Authenticate"), "state": "pending"},
+                    {
+                        "id": "scheduler",
+                        "title": _("Check scheduler and allocations"),
+                        "state": "pending",
+                    },
+                ],
+            )
+        header = _("Testing {host}, step 3 of 4 (waiting for sign-in)", host=host)
+        auth_prompt: dict[str, Any]
+        if prompt_text and kind == "notice":
+            auth_prompt = {
+                "title": _("Waiting for confirmation"),
+                "verbatim": prompt_text,
+                "note": _("Complete the prompt on your device to continue."),
+            }
+        elif prompt_text:
+            auth_prompt = {
+                "title": _(
+                    "Sign in to {target}. That connection is kept and reused, so you sign in once.",
+                    target=host,
+                ),
+                "verbatim": prompt_text,
+                "input": {
+                    "value": bound(f"{ADD}/testAnswer"),
+                    "placeholder": _("Enter response"),
+                    "obscured": kind == "secret",
+                    "submitLabel": _("Send"),
+                    "action": answer_action,
+                    "enabled": True,
+                },
+                "note": _(
+                    "One-time codes are never stored. When this held connection drops later, "
+                    "the login node asks again."
+                ),
+            }
+        else:
+            auth_prompt = {
+                "title": _("Connecting over SSH"),
+                "body": _("Waiting for the server's authentication prompt."),
+            }
+        return (
+            header,
+            "waiting",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "done",
+                    **_opt_detail(resolve_detail),
+                },
+                {"id": "reach", "title": reach_title, "state": "done", **_opt_detail(reach_detail)},
+                {
+                    "id": "auth",
+                    "title": _("Authenticate"),
+                    "state": "waiting",
+                    "detail": _("SSH keyboard-interactive"),
+                    "prompt": auth_prompt,
+                },
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "pending",
+                },
+            ],
+        )
+
+    tstate = str(test.get("state") or "")
+    detail = str(test.get("detail") or "")
+    line = str(test.get("line") or "")
+    signed_in_as = str(test.get("signed_in_as") or "")
+    scheduler_detail = str(test.get("scheduler_detail") or "")
+
+    if tstate == "ready":
+        auth_detail = (
+            _("Signed in as {who}", who=signed_in_as) if signed_in_as else _("Authenticated")
+        )
+        header = _("Connected to {host}, all 4 steps passed", host=host)
+        return (
+            header,
+            "done",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "done",
+                    **_opt_detail(resolve_detail),
+                },
+                {
+                    "id": "reach",
+                    "title": reach_title,
+                    "state": "done",
+                    **_opt_detail(reach_done_detail),
+                },
+                {"id": "auth", "title": _("Authenticate"), "state": "done", "detail": auth_detail},
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "done",
+                    **_opt_detail(scheduler_detail),
+                },
+            ],
+        )
+
+    if tstate == "needs_sign_in":
+        actions: list[dict[str, Any]] = []
+        provider_label = str(test.get("provider_label") or protocol_label(adapter))
+        if test.get("url"):
+            actions.append(
+                {
+                    "label": _("Sign in with {provider}", provider=provider_label),
+                    "action": open_url(str(test["url"])),
+                    "tone": "primary",
+                    "external": True,
+                }
+            )
+        elif test.get("host_sign_in"):
+            actions.append(
+                {
+                    "label": _("Sign in with {provider}", provider=provider_label),
+                    "action": event(str(test["host_sign_in"]), {}),
+                    "tone": "primary",
+                    "external": True,
+                }
+            )
+        actions.append(
+            {
+                "label": _("Resume test"),
+                "action": event(
+                    TEST_ENDPOINT,
+                    {"token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)}
+                    | reach_declaration(),
+                ),
+            }
+        )
+        auth_prompt = {
+            "title": str(test.get("need_title") or _("Sign-in required")),
+            "body": str(test.get("need_body") or detail or line or ""),
+            "actions": actions,
+            "note": _("After signing in, return here and resume the test."),
+        }
+        header = _(
+            "Testing {host}, step 3 of 4 (waiting for {provider} sign-in)",
+            host=host,
+            provider=provider_label,
+        )
+        return (
+            header,
+            "waiting",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "done",
+                    **_opt_detail(resolve_detail),
+                },
+                {"id": "reach", "title": reach_title, "state": "done", **_opt_detail(reach_detail)},
+                {
+                    "id": "auth",
+                    "title": _("Authenticate"),
+                    "state": "waiting",
+                    "detail": _("Waiting for sign-in"),
+                    "prompt": auth_prompt,
+                },
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "pending",
+                },
+            ],
+        )
+
+    if tstate == "stopped":
+        header = _("Stopped testing {host}", host=host)
+        return (
+            header,
+            "stopped",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "done",
+                    **_opt_detail(resolve_detail),
+                },
+                {"id": "reach", "title": reach_title, "state": "skipped", "detail": _("Stopped")},
+                {"id": "auth", "title": _("Authenticate"), "state": "skipped"},
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "skipped",
+                },
+            ],
+        )
+
+    full_error = detail or line or _("Could not connect")
+
+    if tstate == "not_configured":
+        header = _("Failed testing {host} at step 1 of 4", host=host)
+        return (
+            header,
+            "error",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "error",
+                    **_opt_detail(resolve_detail),
+                    "prompt": {"title": line or _("Invalid configuration"), "verbatim": full_error},
+                },
+                {"id": "reach", "title": reach_title, "state": "skipped"},
+                {"id": "auth", "title": _("Authenticate"), "state": "skipped"},
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "skipped",
+                },
+            ],
+        )
+
+    if tstate == "missing_allocation":
+        header = _("Failed testing {host} at step 4 of 4", host=host)
+        return (
+            header,
+            "error",
+            [
+                {
+                    "id": "resolve",
+                    "title": resolve_title,
+                    "state": "done",
+                    **_opt_detail(resolve_detail),
+                },
+                {
+                    "id": "reach",
+                    "title": reach_title,
+                    "state": "done",
+                    **_opt_detail(reach_done_detail),
+                },
+                {"id": "auth", "title": _("Authenticate"), "state": "done"},
+                {
+                    "id": "scheduler",
+                    "title": _("Check scheduler and allocations"),
+                    "state": "error",
+                    "prompt": {
+                        "title": line or _("No allocation found for this account"),
+                        "verbatim": full_error,
+                    },
+                },
+            ],
+        )
+
+    # Unreachable or general connection error: show the app's full error text inline.
+    header = _("Failed testing {host} at step 2 of 4", host=host)
+    return (
+        header,
+        "error",
+        [
+            {
+                "id": "resolve",
+                "title": resolve_title,
+                "state": "done",
+                **_opt_detail(resolve_detail),
+            },
+            {
+                "id": "reach",
+                "title": reach_title,
+                "state": "error",
+                **_opt_detail(reach_detail),
+                "prompt": {"title": line or _("Connection failed"), "verbatim": full_error},
+            },
+            {"id": "auth", "title": _("Authenticate"), "state": "skipped"},
+            {"id": "scheduler", "title": _("Check scheduler and allocations"), "state": "skipped"},
+        ],
+    )
+
+
+def _step_test(
+    tree: Tree,
+    state: TabState,
+    tokens: ActionTokens,
+    inputs: DialogInputs,
+) -> str:
+    header, list_status, steps = _build_test_steps(state, tokens, inputs)
+    props: dict[str, Any] = {
+        "title": header,
+        "status": list_status,
+        "numbered": True,
+    }
+    running = bool(state.testing) or as_dict(state.add.get("sign_in")).get("state") == "running"
+    if running:
+        props["stop"] = {
+            "label": _("Stop"),
+            "action": event(STOP_TEST, {"token": tokens.mint(STOP_TEST, ADD_SUBJECT)}),
+            "enabled": True,
+        }
+    return tree.column("add-step-test", [tree.step_list("add-test-steps", steps, **props)])
+
+
+# Step 4: Save
 
 
 def _marked(item: Field, state: TabState) -> Field:
     """Return a Security or Spending field with its default option marked (default)."""
-    from dataclasses import replace
-
     from clio_relay.surface.a2ui.values import spend_ask
 
     if item.key == "policy":
@@ -312,23 +810,112 @@ def _marked(item: Field, state: TabState) -> Field:
     return replace(item, labels=labels)
 
 
-def _status(state: TabState) -> dict[str, Any] | None:
+def _step_save(tree: Tree, state: TabState, tokens: ActionTokens, rich: bool) -> str:
+    errors = state.errors.get(ADD_DIALOG, {})
+    save_raw = as_dict(_draft(state).get("save"))
     test = _test(state)
+    accounts = cast(list[str], test.get("accounts") or [])
+    scheduler = cast(str | None, test.get("scheduler"))
+    tested_at = cast(str | None, test.get("tested_at"))
+    current_account = first(save_raw.get("account")) or ALLOC_NONE
+
+    children: list[str] = []
+    # Site name first
+    name_field = SAVE_FIELDS[0]
+    children += field_rows(
+        tree,
+        "add-s-name",
+        (name_field,),
+        f"{ADD}/save",
+        errors,
+        "site.",
+        ADD,
+        rich=rich,
+        values=draft((name_field,), save_raw),
+    )
+
+    # Unified Allocation picker (found allocations, None, Other...)
+    alloc_items, alloc_help = allocation_picker_items(
+        accounts,
+        scheduler=scheduler,
+        tested_at=tested_at,
+        current=None if current_account in (ALLOC_NONE, ALLOC_OTHER) else current_account,
+    )
+    children.append(
+        tree.add(
+            "add-s-account",
+            PICKER,
+            label=_(allocation_term(scheduler)),
+            help=alloc_help,
+            variant="select",
+            items=alloc_items,
+            value=bound(f"{ADD}/save/account"),
+            onPick=_pick_action(tokens, "save:account"),
+        )
+    )
+    if current_account == ALLOC_OTHER:
+        children.append(
+            tree.add(
+                "add-s-account-other",
+                "TextField",
+                label=_("Custom allocation"),
+                placeholder=_("Enter allocation or account name"),
+                value=bound(f"{ADD}/save/account_other"),
+                variant="shortText",
+            )
+        )
+
+    # Security and Spending with one-line explanations and option subtexts
+    rest_fields = tuple(_marked(item, state) for item in SAVE_FIELDS[1:])
+    shown = draft(SAVE_FIELDS[1:], save_raw)
+    children += field_rows(
+        tree, "add-s", rest_fields, f"{ADD}/save", errors, "site.", ADD, rich=rich, values=shown
+    )
+    return tree.column("add-step-save", children)
+
+
+def _status(
+    state: TabState, tokens: ActionTokens, test_action: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    step = _step(state)
+    ssh_running = as_dict(state.add.get("sign_in")).get("state") == "running"
+    if state.testing or (step == STEP_TEST and ssh_running):
+        if step == STEP_TEST:
+            # Step 3's clio.step-list.v1 header already renders the status line and icon-only Stop.
+            return None
+        return {
+            "tone": "busy",
+            "text": state.testing,
+            "action": {
+                "label": _("Stop"),
+                "icon": "stop",
+                "tooltip": _("Stop test"),
+                "action": event(STOP_TEST, {"token": tokens.mint(STOP_TEST, ADD_SUBJECT)}),
+            },
+        }
     errors = state.errors.get(ADD_DIALOG, {})
     message = errors.get(FORM_ERROR) or errors.get("add")
     if message:
         return {"tone": "negative", "text": message}
-    if not test.get("line"):
+    if step <= STEP_TEST:
+        # Step 3's clio.step-list.v1 already shows the running, passed, failed, or stopped status.
+        return None
+    test = _test(state)
+    tstate = str(test.get("state") or "")
+    line = str(test.get("line") or "")
+    if not line and tstate == "stopped":
+        line = _("Test stopped.")
+    if not line:
         return None
     tone = {
         "ready": "positive",
         "needs_sign_in": "warning",
         "missing_allocation": "warning",
-    }.get(str(test.get("state")), "negative")
-    status: dict[str, Any] = {"tone": tone, "text": str(test["line"])}
+        "stopped": "neutral",
+    }.get(tstate, "negative")
     duplicate = as_dict(state.add.get("duplicate"))
     if tone == "positive" and duplicate.get("title"):
-        return {
+        status: dict[str, Any] = {
             "tone": "warning",
             "text": _(
                 "{name} already reaches the same computer the same way. "
@@ -336,26 +923,18 @@ def _status(state: TabState) -> dict[str, Any] | None:
                 name=str(duplicate["title"]),
             ),
         }
-    if test.get("detail"):
-        status["detail"] = str(test["detail"])
-    if test.get("url"):
-        status["action"] = {"label": _("Sign in"), "action": open_url(str(test["url"]))}
-    elif test.get("host_sign_in"):
+    else:
+        status = {"tone": tone, "text": line}
+        if test.get("detail") and step == STEP_SAVE:
+            status["detail"] = str(test["detail"])
+    if step == STEP_TEST and test_action is not None:
         status["action"] = {
-            "label": _("Sign in"),
-            "action": event(str(test["host_sign_in"]), {}),
+            "label": _("Test again"),
+            "icon": "refresh",
+            "tooltip": _("Test again"),
+            "action": test_action,
         }
     return status
-
-
-def _facts(raw: Any) -> list[tuple[str, str]]:
-    """Return the test view's facts, as the state file keeps them: label and value pairs."""
-    found: list[tuple[str, str]] = []
-    for item in cast(list[Any], raw) if isinstance(raw, list) else []:
-        pair = cast(list[Any], item) if isinstance(item, (list, tuple)) else []
-        if len(pair) == 2 and isinstance(pair[0], str) and isinstance(pair[1], str) and pair[1]:
-            found.append((pair[0], pair[1]))
-    return found
 
 
 def add_dialog(
@@ -366,28 +945,88 @@ def add_dialog(
     inputs: DialogInputs,
     trigger: str | None,
 ) -> str:
-    """Add the add-endpoint dialog and return its id."""
-    test = _test(state)
-    testing = state.add.get("view") == "test"
+    """Add the 4-step add-site dialog and return its id."""
+    step = _step(state)
     ok = passed(state)
     duplicate = as_dict(state.add.get("duplicate"))
-    steps = [_(step) for step in _STEPS]
+    steps = [_(name) for name in _STEPS]
+    host = _target_host(state, inputs)
+    adapter = str(_draft(state).get("protocol") or "ssh")
+    back_action = event(BACK, {"token": tokens.mint(BACK, ADD_SUBJECT), "values": bound(ADD)})
+    next_action = event(
+        STEP_NEXT, {"token": tokens.mint(STEP_NEXT, ADD_SUBJECT), "values": bound(ADD)}
+    )
     test_action = event(
         TEST_ENDPOINT,
-        {
-            "token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT),
-            "values": bound(ADD),
-        }
-        # Where the Test connects, for what is typed when it is pressed: the click approves it.
+        {"token": tokens.mint(TEST_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)}
         | reach_declaration(),
     )
+
+    if step == STEP_COMPUTER:
+        title = _("Add site")
+        description = _("Enter a cluster address or pick an entry from the facility catalog.")
+    elif step == STEP_PROTOCOL:
+        title = _("Add site: {host}", host=host) if host else _("Add site")
+        description = _("Choose a connection protocol and review credentials before testing.")
+    elif step == STEP_TEST:
+        title = _("Add site: {host}", host=host) if host else _("Add site")
+        description = _(
+            "Verifying {protocol} connection and scheduler access.",
+            protocol=protocol_label(adapter),
+        )
+    else:
+        title = _("Add site: {host}", host=host) if host else _("Add site")
+        description = _("Connection verified. Review site defaults and save.")
+
     props: dict[str, Any] = {
-        "description": _("Choose a computer, test the connection, then save it."),
-        "test": {
-            "label": _("Test again") if test.get("line") else _("Test"),
+        "description": description,
+        "rail": {"steps": steps, "step": step},
+        "cancel": {"label": _("Cancel")},
+        "status": _status(state, tokens, test_action),
+    }
+
+    if step == STEP_COMPUTER:
+        props["content"] = _step_computer(tree, state, tokens, inputs)
+        props["confirm"] = {
+            "label": _("Connection protocol"),
+            "action": next_action,
+            "enabled": True,
+        }
+    elif step == STEP_PROTOCOL:
+        props["content"] = _step_protocol(tree, state, forms, tokens, inputs)
+        props["back"] = {"label": _("Back"), "action": back_action}
+        props["confirm"] = {
+            "label": _("Test connection"),
             "action": test_action,
-        },
-        "confirm": {
+            "enabled": True,
+        }
+    elif step == STEP_TEST:
+        props["content"] = _step_test(tree, state, tokens, inputs)
+        props["back"] = {"label": _("Back"), "action": back_action}
+        tstate = str(_test(state).get("state") or "")
+        running = bool(state.testing) or as_dict(state.add.get("sign_in")).get("state") == "running"
+        if not running and not ok and tstate not in ("", "needs_sign_in"):
+            props["confirm"] = {
+                "label": _("Test again"),
+                "action": test_action,
+                "enabled": True,
+            }
+        else:
+            if not running and ok and tstate != "needs_sign_in":
+                props["test"] = {
+                    "label": _("Test again"),
+                    "action": test_action,
+                    "enabled": True,
+                }
+            props["confirm"] = {
+                "label": _("Continue to Save"),
+                "action": next_action,
+                "enabled": ok,
+            }
+    else:
+        props["content"] = _step_save(tree, state, tokens, inputs.rich)
+        props["back"] = {"label": _("Back"), "action": back_action}
+        props["confirm"] = {
             "label": _("Update {name}", name=str(duplicate["title"]))
             if duplicate.get("title")
             else _("Save site"),
@@ -396,58 +1035,12 @@ def add_dialog(
                 {"token": tokens.mint(SAVE_ENDPOINT, ADD_SUBJECT), "values": bound(ADD)},
             ),
             "enabled": ok,
-        },
-        "status": _status(state),
-    }
-    if testing:
-        facts = [
-            tree.fact(f"add-fact-{index}", label, value)
-            for index, (label, value) in enumerate(_facts(state.add.get("facts")))
-        ]
-        body = facts + (_save_fields(tree, state, inputs.rich) if ok else [])
-        props["content"] = tree.column("add-test", body)
-        props["rail"] = {"steps": steps, "step": 3 if ok else 2}
-        props["cancel"] = {
-            "label": _("Back"),
-            "action": event(BACK, {"token": tokens.mint(BACK, ADD_SUBJECT), "values": bound(ADD)}),
         }
-    else:
-        current = _draft(state)
-        step = 1 if current.get("site") else 0
-        props["tabs"] = [
-            {
-                "id": CATALOG_TAB,
-                "title": _("Catalog"),
-                "icon": _TAB_ICONS[CATALOG_TAB],
-                "child": _catalog_tab(tree, state, forms, tokens, inputs),
-            },
-            {
-                "id": SAVED_TAB,
-                "title": _("Saved"),
-                "icon": _TAB_ICONS[SAVED_TAB],
-                "child": saved_tab(
-                    tree,
-                    inputs.saved,
-                    rich=inputs.rich,
-                    value=bound(f"{ADD}/saved"),
-                    on_pick=_pick_action(tokens, "saved"),
-                    error=state.errors.get(ADD_DIALOG, {}).get("add.saved"),
-                ),
-            },
-            {
-                "id": OWN_TAB,
-                "title": _("Your own"),
-                "icon": _TAB_ICONS[OWN_TAB],
-                "child": _own_tab(tree, state, forms, tokens),
-            },
-        ]
-        props["activeTab"] = bound(f"{ADD}/tab")
-        props["rail"] = {"steps": steps, "step": step, "tabs": [CATALOG_TAB]}
-        props["cancel"] = {"label": _("Cancel")}
+
     return tree.add(
         "add-dialog",
         DIALOG,
-        title=_("Add site"),
+        title=title,
         open=bound("/dialogs/add"),
         trigger=trigger,
         width="wide",

@@ -19,12 +19,11 @@ import os
 import secrets
 import signal
 import ssl
-import subprocess
-import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
+from clio_relay import processes
 from clio_relay.adapters.base import ShutsDown
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
@@ -41,11 +40,6 @@ _JOB_KINDS = ("run", "serve", "install")
 _SELF_EXIT_DELAY_S = 1.0
 _HTTP_STOP_TIMEOUT_S = 5.0
 STOP_ROUTE = "/relay/stop"
-_QUERY_LIMITED_INFORMATION = 0x1000
-_ERROR_INVALID_PARAMETER = 87
-_STILL_ACTIVE = 259
-
-Probe = Literal["relay", "other", "gone", "unknown"]
 
 
 def servers_dir(paths: RelayPaths) -> Path:
@@ -106,113 +100,9 @@ def register_server(
     return path
 
 
-def _cmdline(pid: int) -> str | None:
-    if sys.platform.startswith("linux"):
-        try:
-            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-        except OSError:
-            return None
-        return raw.replace(b"\0", b" ").decode(errors="replace")
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return result.stdout.strip() or None
-
-
-def probe_windows(pid: int) -> tuple[Probe, str]:
-    """Probe ``pid`` through the process handle; ``tasklist`` hides other identities."""
-    if sys.platform != "win32":
-        return "unknown", "no Windows process API here"
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    handle = kernel32.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        error = ctypes.get_last_error()
-        if error == _ERROR_INVALID_PARAMETER:
-            return "gone", ""
-        return "unknown", (
-            f"process {pid} cannot be opened (Windows error {error}); it may run as another "
-            "user or outside this sandbox, so it cannot be confirmed or stopped from here"
-        )
-    try:
-        code = wintypes.DWORD()
-        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != _STILL_ACTIVE:
-            return "gone", ""
-        size = wintypes.DWORD(32768)
-        buffer = ctypes.create_unicode_buffer(size.value)
-        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return "unknown", (
-                f"process {pid} is running, but its program cannot be read "
-                f"(Windows error {ctypes.get_last_error()})"
-            )
-        image = Path(buffer.value).name.lower()
-    finally:
-        kernel32.CloseHandle(handle)
-    if any(name in image for name in ("python", "clio-relay", "clio_relay")):
-        return "relay", ""
-    return "other", ""
-
-
-def _probe(pid: int, word: str) -> tuple[Probe, str]:
-    """Whether ``pid`` is relay running ``word``, another program, gone, or unknown, and why.
-
-    Windows shows only the program's image, so ``word`` is not checked there.
-    """
-    if os.name == "nt":
-        return probe_windows(pid)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return "gone", ""
-    except PermissionError:
-        return "unknown", (
-            f"process {pid} belongs to another user; it cannot be confirmed or stopped from here"
-        )
-    except OSError as exc:
-        return "unknown", f"process {pid} cannot be checked: {exc}"
-    line = _cmdline(pid)
-    if line is None:
-        return "unknown", f"process {pid} is running, but its command line cannot be read"
-    if ("clio-relay" in line or "clio_relay" in line) and word in line:
-        return "relay", ""
-    return "other", ""
-
-
-def _terminate(pid: int) -> str | None:
-    """Stop ``pid``; return why it could not be stopped, or None once it is stopped."""
-    if os.name == "nt":
-        try:
-            result = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except OSError as exc:
-            return f"taskkill could not run: {exc}"
-        if result.returncode == 0 or _probe(pid, "")[0] == "gone":
-            return None
-        output = (result.stderr or result.stdout).strip()
-        return f"taskkill exited {result.returncode}: {output or 'no output'}"
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return None
-    except OSError as exc:
-        return f"SIGTERM failed: {exc}"
-    return None
+def _relay(word: str) -> Callable[[str], bool]:
+    """Judge a command line: relay's own process, running ``word``."""
+    return lambda line: ("clio-relay" in line or "clio_relay" in line) and word in line
 
 
 async def _http_stop(record: dict[str, Any]) -> str | None:
@@ -272,7 +162,7 @@ async def _stop_record(
     if pid is None:
         keep("the record names no process id")
         return None
-    state, reason = _probe(pid, word)
+    state, reason = await asyncio.to_thread(processes.terminate, pid, _relay(word))
     if state == "unknown":
         failed = None if remote is None else await remote()
         if remote is None or failed is not None:
@@ -281,14 +171,12 @@ async def _stop_record(
         with contextlib.suppress(OSError):
             record.unlink()
         return {**stop, "pid": pid, "detail": f"{stop['detail']}, stopped through its stop route"}
-    if state == "relay":
-        failed = _terminate(pid)
-        if failed is not None:
-            keep(failed)
-            return None
+    if state == "failed":
+        keep(reason)
+        return None
     with contextlib.suppress(OSError):
         record.unlink()
-    return {**stop, "pid": pid} if state == "relay" else None
+    return {**stop, "pid": pid} if state == "stopped" else None
 
 
 def _read_pid(path: Path) -> int | None:
@@ -500,6 +388,11 @@ async def shutdown(
         mine: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         try:
+            closed_streams = await service.streams.close_site(entry.id)
+            for _ in range(closed_streams):
+                mine.append(
+                    {"site": entry.id, "kind": "message_stream", "detail": "message stream"}
+                )
             await asyncio.wait_for(_site(service, entry, mine, errors, spare), timeout_s)
         except TimeoutError:
             errors.append(

@@ -38,6 +38,9 @@ class Rendezvous(BaseModel):
     protocol: FrpProtocol = "tcp"
     token_file: str | None = Field(default=None, description="File holding the frp token")
     token_env: str | None = Field(default=None, description="Environment variable with the token")
+    token_store_key: str | None = Field(
+        default=None, description="Key in relay's secret store holding the rendezvous token"
+    )
     ca_file: str | None = Field(
         default=None,
         description="CA bundle for a wss server. Without it the system roots verify it",
@@ -73,8 +76,8 @@ class Rendezvous(BaseModel):
 
     @model_validator(mode="after")
     def _token_source(self) -> Rendezvous:
-        if self.token_file is None and self.token_env is None:
-            raise ValueError("give token_file or token_env")
+        if self.token_file is None and self.token_env is None and self.token_store_key is None:
+            raise ValueError("give token_file, token_env, or token_store_key")
         return self
 
     def token(self) -> str:
@@ -83,6 +86,12 @@ class Rendezvous(BaseModel):
             value = os.environ.get(self.token_env)
             if value:
                 return value.strip()
+        if self.token_store_key:
+            from clio_relay import identity
+
+            stored = identity.shared().context.store.get_text(self.token_store_key)
+            if stored and stored.strip():
+                return stored.strip()
         if self.token_file:
             path = Path(os.path.expanduser(self.token_file))
             try:

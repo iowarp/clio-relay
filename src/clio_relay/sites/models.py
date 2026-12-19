@@ -60,6 +60,13 @@ class SiteEntry(BaseModel):
     address: str | None = None
     adapter: str = Field(min_length=1, description="The adapter in use")
     identity: str | None = None
+    identity_profile: str | None = Field(
+        default=None,
+        description=(
+            "Optional credential profile name resolved after site-specific "
+            "and before shared sign-ins"
+        ),
+    )
     config: dict[str, Any] = Field(default_factory=dict[str, Any])
     alternatives: dict[str, dict[str, Any]] = Field(
         default_factory=dict[str, dict[str, Any]],
@@ -75,6 +82,18 @@ class SiteEntry(BaseModel):
     serve: dict[str, Any] = Field(
         default_factory=dict[str, Any],
         description="Service settings for this site, validated by the serve hook",
+    )
+    clio_python: str | None = Field(
+        default=None,
+        description="Path to the Python interpreter running clio-agent on the site",
+    )
+    vault_dir: str | None = Field(
+        default=None,
+        description="Path to the site's CLIO token vault directory",
+    )
+    vault_store: Literal["auto", "files", "os"] = Field(
+        default="auto",
+        description="Site vault store preference: auto, files, or os",
     )
 
     @property

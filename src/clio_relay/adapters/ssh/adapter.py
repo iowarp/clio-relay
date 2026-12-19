@@ -10,7 +10,9 @@ node. No ``ssh`` process is kept between calls unless the site needs a sign-in.
 from __future__ import annotations
 
 import importlib
+import shlex
 import time
+from collections.abc import Sequence
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel
@@ -21,6 +23,8 @@ from clio_relay.adapters.base import (
     Reach,
     SignInNeed,
     SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
     Verb,
 )
 from clio_relay.adapters.ssh import hosts as ssh_hosts
@@ -40,6 +44,7 @@ from clio_relay.jobs.spec import JobSpec, ServiceSpec
 from clio_relay.quoting import quoted
 from clio_relay.site.jobs import SiteJobs
 from clio_relay.site.settings import SiteSettings
+from clio_relay.site.vault import run_site_vault
 from clio_relay.site_prune import (
     jobs_script,
     parse_live,
@@ -47,6 +52,9 @@ from clio_relay.site_prune import (
     prune_script,
     site_keeps,
 )
+from clio_relay.streams.channel import MessageStream, PipeMessageStream
+from clio_relay.streams.scoping import site_stream_scope
+from clio_relay.streams.site_socket import parse_ready_line, remote_bridge_command
 
 _ASKPASS_RETRY_S = 300.0
 # When each site's askpass program last failed to sign in, and why, by site and program.
@@ -71,7 +79,9 @@ class SshAdapter(BaseAdapter[SshConfig]):
 
     name: ClassVar[str] = "ssh"
     Config: ClassVar[type[BaseModel]] = SshConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "serve"})
+    implements: ClassVar[frozenset[Verb]] = frozenset(
+        {"describe", "run", "exec", "files", "serve", "vault"}
+    )
     runs_packages: ClassVar[bool] = True
     reads_service_runtimes: ClassVar[bool] = True
     clean_over_connection: ClassVar[bool] = True
@@ -197,6 +207,11 @@ class SshAdapter(BaseAdapter[SshConfig]):
     ) -> JobHandle:
         return await self.site.install(spec, operation_id=operation_id, answers=answers)
 
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        return await self.site.plan_install(spec, operation_id=operation_id, answers=answers)
+
     async def jarvis_home(self) -> str:
         return self.config.remote_dir
 
@@ -235,6 +250,88 @@ class SshAdapter(BaseAdapter[SshConfig]):
                 verb="serve",
             ) from exc
         return cast(Endpoint, await serve_module.start_for(self, spec, operation_id=operation_id))
+
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials over SSH."""
+        return await run_site_vault(
+            self.transport,
+            op,
+            site_id=self.context.site_id,
+            title=self.context.title,
+            timeout_s=self.config.command_timeout_s,
+            bundle=bundle,
+            delegation_id=delegation_id,
+            clio_python=clio_python,
+            vault_dir=vault_dir,
+            vault_store=vault_store,
+        )
+
+    # stream
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional NDJSON message stream over this site's held SSH link.
+
+        When ``command`` is omitted, starts relay's stdlib-only ``0600``
+        ``SO_PEERCRED`` Unix domain socket bridge on the site and populates
+        ``stream.remote_socket_path``. When ``command`` is given, attaches
+        directly to that command's stdin/stdout NDJSON framing.
+        """
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        if command is not None:
+            if not command:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "open_stream command must not be empty",
+                    site=self.context.site_id,
+                )
+            remote_cmd = " ".join(shlex.quote(arg) for arg in command)
+            channel = await self.transport.open_stream_channel(
+                remote_cmd, wait_ready=None, timeout_s=timeout_s
+            )
+            return PipeMessageStream(
+                scope,
+                read_line=channel.read_line,
+                write_bytes=channel.write,
+                is_alive=channel.alive,
+                on_close=channel.close,
+                remote_socket_path=None,
+                stderr_tail=channel.stderr_tail,
+            )
+
+        from clio_relay.streams.wire import HEARTBEAT_INTERVAL_S, HEARTBEAT_TIMEOUT_S
+
+        bridge_cmd = remote_bridge_command(
+            scope, socket_path=socket_path, heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S
+        )
+        channel = await self.transport.open_stream_channel(
+            bridge_cmd, wait_ready=parse_ready_line, timeout_s=timeout_s
+        )
+        return PipeMessageStream(
+            scope,
+            read_line=channel.read_line,
+            write_bytes=channel.write,
+            is_alive=channel.alive,
+            on_close=channel.close,
+            remote_socket_path=channel.ready_value,
+            stderr_tail=channel.stderr_tail,
+            heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+            heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
+        )
 
     # sign-in
 

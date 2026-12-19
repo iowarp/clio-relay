@@ -8,6 +8,8 @@ from clio_relay.adapters.base import (
     EmptyConfig,
     SignInNeed,
     SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
     Verb,
     not_implemented,
 )
@@ -20,6 +22,8 @@ __all__ = [
     "EmptyConfig",
     "SignInNeed",
     "SiteInfo",
+    "VaultOp",
+    "VaultStoreChoice",
     "Verb",
     "not_implemented",
 ]

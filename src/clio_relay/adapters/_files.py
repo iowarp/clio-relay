@@ -8,8 +8,10 @@ import hashlib
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from clio_relay.jobs.content import ContentStore
 from clio_relay.jobs.file_rules import (
@@ -22,6 +24,7 @@ from clio_relay.jobs.file_rules import (
 )
 from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.site.remote_fetch import pull_local
 
 
 def _entry(path: Path, shown: str) -> FileEntry:
@@ -153,6 +156,29 @@ class LocalFileAccess:
                 return hashlib.file_digest(handle, "sha256").hexdigest()
 
         return await asyncio.to_thread(_sum)
+
+    async def pull_remote(
+        self,
+        *,
+        url: str,
+        path: str,
+        overwrite: bool,
+        auth_header: str | None = None,
+        auth_host: str | None = None,
+        grant_alive: Callable[[], bool] | None = None,
+        grant_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Pull ``url`` directly into ``path`` under this site's root."""
+        return await pull_local(
+            self.root,
+            url=url,
+            path=path,
+            overwrite=overwrite,
+            auth_header=auth_header,
+            auth_host=auth_host,
+            grant_alive=grant_alive,
+            grant_provider=grant_provider,
+        )
 
     def _exists_refusal(self, path: str) -> Refusal:
         return Refusal(

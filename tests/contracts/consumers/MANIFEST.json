@@ -1,0 +1,22 @@
+{
+  "ref": "develop",
+  "py_suffix": ".txt",
+  "consumers": {
+    "iowarp/clio-agent-marketplace": {
+      "commit": "89908dc42c0ba8f4548b7498300e102404fc7785",
+      "files": {
+        "plugins/clio-relay/mcp.json": "6d287561531763039fa97d7f43989b27adb58c6f",
+        "plugins/clio-relay/tools.json": "c65ee6004e5b851496d648dc35c2c4e40408e21f"
+      }
+    },
+    "iowarp/clio-agent": {
+      "commit": "a7ebd4e9ff6a0b897f1a732a5a6d56d63b66377f",
+      "files": {
+        "src/clio_agent/gact/protocol/constants.py": "9c416891ee60a4e770ae1636aa8af69c2e5790da",
+        "src/clio_agent/gact/relay_quit.py": "be9f4c99d56acce9a34488d670054836408d7c28",
+        "src/clio_agent/gact/routes/compute.py": "5b856d4e0bb7a630afba5fa53e22aa839ab7e84c",
+        "src/clio_agent/tools/mcp_extension_registry.py": "9aadc1cc910fee085b40ddecc11a71ee9c33dcab"
+      }
+    }
+  }
+}

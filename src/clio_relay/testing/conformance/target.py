@@ -106,6 +106,8 @@ async def call_verb(adapter: BaseAdapter[Any], target: ConformanceTarget, verb: 
         return await adapter.exec(target.echo, timeout_s=10, max_output_bytes=1024)
     if verb == "files":
         return await adapter.files()
+    if verb == "vault":
+        return await adapter.vault("where")
     from clio_relay.jobs.spec import ServicePort, ServiceSpec
 
     spec = ServiceSpec(job=target.ok_job, ports=[ServicePort(name="main", port=8000)])

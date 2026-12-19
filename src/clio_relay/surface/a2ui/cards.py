@@ -11,6 +11,7 @@ from typing import Any
 from clio_relay.surface.a2ui.components import Tree, bound, event, open_url
 from clio_relay.surface.a2ui.editform import edit_draft, edit_form, identity_rows, settings_rows
 from clio_relay.surface.a2ui.forms import Form, form_error, valid_map
+from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.surfaces import (
     ADD_SUBJECT,
     CANCEL,
@@ -103,11 +104,11 @@ def protocol_options(forms: dict[str, Form], first: str = "") -> list[dict[str, 
 def _defaults_section(
     tree: Tree, views: list[SiteView], state: TabState, forms: dict[str, Form], tokens: ActionTokens
 ) -> str:
-    title = tree.text("defaults-title", "Defaults for new sites", "h4")
+    title = tree.text("defaults-title", _("Defaults for new sites"), "h4")
     protocol = tree.add(
         "defaults-protocol",
         "ChoicePicker",
-        label="Protocol",
+        label=_("Protocol"),
         options=protocol_options(forms),
         value=bound("/defaults/protocol"),
         variant="mutuallyExclusive",
@@ -116,18 +117,18 @@ def _defaults_section(
     security = tree.add(
         "defaults-security",
         "ChoicePicker",
-        label="Security",
-        options=[{"label": label, "value": value} for value, (label, _) in SECURITY.items()],
+        label=_("Security"),
+        options=[{"label": _(label), "value": value} for value, (label, _desc) in SECURITY.items()],
         value=bound("/defaults/security"),
         variant="mutuallyExclusive",
         displayStyle="chips",
     )
-    help_text = tree.text("defaults-security-help", SECURITY_HELP, "caption")
+    help_text = tree.text("defaults-security-help", _(SECURITY_HELP), "caption")
     used = [view.site.spend.ask for view in views] + [spend_ask(state.default("spend"))]
     spend = tree.add(
         "defaults-spend",
         "ChoicePicker",
-        label="Spending",
+        label=_("Spending"),
         options=[
             {"label": option["label"], "value": option["value"]} for option in spend_options(used)
         ],
@@ -135,10 +136,10 @@ def _defaults_section(
         variant="mutuallyExclusive",
         displayStyle="chips",
     )
-    spend_help = tree.text("defaults-spend-help", SPEND_HELP, "caption")
+    spend_help = tree.text("defaults-spend-help", _(SPEND_HELP), "caption")
     save = tree.button(
         "defaults-save",
-        "Save defaults",
+        _("Save defaults"),
         event(
             SET_VALUE,
             {"token": tokens.mint(SET_VALUE, DEFAULTS_SUBJECT), "values": bound("/defaults")},

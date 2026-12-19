@@ -11,8 +11,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
+from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from clio_relay import (
@@ -24,7 +27,13 @@ from clio_relay import (
     site_outputs,
 )
 from clio_relay.adapters import registry
-from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteAdded, Verb
+from clio_relay.adapters.base import (
+    AdapterContext,
+    BaseAdapter,
+    SiteAdded,
+    VaultOp,
+    Verb,
+)
 from clio_relay.adapters.hooks import (
     Ask,
     AskProvider,
@@ -67,6 +76,8 @@ from clio_relay.packages import (
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
+from clio_relay.streams.bridge import WebSocketUpstreamBridge
+from clio_relay.streams.channel import MessageStream, StreamRegistry
 from clio_relay.surface import (
     callers,
     describing,
@@ -79,6 +90,7 @@ from clio_relay.surface import (
     queue_switch,
     same_run,
     steps_view,
+    submitted_jobs,
 )
 from clio_relay.surface import confirm as confirm_card
 from clio_relay.surface import plan_card as job_plan
@@ -124,6 +136,20 @@ def _job_name(adapter: BaseAdapter[Any], operation_id: str) -> str | None:
     return name if isinstance(name, str) else None
 
 
+async def _sign_in_needed(adapter: BaseAdapter[Any]) -> object | None:
+    """``adapter``'s sign-in, or a stand-in while relay reconnects the site by itself.
+
+    A site relay is bringing back needs no sign-in yet, nor is it signed in: a sign-in
+    ask on it stays pending until it answers or only a person can bring it back.
+    """
+    try:
+        return await adapter.sign_in_needed()
+    except Refusal as refusal:
+        if refusal.data.get("reconnecting"):
+            return refusal
+        raise
+
+
 class RelayService:
     """One relay host's view of its sites and operations."""
 
@@ -155,12 +181,14 @@ class RelayService:
         self.ask_provider = cast(AskProvider, hook_factory("asks", StubAskProvider)(context))
         self.guard = cast(GuardHook, hook_factory("guard", DefaultGuard)(context))
         self.serve_hook = cast(ServeHook, hook_factory("serve", StubServe)(context))
-        self._adapters: dict[tuple[str, str, str, str], BaseAdapter[Any]] = {}
+        self._adapters: dict[tuple[str, str, str, str, str], BaseAdapter[Any]] = {}
+        self.streams = StreamRegistry()
         self.offered_plans: dict[tuple[str, str], dict[str, Any]] = {}
         """Commands relay offered in ``describe``, by site and argv digest (:mod:`exec_plan`)."""
 
     async def close(self) -> None:
-        """Release the hooks."""
+        """Release active message streams and hooks."""
+        await self.streams.close_all()
         await self.ask_provider.close()
         await self.serve_hook.close()
         self.lease.release()
@@ -177,7 +205,7 @@ class RelayService:
         return site_outputs.instance_outputs_dir(self.paths.state_dir)
 
     def _build(self, site: SiteEntry, name: str, config: dict[str, Any]) -> BaseAdapter[Any]:
-        key = (site.id, site.title, name, canonical_digest(config))
+        key = (site.id, site.title, site.identity_profile or "", name, canonical_digest(config))
         adapter = self._adapters.get(key)
         if adapter is None:
             context = AdapterContext(
@@ -186,6 +214,7 @@ class RelayService:
                 self.content,
                 site.title,
                 outputs_dir=self.outputs_dir,
+                identity_profile=site.identity_profile,
             )
             adapter = registry.build(name, config, context)
             self._adapters[key] = adapter
@@ -216,6 +245,112 @@ class RelayService:
             site=site.id,
             adapter=name,
         )
+
+    async def open_stream(
+        self,
+        site_id: str,
+        *,
+        adapter: str | None = None,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional message stream over ``site_id``'s active relay link.
+
+        Uses the uniform :meth:`BaseAdapter.open_stream` contract across adapters.
+        When ``adapter`` is omitted, tries the site's configured adapters in order,
+        advancing only past adapters that explicitly refuse with
+        ``verb_not_implemented`` (never falling back on link or sign-in errors).
+        """
+        site = self.site(site_id)
+        if adapter is not None:
+            chosen = self.adapter_named(site, adapter)
+            stream = await chosen.open_stream(
+                socket_path=socket_path,
+                command=command,
+                timeout_s=timeout_s,
+            )
+            self.streams.register(stream)
+            return stream
+
+        first_refusal: Refusal | None = None
+        for name, config in [(site.adapter, site.config), *site.alternatives.items()]:
+            try:
+                candidate = self._build(site, name, config)
+            except Refusal as exc:
+                if first_refusal is None:
+                    first_refusal = exc
+                continue
+            try:
+                stream = await candidate.open_stream(
+                    socket_path=socket_path,
+                    command=command,
+                    timeout_s=timeout_s,
+                )
+            except Refusal as exc:
+                if exc.reason == RefusalReason.VERB_NOT_IMPLEMENTED:
+                    if first_refusal is None:
+                        first_refusal = exc
+                    continue
+                raise
+            self.streams.register(stream)
+            return stream
+
+        if first_refusal is not None:
+            raise first_refusal
+        raise Refusal(
+            RefusalReason.ADAPTER_UNAVAILABLE,
+            f"{site.id!r} has no adapter configured for message streams",
+            site=site.id,
+        )
+
+    async def bridge_stream(
+        self,
+        site_id: str,
+        *,
+        upstream_url: str,
+        bearer_token: str | None = None,
+        adapter: str | None = None,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> WebSocketUpstreamBridge:
+        """Open a site stream and attach it to a workstation WebSocket upstream."""
+        import urllib.parse
+
+        parsed = urllib.parse.urlsplit(upstream_url)
+        query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if not any(key == "target_site" for key, _ in query):
+            query.append(("target_site", site_id))
+        target_url = urllib.parse.urlunsplit(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                urllib.parse.urlencode(query),
+                parsed.fragment,
+            )
+        )
+        stream = await self.open_stream(
+            site_id,
+            adapter=adapter,
+            socket_path=socket_path,
+            command=command,
+            timeout_s=timeout_s,
+        )
+        bridge = WebSocketUpstreamBridge(
+            stream,
+            upstream_url=target_url,
+            bearer_token=bearer_token,
+            connect_timeout_s=timeout_s,
+        )
+        try:
+            await bridge.connect_upstream()
+            bridge.start()
+        except Exception:
+            await stream.close()
+            raise
+        return bridge
 
     async def site_added(self, site_id: str) -> dict[str, Any]:
         """Let each adapter that implements ``SiteAdded`` set up a saved site.
@@ -269,8 +404,14 @@ class RelayService:
         changes: dict[str, Any] = {}
         if attributes.queue_name is None and site.defaults.queue is not None:
             changes["queue_name"] = site.defaults.queue
-        if attributes.account is None and site.defaults.account is not None:
-            changes["account"] = site.defaults.account
+        if attributes.account is None:
+            fallback_account = site.defaults.account
+            if fallback_account is None:
+                raw_account = site.config.get("account")
+                if isinstance(raw_account, str) and raw_account.strip():
+                    fallback_account = raw_account.strip()
+            if fallback_account is not None:
+                changes["account"] = fallback_account
         if attributes.duration is None and site.defaults.duration is not None:
             changes["duration"] = site.defaults.duration
         if not changes:
@@ -546,12 +687,12 @@ class RelayService:
     async def _signed_in(self, ask: Ask, record: OperationRecord) -> bool:
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is None:
+        if await _sign_in_needed(adapter) is None:
             return True
         if not await self.ask_provider.satisfied(ask):
             return False
         await adapter.sign_in_done(ask.answer or {})
-        return await adapter.sign_in_needed() is None
+        return await _sign_in_needed(adapter) is None
 
     async def _signed_in_elsewhere(self, ask: Ask, record: OperationRecord) -> bool:
         """Close a pending sign-in ask the person finished outside relay's page.
@@ -561,7 +702,7 @@ class RelayService:
         """
         site = self.site(record.site)
         adapter = self.adapter_named(site, record.adapter)
-        if await adapter.sign_in_needed() is not None:
+        if await _sign_in_needed(adapter) is not None:
             return False
         with self.asks.locked(ask.ask_id):
             stored = self.asks.get(ask.ask_id)
@@ -867,7 +1008,7 @@ class RelayService:
         except Exception as exc:
             # One failed look is not the job's end; it stays open and says why.
             logger.warning("observing %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, exc, "job")
+            return self.observation_failed(operation_id, exc, "job", adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status)
         return await queue_switch.consider(self, operation_id, adapter, handle, "job")
@@ -906,19 +1047,28 @@ class RelayService:
             ):
                 return self.finish(operation_id, OperationState.FAILED, refusal)
             logger.warning("observing service %s: %s", operation_id, refusal.message)
-            return self.observation_failed(operation_id, refusal)
+            return self.observation_failed(operation_id, refusal, adapter=adapter)
         except Exception as exc:
             # One failed look is not the service's end; it stays open and says why.
             logger.warning("observing service %s", operation_id, exc_info=True)
-            return self.observation_failed(operation_id, exc)
+            return self.observation_failed(operation_id, exc, adapter=adapter)
         status = await with_package_progress(adapter, record, status)
         record = await self._apply(operation_id, adapter, status, endpoint)
         return await queue_switch.consider(self, operation_id, adapter, record.handle, "job")
 
     def observation_failed(
-        self, operation_id: str, error: Exception | str, what: str = "service"
+        self,
+        operation_id: str,
+        error: Exception | str,
+        what: str = "service",
+        *,
+        adapter: object = None,
     ) -> OperationRecord:
-        """Record a failed look: the job stays as relay last saw it, marked last known."""
+        """Record a failed look: the job stays as relay last saw it, marked last known.
+
+        The site's link is recorded as it stands now, so the card never shows a link
+        an earlier look saw up.
+        """
         reason, why = last_known.failure(error)
         with self.operations.locked(operation_id):
             record = self.operation(operation_id)
@@ -929,6 +1079,7 @@ class RelayService:
                 result.setdefault(OBSERVATION_FAILING_SINCE, result[last_known.FAILED_AT])
                 result[last_known.REASON] = reason
                 result[last_known.WHY] = why
+                last_known.keep_site_link(result, adapter, error)
                 record.result = result
                 self.operations.put(operation_id, record)
             return record
@@ -1001,9 +1152,10 @@ class RelayService:
             status = marked_status(record, status)
             record.outputs = status.outputs
             result["observed_at"] = status.observed_at.isoformat()
-            result["native_state"] = status.native_state
+            status.put_states(result)
             for key in last_known.KEYS:
                 result.pop(key, None)
+            last_known.keep_site_link(result, adapter)
             if status.progress is not None:
                 result["progress"] = status.progress.model_dump(mode="json")
             if status.control is not None:
@@ -1085,6 +1237,7 @@ class RelayService:
             adapter = self.adapter_named(self.site(record.site), record.adapter)
             status = await adapter.cancel(install)
             if status.state.final:
+                submitted_jobs.keep_end(self, operation_id, install, status)
                 return self.finish(operation_id, OperationState.CANCELLED, None)
             return await installing.refresh_install(self, operation_id, adapter, install)
         if not started:
@@ -1204,6 +1357,102 @@ class RelayService:
         if skipped:
             shown["skipped"] = [item.model_dump() for item in skipped]
         return shown
+
+    async def vault(
+        self,
+        site: str,
+        op: VaultOp,
+        *,
+        handoff_path: str | None = None,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials.
+
+        This is relay's own operation carrying no agent-written command, so the
+        guard is not consulted. For ``receive``, ``handoff_path`` is read and
+        deleted in a ``finally`` block before invoking the adapter.
+        """
+        payload: bytes | None = bundle
+        if op == "receive":
+            if payload is None:
+                if not handoff_path:
+                    raise Refusal(
+                        RefusalReason.INVALID_ARGUMENTS,
+                        "vault receive requires handoff_path or bundle",
+                        site=site,
+                    )
+                handoff = Path(handoff_path)
+                try:
+                    payload = handoff.read_bytes()
+                except FileNotFoundError as exc:
+                    raise Refusal(
+                        RefusalReason.PATH_NOT_FOUND,
+                        f"handoff file not found: {handoff_path}",
+                        site=site,
+                    ) from exc
+                except OSError as exc:
+                    raise Refusal(
+                        RefusalReason.INVALID_ARGUMENTS,
+                        f"could not read handoff file: {exc.strerror or 'os error'}",
+                        site=site,
+                    ) from exc
+                finally:
+                    with contextlib.suppress(OSError):
+                        handoff.unlink(missing_ok=True)
+            try:
+                parsed: object = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "vault bundle must be valid UTF-8 JSON",
+                    site=site,
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "vault bundle must be a JSON object",
+                    site=site,
+                )
+        entry = self.site(site)
+        name, config, _ = self.route(entry, "vault")
+        adapter = self._build(entry, name, config)
+        sign_in = await _sign_in_needed(adapter)
+        if sign_in is not None:
+            raise Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                str(getattr(sign_in, "message", f"sign in to {entry.title}")),
+                site=entry.id,
+                provider=getattr(sign_in, "provider", None),
+            )
+        result = await adapter.vault(
+            op,
+            bundle=payload,
+            delegation_id=delegation_id,
+            clio_python=entry.clio_python,
+            vault_dir=entry.vault_dir,
+            vault_store=entry.vault_store,
+        )
+        if op == "where":
+            updates: dict[str, Any] = {}
+            discovered_py = result.get("clio_python")
+            if (
+                entry.clio_python is None
+                and isinstance(discovered_py, str)
+                and discovered_py.strip()
+            ):
+                updates["clio_python"] = discovered_py.strip()
+            discovered_dir = result.get("vault_dir")
+            if (
+                entry.vault_dir is None
+                and isinstance(discovered_dir, str)
+                and discovered_dir.strip()
+            ):
+                updates["vault_dir"] = discovered_dir.strip()
+            if updates:
+                with contextlib.suppress(Refusal):
+                    self.sites.edit(entry.id, updates)
+        return result
 
     # views
 

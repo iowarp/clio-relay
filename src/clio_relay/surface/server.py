@@ -50,6 +50,7 @@ from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.streams.routes import mount_stream_routes
 from clio_relay.surface import (
     callers,
     confirm,
@@ -289,9 +290,9 @@ class RelayTasksExtension(ServerExtension):
             logger.exception("refreshing task %s", params.task_id)
             record = self._record(params.task_id)
         from clio_relay.surface.a2ui import i18n
-        from clio_relay.surface.a2ui.protocol import request_locale
+        from clio_relay.surface.a2ui.protocol import meta_locale
 
-        spoken = i18n.use(request_locale(ctx))
+        spoken = i18n.use(meta_locale(ctx.meta))
         try:
             return await self.task_result(record, reads_meta=request_reads_ask_meta(ctx))
         finally:
@@ -784,6 +785,47 @@ class RelayServer:
                 structured_content=stopped,
             )
 
+        @server.tool(
+            name="vault",
+            title="Deliver and inspect site vault credentials",
+            annotations=_CHANGE,
+        )
+        async def vault(  # pyright: ignore[reportUnusedFunction]
+            site: Annotated[str, Field(description="The site id")],
+            op: Annotated[
+                Literal["where", "receive", "release", "list"],
+                Field(description="Vault operation: where, receive, release, or list"),
+            ],
+            handoff_path: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "Path to the one-shot bundle handoff file for receive; "
+                        "read and deleted before delivery"
+                    )
+                ),
+            ] = None,
+            delegation_id: Annotated[
+                str | None,
+                Field(description="Delegation id to release for release"),
+            ] = None,
+        ) -> ToolResult:
+            """Deliver, inspect, list, or release delegated credentials in a site's
+            CLIO token vault."""
+            try:
+                answered = await relay.service.vault(
+                    site,
+                    op,
+                    handoff_path=handoff_path,
+                    delegation_id=delegation_id,
+                )
+            except Refusal as refusal:
+                return refusal_result(refusal)
+            return ToolResult(
+                content=[mcp_types.TextContent(type="text", text=_text(answered))],
+                structured_content=answered,
+            )
+
         server.add_extension(self.tasks)
         server.add_provider(self.skills)
         self.changes.install(server)
@@ -837,6 +879,9 @@ def create_server(
         auth = RelayBearer(token, base_url=base_url)
         allow_chunk_bodies()
     server = RelayServer(service).build(auth=auth)
-    if transport == "http" and isinstance(service.ask_provider, MountsPages):
-        service.ask_provider.mount(server)
+    if transport == "http":
+        assert token is not None
+        mount_stream_routes(server, service, bearer_token=token)
+        if isinstance(service.ask_provider, MountsPages):
+            service.ask_provider.mount(server)
     return server

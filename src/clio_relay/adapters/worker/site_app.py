@@ -8,6 +8,8 @@ challenge needs the bearer token and the session headers that placement fixed.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import os
 from collections.abc import Callable
@@ -15,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Final
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 import clio_relay
 from clio_relay.adapters.worker.link import WORKER_PROTOCOL, relay_code
@@ -117,4 +119,104 @@ def site_app(settings: SiteSettings) -> FastAPI:
         SiteContext(cluster=settings.cluster, state_dir=settings.state_dir),
         auth_dependency=auth,
     )
+
+    @app.websocket("/adapter/stream")
+    async def adapter_stream(websocket: WebSocket) -> None:  # pyright: ignore[reportUnusedFunction]
+        from clio_relay.streams.errors import StreamProtocolError
+        from clio_relay.streams.routes import STREAM_SOCKET_HEADER
+        from clio_relay.streams.scoping import SiteStreamScope
+        from clio_relay.streams.site_socket import SiteSocketMux, resolve_site_socket_path
+        from clio_relay.streams.wire import (
+            HEARTBEAT_PONG_JSON,
+            HEARTBEAT_TIMEOUT_S,
+            MessageFrame,
+            decode_frame,
+            heartbeat_kind,
+        )
+
+        auth_header = websocket.headers.get("authorization") or ""
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(
+            token.encode("utf-8"), settings.api_token.encode("utf-8")
+        ):
+            await websocket.close(code=4401, reason="not authorized")
+            return
+        if (
+            websocket.headers.get(OWNER_SESSION_ID_HEADER.lower()) != settings.session_id
+            or websocket.headers.get(SESSION_GENERATION_ID_HEADER.lower()) != settings.generation_id
+        ):
+            await websocket.close(code=4409, reason="not this worker's session")
+            return
+
+        scope_key = (websocket.query_params.get("scope_key") or settings.session_id[:12]).strip()
+        explicit_socket = websocket.query_params.get("socket_path") or None
+        raw_hb = websocket.query_params.get("heartbeat_timeout_s")
+        try:
+            heartbeat_timeout_s = float(raw_hb) if raw_hb is not None else HEARTBEAT_TIMEOUT_S
+        except ValueError:
+            heartbeat_timeout_s = HEARTBEAT_TIMEOUT_S
+        scope = SiteStreamScope(
+            home_scope=settings.owner_home or "worker",
+            site_id=settings.cluster,
+            adapter="worker",
+            scope_key=scope_key,
+        )
+        target_path = resolve_site_socket_path(scope, explicit_socket)
+        ws_lock = asyncio.Lock()
+
+        async def send_ws(text: str) -> None:
+            async with ws_lock:
+                await websocket.send_text(text)
+
+        async def forward_to_workstation(frame: MessageFrame) -> None:
+            try:
+                await send_ws(frame.model_dump_json())
+            except Exception:  # noqa: BLE001 - broken workstation link triggers teardown
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1011, reason="upstream link closed")
+                raise
+
+        mux = SiteSocketMux(
+            target_path,
+            on_upstream=forward_to_workstation,
+            site_id=settings.cluster,
+        )
+        try:
+            bound = await mux.start()
+        except Exception as exc:  # noqa: BLE001 - report socket startup failure cleanly
+            await websocket.close(code=4500, reason=str(exc)[:120])
+            return
+
+        await websocket.accept(
+            headers=[(STREAM_SOCKET_HEADER.encode("ascii"), str(bound).encode("utf-8"))]
+        )
+        try:
+            while True:
+                if heartbeat_timeout_s > 0:
+                    try:
+                        raw = await asyncio.wait_for(
+                            websocket.receive_text(), timeout=heartbeat_timeout_s
+                        )
+                    except TimeoutError:
+                        with contextlib.suppress(Exception):
+                            await websocket.close(code=1001, reason="heartbeat timeout")
+                        break
+                else:
+                    raw = await websocket.receive_text()
+                hb = heartbeat_kind(raw)
+                if hb == "ping":
+                    await send_ws(HEARTBEAT_PONG_JSON)
+                    continue
+                if hb == "pong":
+                    continue
+                frame = decode_frame(raw, site_id=settings.cluster)
+                await mux.deliver(frame)
+        except StreamProtocolError as exc:
+            with contextlib.suppress(Exception):
+                await websocket.close(code=1003, reason=str(exc)[:120])
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            pass
+        finally:
+            await mux.close()
+
     return app

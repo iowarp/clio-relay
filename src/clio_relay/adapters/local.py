@@ -32,13 +32,22 @@ import socket
 import subprocess
 import sys
 import threading
+from collections import deque
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from clio_relay import jarvis_exits, jarvis_plan, jarvis_remote, jarvis_submit, site_outputs
+from clio_relay import (
+    jarvis_exits,
+    jarvis_plan,
+    jarvis_remote,
+    jarvis_submit,
+    processes,
+    site_outputs,
+)
 from clio_relay.adapters._files import LocalFileAccess
 from clio_relay.adapters._process import POSIX, run_bounded
 from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
@@ -172,28 +181,6 @@ _PSIJ_STATES = {
     "FAILED": JobState.FAILED,
     "CANCELED": JobState.CANCELLED,
 }
-
-
-def pid_alive(pid: object) -> bool:
-    """Say whether process ``pid`` still runs (a zombie does not)."""
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if not POSIX:
-        from clio_relay.shutdown import probe_windows  # noqa: PLC0415
-
-        # A process relay cannot open (another user, a sandbox) counts as alive.
-        return probe_windows(pid)[0] != "gone"
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    with contextlib.suppress(OSError):
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        if stat.rsplit(")", 1)[-1].split()[0] == "Z":
-            return False
-    return True
 
 
 class LocalAdapter(BaseAdapter[LocalConfig]):
@@ -436,6 +423,44 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         r, site, w = result, self.context.title, self.config.install_walltime_s
         jarvis_exits.refuse(
             r.exit_code, r.stdout, r.stderr, spec=spec, site=site, install_walltime_s=w
+        )
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        job_dir = self._job_dir(operation_id)
+
+        def _ready() -> None:
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / jarvis_submit.SCRIPT_FILE).write_text(jarvis_submit.SITE_SCRIPT, "utf-8")
+
+        await asyncio.to_thread(_ready)
+        document = self._jarvis_document(spec, job_dir, operation_id)
+        argv = shlex.split(
+            jarvis_submit.install_command(
+                site_outputs.with_outputs(spec, self.config.outputs_dir),
+                operation_id=operation_id,
+                jarvis=self.config.jarvis,
+                answers=answers,
+                pipeline=jarvis_submit.install_pipeline(
+                    document, self.config.install_walltime_s, answers
+                ),
+                home=self._home(),
+                graph=self.config.jarvis_graph,
+                plan=True,
+            )
+        )
+        result = await run_bounded(
+            argv, timeout_s=self.config.submit_timeout_s, max_output_bytes=1 << 20, cwd=job_dir
+        )
+        return jarvis_exits.planned(
+            result.exit_code,
+            result.stdout,
+            result.stderr,
+            spec=spec,
+            site=self.context.title,
+            install_walltime_s=self.config.install_walltime_s,
         )
 
     async def install(
@@ -837,7 +862,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except FileNotFoundError:
-            if pid_alive(handle.data.get("supervisor_pid")):
+            if processes.alive(handle.data.get("supervisor_pid")):
                 return JobStatus(state=JobState.QUEUED, native_state="starting")
             return JobStatus(
                 state=JobState.FAILED,
@@ -852,7 +877,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             job_state = JobState(name)
         except ValueError:
             job_state = JobState.RUNNING
-        if not job_state.final and not pid_alive(state.get("supervisor_pid")):
+        if not job_state.final and not processes.alive(state.get("supervisor_pid")):
             return JobStatus(
                 state=JobState.FAILED,
                 native_state="lost",
@@ -936,6 +961,9 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
 
     @staticmethod
     def _signal_supervised(job_dir: Path) -> None:
+        # On Windows the supervisor sees the cancel file and stops the child's tree itself.
+        if not POSIX:
+            return
         try:
             state: dict[str, Any] = json.loads((job_dir / "state.json").read_text("utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
@@ -944,10 +972,7 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         if not isinstance(child, int):
             return
         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-            if POSIX:
-                os.killpg(child, signal.SIGTERM)
-            else:
-                os.kill(child, signal.SIGTERM)
+            os.killpg(child, signal.SIGTERM)
 
     async def exec(
         self,
@@ -982,3 +1007,91 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             ) from exc
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a local bidirectional NDJSON message stream (subprocess or ``0600`` Unix socket)."""
+        from clio_relay.streams.channel import LocalSocketMessageStream, PipeMessageStream
+        from clio_relay.streams.errors import StreamLinkDownError
+        from clio_relay.streams.scoping import site_stream_scope
+        from clio_relay.streams.site_socket import resolve_site_socket_path
+        from clio_relay.streams.wire import MAX_FRAME_BYTES
+
+        del timeout_s
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        if command is not None:
+            if not command:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "open_stream command must not be empty",
+                    site=self.context.site_id,
+                )
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    limit=MAX_FRAME_BYTES,
+                )
+            except OSError as exc:
+                raise StreamLinkDownError(
+                    f"could not start local stream command {command[0]!r}: {exc}",
+                    site_id=self.context.site_id,
+                ) from exc
+            assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+            stdin_pipe, stdout_pipe, stderr_pipe = proc.stdin, proc.stdout, proc.stderr
+            stderr_lines: deque[str] = deque(maxlen=64)
+
+            async def _drain_stderr() -> None:
+                try:
+                    while True:
+                        raw = await stderr_pipe.readline()
+                        if not raw:
+                            break
+                        stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except (OSError, asyncio.CancelledError):
+                    pass
+
+            stderr_task = asyncio.create_task(_drain_stderr())
+
+            async def _write(data: bytes) -> None:
+                stdin_pipe.write(data)
+                await stdin_pipe.drain()
+
+            async def _close() -> None:
+                with contextlib.suppress(OSError):
+                    stdin_pipe.close()
+                if proc.returncode is None:
+                    with contextlib.suppress(OSError):
+                        proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=3.0)
+                    except TimeoutError:
+                        with contextlib.suppress(OSError):
+                            proc.kill()
+                        with contextlib.suppress(OSError):
+                            await proc.wait()
+                if not stderr_task.done():
+                    stderr_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stderr_task
+
+            return PipeMessageStream(
+                scope,
+                read_line=stdout_pipe.readline,
+                write_bytes=_write,
+                is_alive=lambda: proc.returncode is None,
+                on_close=_close,
+                remote_socket_path=None,
+                stderr_tail=lambda: "\n".join(stderr_lines),
+            )
+
+        target = resolve_site_socket_path(scope, socket_path)
+        stream = LocalSocketMessageStream(scope, target)
+        return await stream.start()

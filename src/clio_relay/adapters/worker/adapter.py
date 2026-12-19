@@ -61,8 +61,16 @@ from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ValidationError
 
 import clio_relay
-from clio_relay import programs
-from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
+from clio_relay import jarvis_batch, jarvis_plan, programs
+from clio_relay.adapters.base import (
+    BaseAdapter,
+    Reach,
+    SignInNeed,
+    SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
+    Verb,
+)
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.adapters.worker import ownership, placement, reconnect, shared
@@ -73,7 +81,6 @@ from clio_relay.adapters.worker.config import (
     WorkerLink,
     WorkerReplacement,
     read_rendezvous_token,
-    rendezvous_token_path,
 )
 from clio_relay.adapters.worker.files import WorkerFileAccess
 from clio_relay.adapters.worker.own_wheel import RelayInstall, relay_install
@@ -101,7 +108,10 @@ from clio_relay.site_prune import (
 )
 
 if TYPE_CHECKING:
+    from filelock import BaseFileLock
+
     from clio_relay.adapters.worker.link import WorkerConnection
+    from clio_relay.links import LinkPath
 
 WORKER_LINK_FILE = "worker-link.json"
 WORKER_KEY_FILE = "worker-key"
@@ -119,6 +129,8 @@ _EXEC_POLL_WAIT_S = 20.0
 _NEXT_SLOT = "next"
 # Installing relay and fetching frpc on the site, through the old worker.
 _REPLACE_S = 900.0
+# How often a relay waiting on another's placement looks whether it finished.
+_PLACEMENT_POLL_S = 0.5
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 # A replacement that failed is not tried again for this long; the calls get the sign-in.
 _REPLACE_RETRY_S = 300.0
@@ -177,7 +189,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     name: ClassVar[str] = "worker"
     Config: ClassVar[type[BaseModel]] = WorkerConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "serve"})
+    implements: ClassVar[frozenset[Verb]] = frozenset(
+        {"describe", "run", "exec", "files", "serve", "vault"}
+    )
     # The site's local adapter hands a package job to jarvis ppl submit.
     runs_packages: ClassVar[bool] = True
     # and reads the port the package bound from JARVIS, so relay forwards that one.
@@ -188,7 +202,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         assert isinstance(config, WorkerConfig)
         host, user = ssh_hosts.destination(config.ssh_profile, config.ssh_config_file)
         # Each link protocol is its own placed worker, so it is its own endpoint.
-        return Reach(host, user, config.link_mode)
+        return Reach(host, user, config.mode())
 
     # --- link state -----------------------------------------------------
 
@@ -253,17 +267,13 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         return self.config.remote_dir or f"~/.local/share/clio-relay/worker/{self._site_key()}"
 
     def _link_rendezvous(self) -> Rendezvous:
-        rendezvous = self.config.rendezvous
+        rendezvous = self.config.link_rendezvous()
         if rendezvous is None:
-            address = os.environ.get("CLIO_RELAY_FRPS_ADDR", "")
-            host, _, port = address.rpartition(":")
-            if not host or not port.isdigit():
-                raise Refusal(
-                    RefusalReason.INVALID_CONFIG,
-                    "this link mode needs a rendezvous server in the site's settings, or switch "
-                    "Link mode to ssh",
-                )
-            rendezvous = Rendezvous(address=host, port=int(port))
+            raise Refusal(
+                RefusalReason.INVALID_CONFIG,
+                "this link mode needs a rendezvous server in the site's settings, or switch "
+                "Link mode to ssh",
+            )
         return rendezvous
 
     def _rendezvous(self) -> tuple[Rendezvous, str]:
@@ -272,7 +282,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if rendezvous.token:
             token = rendezvous.token.strip()
         if not token:
-            token = read_rendezvous_token(self.context.state_dir)
+            token = read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id)
         if not token and rendezvous.token_file:
             token = Path(rendezvous.token_file).expanduser().read_text(encoding="utf-8").strip()
         if not token and rendezvous.token_env:
@@ -357,6 +367,18 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             argv += ["-F", str(Path(self.config.ssh_config_file).expanduser())]
         return [*argv, self.config.ssh_profile]
 
+    def held_link_path(self) -> LinkPath | None:
+        """Return the held link's path as it stands now, asking the site nothing.
+
+        None before the first sign-in, or while this relay holds no link to the worker.
+        """
+        link = self.load_link()
+        if link is None:
+            return None
+        with shared.lock:
+            held = shared.connections.get(self._connection_key(link))
+        return held.path() if held is not None else None
+
     def serve_link(self) -> ServeLink | None:
         """Return the worker link's rendezvous and site frpc, for a service here.
 
@@ -375,10 +397,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             return None
         token_file = rendezvous.token_file
         token_env = rendezvous.token_env
+        token_store_key: str | None = None
         if token_file is None and token_env is None:
-            stored = rendezvous_token_path(self.context.state_dir)
-            if stored.exists():
-                token_file = str(stored)
+            if read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id):
+                from clio_relay.secrets import worker_rendezvous_key
+
+                token_store_key = worker_rendezvous_key(self.context.site_id)
             else:
                 token_env = "CLIO_RELAY_FRP_TOKEN"
         return ServeLink(
@@ -388,6 +412,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 protocol=rendezvous.protocol,
                 token_file=token_file,
                 token_env=token_env,
+                token_store_key=token_store_key,
                 direct=link.link_mode == "xtcp",
                 stun_server=rendezvous.stun_server,
             ),
@@ -397,14 +422,81 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     async def connect(
-        self, env: Mapping[str, str] | None = None, *, batch: bool = False
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        batch: bool = False,
+        instead_of: WorkerLink | None = None,
     ) -> WorkerLink:
         """Place the worker in one ssh pass, then hold the link to it.
 
         ``env`` is the askpass environment the sign-in page hands over. When
         ``batch`` is true, placement uses ``BatchMode=yes`` with no askpass and
         a bounded timeout so an offline worker can restart without prompting.
+
+        Every relay on this computer that shares the site's state places it one at a
+        time (:meth:`_placement_lock`). ``instead_of`` is the link that stopped
+        answering: when another relay placed a worker meanwhile and it answers, that
+        one is kept and nothing is placed again.
         """
+        lock = await self._placement_lock(
+            Refusal(
+                RefusalReason.UNREACHABLE,
+                f"could not place the worker on {self.context.title}: another placement "
+                "of it under way did not finish",
+                why="another placement of it under way did not finish",
+            )
+        )
+        try:
+            if instead_of is not None:
+                current = self.load_link()
+                if (
+                    current is not None
+                    and current.generation_id != instead_of.generation_id
+                    and await self._unusable(current) is None
+                ):
+                    try:
+                        await self._connection(link=current, strict=True, restart=False)
+                    except Refusal:
+                        pass
+                    else:
+                        log.info(
+                            "kept the worker another relay placed on %s meanwhile",
+                            self.context.title,
+                        )
+                        return current
+            return await self._place(env, batch=batch)
+        finally:
+            lock.release()
+
+    async def _placement_lock(self, busy: Refusal) -> BaseFileLock:
+        """Take the one lock under which relays on this computer place the site's worker.
+
+        Relays that share a state directory (a host runs one per conversation) find a
+        stopped worker together. Placed together, each one's placement stopped the
+        others' workers and reinstalled relay under a worker another had just started.
+        ``busy`` is the refusal when the lock stays held too long. The caller releases
+        the lock it returns.
+        """
+        from filelock import FileLock, Timeout
+
+        self.context.state_dir.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(
+            str(self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"), thread_local=False
+        )
+        deadline = time.monotonic() + _REPLACE_S
+        # Tried without blocking, so a caller that stops waiting leaves no lock behind.
+        while True:
+            try:
+                lock.acquire(timeout=0)
+            except Timeout:
+                if time.monotonic() >= deadline:
+                    raise busy from None
+                await asyncio.sleep(_PLACEMENT_POLL_S)
+            else:
+                return lock
+
+    async def _place(self, env: Mapping[str, str] | None, *, batch: bool) -> WorkerLink:
         from clio_relay.adapters.worker.link import relay_code
 
         key = self._site_key()
@@ -419,7 +511,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             port=0,
             remote_dir=remote_dir,
             session_owner_token=secrets.token_urlsafe(48),
-            link_mode=self.config.link_mode,
+            link_mode=self.config.mode(),
             placed_by=await asyncio.to_thread(relay_code),
             owner_home=ownership.canonical_home(self.context.state_dir),
         )
@@ -582,20 +674,23 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 "its link was stored by an older version", "was placed by an older release"
             )
         if link.placed_by != await asyncio.to_thread(relay_code):
-            # Releases can share a protocol; each still runs its own worker code.
-            return self._outdated(
-                f"its code is not version {clio_relay.__version__}'s",
-                "runs code from another release",
+            # Two builds can share a version string yet still differ in code.
+            return Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                f"the worker on {self.context.title} runs different code than this relay; "
+                "sign in again to replace it",
+                provider="ssh",
+                why="the worker there runs different code than this relay, so it is replaced",
             )
-        if link.link_mode != self.config.link_mode:
+        if link.link_mode != self.config.mode():
             return Refusal(
                 RefusalReason.NEEDS_SIGN_IN,
                 f"the worker on {self.context.title} was placed for {link.link_mode}, and "
-                f"the site now asks for {self.config.link_mode}; sign in again to "
+                f"the site now asks for {self.config.mode()}; sign in again to "
                 "place it for the new link",
                 provider="ssh",
                 why=f"the worker there was placed for the {link.link_mode} link, and the site "
-                f"now uses {self.config.link_mode}",
+                f"now uses {self.config.mode()}",
             )
         return None
 
@@ -665,7 +760,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 **facts,
             )
             if allow_restart:
-                return await reconnect.restart(self, refusal)
+                return await reconnect.restart(self, refusal, link)
             raise refusal
         if failed is not None and failed.path.requested == "xtcp" and failed.path.fallback:
             raise Refusal(
@@ -686,7 +781,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             **facts,
         )
         if allow_restart:
-            return await reconnect.restart(self, refusal)
+            return await reconnect.restart(self, refusal, link)
         raise refusal
 
     def _outdated(self, why: str, plain: str) -> Refusal:
@@ -752,18 +847,8 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     async def _replace(self, old: WorkerLink, refusal: Refusal) -> WorkerLink:
         """Replace the worker once among the relays on this computer that share its link."""
-        from filelock import FileLock, Timeout
-
-        self.context.state_dir.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(
-            str(self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"), thread_local=False
-        )
-        try:
-            await asyncio.to_thread(lock.acquire, timeout=_REPLACE_S)
-        except Timeout:
-            raise self._not_replaced(
-                refusal, "another replacement of it under way did not finish"
-            ) from None
+        busy = self._not_replaced(refusal, "another placement of it under way did not finish")
+        lock = await self._placement_lock(busy)
         try:
             current = self.load_link()
             if current is None:
@@ -817,7 +902,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             port=0,
             remote_dir=target,
             session_owner_token=secrets.token_urlsafe(48),
-            link_mode=self.config.link_mode,
+            link_mode=self.config.mode(),
             placed_by=my_code,
             owner_home=ownership.canonical_home(self.context.state_dir),
             replaced_codes=ownership.next_replaced_codes(
@@ -1226,10 +1311,14 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         )
 
     def _wrap(self, remote: JobHandle) -> JobHandle:
+        data: dict[str, Any] = {"remote": remote.model_dump(mode="json")}
+        for key in (jarvis_plan.KEY, jarvis_batch.KEY):
+            if key in remote.data:
+                data[key] = remote.data[key]
         return JobHandle(
             adapter=self.name,
             native_id=remote.native_id,
-            data={"remote": remote.model_dump(mode="json")},
+            data=data,
         )
 
     def _unwrap(self, handle: JobHandle) -> dict[str, Any]:
@@ -1257,6 +1346,19 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     async def plan_job(self, spec: JobSpec, *, operation_id: str) -> dict[str, Any] | None:
         return cast(dict[str, Any] | None, await self._submit("/plan", spec, operation_id))
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        try:
+            found = await self._submit(
+                "/plan-install", spec, operation_id, stage=False, answers=answers
+            )
+        except Refusal as exc:
+            if exc.data.get("status") == 404:
+                return None
+            raise
+        return cast(dict[str, Any] | None, found)
 
     async def _submit(
         self, route: str, spec: JobSpec, operation_id: str, *, stage: bool = True, **extra: Any
@@ -1442,18 +1544,96 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
 
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials over the worker link."""
+        connection = await self._connection()
+        spec = connection.spec
+        if spec.protocol != "ssh" and (spec.frp is None or not spec.frp.use_encryption):
+            raise Refusal(
+                RefusalReason.INVALID_CONFIG,
+                "the worker's frp link has transport.useEncryption off; "
+                "enable transport.useEncryption before sending credentials",
+            )
+        body: dict[str, Any] = {
+            "op": op,
+            "vault_store": vault_store,
+        }
+        if bundle is not None:
+            body["bundle"] = base64.b64encode(bundle).decode("ascii")
+        if delegation_id is not None:
+            body["delegation_id"] = delegation_id
+        if clio_python is not None:
+            body["clio_python"] = clio_python
+        if vault_dir is not None:
+            body["vault_dir"] = vault_dir
+        result = await self.call("/vault", body, timeout_s=_CALL_S)
+        if not isinstance(result, dict):
+            raise Refusal(
+                RefusalReason.UNREACHABLE,
+                f"the worker on {self.context.title} returned an unexpected vault payload",
+            )
+        return cast(dict[str, Any], result)
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Any = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a bidirectional message stream over the worker's active link (ssh/stcp/xtcp)."""
+        from clio_relay.streams.scoping import site_stream_scope
+
+        if command is not None:
+            raise Refusal(
+                RefusalReason.INVALID_ARGUMENTS,
+                "worker adapter streams attach to the site's 0600 Unix socket, not a raw command",
+                site=self.context.site_id,
+            )
+        connection = await self._connection(attempts=1)
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        return await connection.open_stream(scope, socket_path=socket_path, timeout_s=timeout_s)
+
     # --- sign-in ----------------------------------------------------------
 
     async def sign_in_needed(self) -> SignInNeed | None:
         reason: str | None = None
         if self.load_link() is not None:
+            if reconnect.under_way(self) or await asyncio.to_thread(self._placing_elsewhere):
+                raise reconnect.reconnecting(self, "the worker is being placed again now")
             try:
                 await self._answering()
             except Refusal as refusal:
+                if refusal.data.get("reconnecting"):
+                    raise
                 reason = _why(refusal)
             else:
                 return None
         return self._placement_sign_in(reason)
+
+    def _placing_elsewhere(self) -> bool:
+        """Say whether a relay holds the placement lock (:meth:`_placement_lock`) now."""
+        from filelock import FileLock, Timeout
+
+        path = self.context.state_dir / f".{WORKER_LINK_FILE}.replace.lock"
+        if not path.exists():
+            return False
+        lock = FileLock(str(path), thread_local=False)
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            return True
+        lock.release()
+        return False
 
     async def _answering(self) -> None:
         """Check that the worker answers now, not only that relay's end of its link runs.

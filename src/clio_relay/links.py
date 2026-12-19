@@ -214,9 +214,13 @@ class PathReader:
 
     def feed(self, line: str) -> None:
         """Take one log line."""
-        if any(marker in line for marker in CONNECT_FAILED):
+        open_gap = self._event is not None and self._event.cleared_at is None
+        if open_gap and self._rendezvous_gap and any(m in line for m in CONNECT_FAILED):
+            # The desktop's own hop being gone explains this failure; logging in again
+            # clears it, rather than waiting for a connection nobody makes until then.
+            pass
+        elif any(marker in line for marker in CONNECT_FAILED):
             said = _said(line)
-            open_gap = self._event is not None and self._event.cleared_at is None
             since = self._event.at if open_gap and self._event is not None else _logged_at(line)
             self._event = LinkEvent(at=since, error=said, site_gone=SITE_GONE in said)
             self._rendezvous_gap = False
@@ -321,6 +325,7 @@ class FrpRoute:
     ca_file: str | None = None
     server_name: str | None = None
     stun_server: str | None = None
+    use_encryption: bool = True
 
 
 @dataclass(frozen=True)
@@ -408,6 +413,7 @@ def launch(spec: LinkSpec, directory: Path) -> tuple[list[str], dict[str, str]]:
         [(port.name, port.local) for port in spec.ports],
         direct=spec.protocol == "xtcp",
         direct_wait_s=spec.wait_s,
+        use_encryption=route.use_encryption,
     )
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "visitor.toml"

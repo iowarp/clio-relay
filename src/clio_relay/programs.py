@@ -7,6 +7,11 @@ a host's wrapper for the tool, and starts a different program. Relay therefore
 looks a bare name up with ``shutil.which`` against the PATH the child gets,
 honouring ``PATHEXT``, and starts the path it found. A name with a directory in
 it is the person's explicit choice and is used as given.
+
+A ``cmd`` builtin (``echo``, ``dir``) is no program on Windows. When a command
+names one and the PATH has no program by that name, :func:`cmd_builtin` gives
+the ``cmd`` line that runs it, so a command that runs on POSIX runs there too.
+A job's supervisor and ``exec`` both start a command through it.
 """
 
 from __future__ import annotations
@@ -14,6 +19,16 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Mapping, Sequence
+from typing import Final
+
+_BUILTIN_NAMES = (
+    "assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype"
+    " goto if md mkdir mklink move path pause popd prompt pushd rd rem ren rename rmdir set"
+    " setlocal shift start time title type ver verify vol"
+)
+CMD_BUILTINS: Final = frozenset(_BUILTIN_NAMES.split())
+"""Commands ``cmd.exe`` runs itself; no program by these names need exist on Windows."""
+_CMD_SPECIAL: Final = '^&|<>()%!"'
 
 
 def explicit(command: str) -> bool:
@@ -50,6 +65,47 @@ def resolved(argv: Sequence[str], env: Mapping[str, str] | None = None) -> list[
         return None
     program = find(argv[0], env)
     return None if program is None else [program, *argv[1:]]
+
+
+def _caret(text: str) -> str:
+    return "".join(f"^{char}" if char in _CMD_SPECIAL else char for char in text)
+
+
+def cmd_builtin(argv: Sequence[str], env: Mapping[str, str] | None = None) -> str | None:
+    """Return the ``cmd`` line that runs ``argv`` on Windows, or ``None`` to start it as is.
+
+    Only a ``cmd`` builtin that no program on the child's PATH shadows gets a
+    line; its arguments are escaped so ``cmd`` passes them through as given.
+    Elsewhere, and for any other command, this is ``None``.
+    """
+    if os.name == "posix" or not argv:
+        return None
+    executable, arguments = argv[0], list(argv[1:])
+    name = executable.lower()
+    if name not in CMD_BUILTINS or any(char in executable for char in "\\/:"):
+        return None
+    if shutil.which(executable, path=search_path(env)):
+        return None
+    if name == "echo":
+        # ``echo(`` prints its text as is, even none, "off" or "/?".
+        return "echo(" + " ".join(_caret(argument) for argument in arguments)
+    words = [
+        f'"{argument}"'
+        if (not argument or any(char.isspace() for char in argument)) and '"' not in argument
+        else _caret(argument)
+        for argument in arguments
+    ]
+    return " ".join([executable, *words])
+
+
+def cmd_command(line: str) -> str:
+    """Return the Windows command line that runs ``line`` (from :func:`cmd_builtin`) in ``cmd``.
+
+    It is a string because ``subprocess`` would quote a list for C programs, not
+    for ``cmd``.
+    """
+    shell = os.environ.get("COMSPEC") or "cmd.exe"
+    return f'"{shell}" /d /s /c "{line}"'
 
 
 def missing(command: str) -> str:

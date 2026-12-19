@@ -119,10 +119,10 @@ class SiteLogin:
 
     # install
 
-    async def install(
-        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
-    ) -> JobHandle:
-        """Submit ``ppl install +submit`` from the job directory, which it makes."""
+    async def _install_run(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any], plan: bool = False
+    ) -> tuple[PurePosixPath, PurePosixPath, str]:
+        """Run the site script's ``install`` or ``install_plan`` in the job directory."""
         config = self.settings
         sections = parse_sections(
             await self.sh(
@@ -153,18 +153,42 @@ class SiteLogin:
             pipeline=jarvis_submit.install_pipeline(document, config.install_walltime_s, answers),
             home=config.remote_dir,
             graph=config.jarvis_graph,
+            plan=plan,
         )
         result = await self.shell.ssh(
             jarvis_remote.install_script(str(job_dir), command, site_script=True),
             timeout_s=None,
-            what="submitting the install",
+            what="planning the install" if plan else "submitting the install",
+        )
+        return root, job_dir, result.text()
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan ``ppl install +submit +plan`` from the job directory, submitting nothing."""
+        _, _, text = await self._install_run(
+            spec, operation_id=operation_id, answers=answers, plan=True
+        )
+        return jarvis_remote.install_planned(
+            text,
+            spec=spec,
+            site=self.title,
+            install_walltime_s=self.settings.install_walltime_s,
+        )
+
+    async def install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> JobHandle:
+        """Submit ``ppl install +submit`` from the job directory, which it makes."""
+        root, job_dir, text = await self._install_run(
+            spec, operation_id=operation_id, answers=answers
         )
         return jarvis_remote.installed(
             self.adapter,
-            result.text(),
+            text,
             spec=spec,
             site=self.title,
-            install_walltime_s=config.install_walltime_s,
+            install_walltime_s=self.settings.install_walltime_s,
             login_mode="detached",
             data={"root": str(root), "job_dir": str(job_dir), "job_name": job_name(operation_id)},
         )

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from clio_relay.jobs.handles import utc_now
+from clio_relay.secrets.protocol import CredentialLocationInfo
 
 if TYPE_CHECKING:
     import httpx
@@ -21,9 +22,18 @@ if TYPE_CHECKING:
     from clio_relay.identity.grants import GrantFiles
     from clio_relay.identity.store import TokenStore
 
-IdentityState = Literal["signed_in", "signed_out", "expired"]
+IdentityState = Literal[
+    "signed_in",
+    "ready",
+    "signed_out",
+    "signing_in",
+    "checking",
+    "failed",
+    "expired",
+    "revoked",
+]
 TokenSource = Literal["grant", "keyring", "file"]
-SignInState = Literal["pending", "done", "failed", "slow_down", "expired"]
+SignInState = Literal["pending", "checking", "done", "failed", "slow_down", "expired"]
 
 # A token this close to expiry counts as expired, so a caller never gets one
 # that dies in flight.
@@ -60,18 +70,24 @@ class IdentityStatus(BaseModel):
     expires_at: datetime | None = None
     scopes: list[str] = Field(default_factory=list[str])
     detail: str | None = None
-    stored_in: Literal["keyring", "file", "memory"] | None = Field(
+    error_message: str | None = None
+    stored_in: Literal["keyring", "file", "memory", "policy_blocked"] | None = Field(
         default=None, description="Where the sign-in for this identity is kept on this computer"
     )
     store_path: str | None = Field(
         default=None, description="The private file, when ``stored_in`` is ``file``"
     )
+    credential_location: CredentialLocationInfo | None = Field(
+        default=None, description="Structured secret-storage posture for this identity"
+    )
 
-    def with_store(self, store: TokenStore) -> IdentityStatus:
+    def with_store(self, store: TokenStore, *, scope: str = "") -> IdentityStatus:
         """Say where ``store`` keeps relay's own sign-ins. It reads no entry."""
         where = store.location()
         self.stored_in = store.kind
         self.store_path = where["path"]
+        if self.credential_location is None:
+            self.credential_location = store.credential_location(scope=scope)
         return self
 
 

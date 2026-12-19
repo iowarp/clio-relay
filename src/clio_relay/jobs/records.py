@@ -61,6 +61,44 @@ class StateChange(BaseModel):
     note: str | None = None
 
 
+SubmittedKind = Literal["check", "install"]
+
+
+class SubmittedJob(BaseModel):
+    """One scheduler job an operation submitted before its own: JARVIS's check or build.
+
+    The operation follows one job at a time and moves on to the next, so each job
+    keeps its record here: appended when relay submits it, changed only by what
+    relay sees of that same job, never by the operation's next phase.
+    ``submitted_at`` is this computer's clock. ``started_at`` and ``ended_at`` are
+    always on one clock, ``clock``, so their difference is the job's duration.
+    """
+
+    job_id: str | None
+    kind: SubmittedKind
+    label: str | None = None
+    state: Literal["queued", "running", "completed", "failed", "cancelled"] = "queued"
+    """``completed`` for a job that ran to its end, including a JARVIS check that ended
+    needing a decision (exit 3): ``outcome`` says how, ``native_state`` what the scheduler
+    says (Slurm's ``CD``) and ``jarvis_state`` what JARVIS says (``failed``)."""
+    outcome: str | None = None
+    """For an ended job: ``succeeded``, ``needs_decision``, ``failed`` or ``cancelled``."""
+    exit_code: int | None = None
+    jarvis_state: str | None = None
+    """JARVIS's own execution state for the job, beside its ``exit_code``."""
+    native_state: str | None = None
+    """The scheduler's own word for the job; None when it said nothing."""
+    submitted_at: datetime = Field(default_factory=utc_now)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    clock: Literal["scheduler", "here"] | None = None
+    """Whose clock ``started_at`` and ``ended_at`` are both on: the scheduler's, as the
+    site recorded both times, else this computer's, as relay saw the job start and end."""
+    running_seen_at: datetime | None = None
+    """When relay first saw the job running, on this computer's clock."""
+    log: str | None = None
+
+
 class OperationRecord(BaseModel):
     """The durable record of one ``run``, ``serve`` or ``files`` call."""
 
@@ -72,6 +110,8 @@ class OperationRecord(BaseModel):
     spec_digest: str
     input_digests: list[str] = Field(default_factory=list[str])
     handle: JobHandle | None = None
+    jobs: list[SubmittedJob] = Field(default_factory=list[SubmittedJob])
+    """The check and install jobs it submitted, oldest first; ``handle`` is the run's own."""
     state: OperationState
     history: list[StateChange] = Field(default_factory=list[StateChange])
     asks: list[str] = Field(default_factory=list[str])
@@ -262,6 +302,8 @@ class RecordStore[RecordT: BaseModel]:
             except (OSError, ValueError):
                 previous = None
             changed = record.note_changes(previous)
+            if not changed:
+                return
         fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=self.root)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

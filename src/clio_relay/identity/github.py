@@ -22,6 +22,7 @@ from clio_relay.identity.base import (
 )
 from clio_relay.identity.oauth import OAuthIdentity, post_form, token_entry
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.secrets import github_public_client_outcome
 
 DEFAULT_URL = "https://github.com"
 DEFAULT_SCOPES = "repo read:org"
@@ -35,8 +36,14 @@ class GitHubIdentity(OAuthIdentity):
     name = "github"
     title = "GitHub"
 
-    def __init__(self, context: IdentityContext) -> None:
-        super().__init__(context)
+    def __init__(
+        self,
+        context: IdentityContext,
+        *,
+        site_id: str | None = None,
+        identity_profile: str | None = None,
+    ) -> None:
+        super().__init__(context, site_id=site_id, identity_profile=identity_profile)
 
     @property
     def base_url(self) -> str:
@@ -126,6 +133,11 @@ class GitHubIdentity(OAuthIdentity):
             entry["refresh_token"] = refresh
             stored["refresh_token"] = True
         self.context.store.set(self.entry_name, stored)
+
+    async def sign_out(self) -> None:
+        """Purge locally and record the public-client management URL for GitHub."""
+        await super().sign_out()
+        self.last_revocation = github_public_client_outcome(self.setting("client_id"))
 
 
 def create(context: IdentityContext) -> GitHubIdentity:

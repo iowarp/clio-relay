@@ -25,7 +25,6 @@ container, and a process it started would be outside the fence.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import logging
 import os
@@ -36,6 +35,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
+
+from clio_relay import processes
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,7 @@ class Detached:
     def __del__(self) -> None:
         if self._handle:
             with contextlib.suppress(Exception):
-                _kernel32().CloseHandle(self._handle)
+                processes.kernel32().CloseHandle(self._handle)
             self._handle = None
 
 
@@ -256,7 +257,7 @@ def _in_app_container() -> bool:
     from ctypes import wintypes
 
     advapi32: Any = ctypes.WinDLL("advapi32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-    kernel32 = _kernel32()
+    kernel32 = processes.kernel32()
     token = wintypes.HANDLE()
     if not advapi32.OpenProcessToken(
         wintypes.HANDLE(kernel32.GetCurrentProcess()), TOKEN_QUERY, ctypes.byref(token)
@@ -285,7 +286,7 @@ def _in_job(handle: int | None) -> bool:
     from ctypes import wintypes
 
     result = wintypes.BOOL()
-    if not _kernel32().IsProcessInJob(handle, None, ctypes.byref(result)):
+    if not processes.kernel32().IsProcessInJob(handle, None, ctypes.byref(result)):
         return False
     return bool(result.value)
 
@@ -325,52 +326,17 @@ def _result(path: Path) -> dict[str, object]:
     raise OSError("the forward's launcher did not report a process in time")
 
 
-SYNCHRONIZE = 0x00100000
-PROCESS_TERMINATE = 0x0001
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-
-
-@functools.cache
-def _kernel32() -> Any:
-    if sys.platform != "win32":
-        raise OSError("kernel32 exists only on Windows")
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.IsProcessInJob.argtypes = [
-        wintypes.HANDLE,
-        wintypes.HANDLE,
-        ctypes.POINTER(wintypes.BOOL),
-    ]
-    return kernel32
-
-
 def _open(pid: int) -> int | None:
-    access = SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
-    handle = _kernel32().OpenProcess(access, False, pid)
+    access = processes.SYNCHRONIZE | processes.PROCESS_TERMINATE
+    access |= processes.PROCESS_QUERY_LIMITED_INFORMATION
+    handle = processes.kernel32().OpenProcess(access, False, pid)
     return int(handle) if handle else None
 
 
 def _running(pid: int, handle: int | None) -> bool:
     if os.name == "nt":
-        return bool(handle) and _kernel32().WaitForSingleObject(handle, 0) != 0
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    with contextlib.suppress(OSError, IndexError):
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"
-    return True
+        return bool(handle) and processes.kernel32().WaitForSingleObject(handle, 0) != 0
+    return processes.alive(pid)
 
 
 def _exit_code(handle: int | None) -> int:
@@ -380,14 +346,14 @@ def _exit_code(handle: int | None) -> int:
     from ctypes import wintypes
 
     code = wintypes.DWORD()
-    _kernel32().GetExitCodeProcess(handle, ctypes.byref(code))
+    processes.kernel32().GetExitCodeProcess(handle, ctypes.byref(code))
     return int(code.value)
 
 
 def _signal(pid: int, handle: int | None, *, hard: bool) -> None:
     if os.name == "nt":
         if handle:
-            _kernel32().TerminateProcess(handle, 1)
+            processes.kernel32().TerminateProcess(handle, 1)
         return
     import signal
 

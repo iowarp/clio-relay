@@ -125,10 +125,15 @@ from clio_relay.jobs.stopping import StopTracker, stop_budget_from
 from clio_relay.quoting import quoted
 
 if TYPE_CHECKING:
-    from clio_relay.sites.models import SiteEntry
+    from collections.abc import Sequence
 
-Verb = Literal["describe", "run", "exec", "files", "serve"]
+    from clio_relay.sites.models import SiteEntry
+    from clio_relay.streams.channel import MessageStream
+
+Verb = Literal["describe", "run", "exec", "files", "serve", "vault"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
+VaultOp = Literal["where", "receive", "release", "list"]
+VaultStoreChoice = Literal["auto", "files", "os"]
 ASKED_WHEN_ADDED = "x-relay-asked-when-added"
 """A ``Config`` property's JSON Schema key: the add dialog asks for this optional
 setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
@@ -297,6 +302,7 @@ class AdapterContext:
     content: ContentStore
     title: str = ""
     outputs_dir: str = ""
+    identity_profile: str | None = None
 
     def __post_init__(self) -> None:
         if not self.title:
@@ -306,10 +312,16 @@ class AdapterContext:
         """Return a secret the person typed on relay's page, such as an API key.
 
         Ask for it by returning ``SignInNeed(provider=f"keyring:{name}", ...)``.
+        It is read from the one store relay's sign-in page writes it to: the
+        serving relay's (its ``keyring`` setting and configuration directory).
         """
-        from clio_relay.identity.store import TokenStore
+        from clio_relay import identity
 
-        return TokenStore().secret(name)
+        store = identity.shared().context.store
+        try:
+            return store.secret(name, site_id=self.site_id, profile=self.identity_profile)
+        except TypeError:
+            return store.secret(name)
 
 
 @runtime_checkable
@@ -587,6 +599,35 @@ class BaseAdapter[ConfigT: BaseModel]:
     async def serve(self, spec: ServiceSpec, *, operation_id: str) -> Endpoint:
         raise not_implemented(self.name, "serve", self.not_offered.get("serve"))
 
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials."""
+        del op, bundle, delegation_id, clio_python, vault_dir, vault_store
+        raise not_implemented(self.name, "vault")
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> MessageStream:
+        """Open a bidirectional framed message stream over this site's active link.
+
+        Every adapter exposes this method; adapters without an active site link
+        refuse with ``verb_not_implemented`` rather than silently falling back.
+        """
+        del socket_path, command, timeout_s
+        raise not_implemented(self.name, "stream")
+
     async def stop(self, handle: JobHandle) -> JobStatus:
         """Ask a running job to end cleanly (``jarvis execution stop``), and return its status."""
         raise not_implemented(self.name, "stop")
@@ -665,6 +706,16 @@ class BaseAdapter[ConfigT: BaseModel]:
         the install's (``metadata.install``).
         """
         raise not_implemented(self.name, "install")
+
+    async def plan_install(
+        self, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Plan the job :meth:`install` would submit, without submitting it.
+
+        Returns JARVIS's ``jarvis.submit-plan.v1`` document (with ``plan_sha256``),
+        or ``None`` when the adapter does not plan installs.
+        """
+        return None
 
     async def jarvis_home(self) -> str | None:
         """The site home relay's JARVIS root is under, as the site's shell names it.
@@ -756,6 +807,8 @@ __all__ = [
     "ASK_WHEN_ADDED",
     "SHOWN_WHEN_KEY",
     "VERBS",
+    "VaultOp",
+    "VaultStoreChoice",
     "shown_when",
     "Adapter",
     "AdapterContext",

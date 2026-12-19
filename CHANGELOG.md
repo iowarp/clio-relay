@@ -1,5 +1,56 @@
 # Changelog
 
+## 2.0.8 (2026-12-13)
+
+### Changed
+
+- Relay installs jarvis-cd `ca160d4f` (pip unpacks beside the environment it fills). A package's `install_query` now accepts
+  every valid Spack spec form, so a spec with virtual edge attributes such as
+  `paraview@5.13.1 +mpi +adios2 +python ~qt ^[virtuals=gl] osmesa` no longer
+  fails as `invalid_spec`.
+- A JARVIS job's `native_state` is now the scheduler's own word (Slurm's `CD`
+  once it ended, the queue's last word while it runs, null when the scheduler
+  said nothing), never JARVIS's. JARVIS's execution state has its own field,
+  `jarvis_state`, beside `exit_code`, on each `jobs` entry and on the
+  operation's result. A check that ends needing a decision reads `native_state`
+  `CD`, `jarvis_state` `failed` and `exit_code` 3.
+- Relay installs jarvis-cd `9f03f04c`. Every ended scheduler job's
+  `metadata.scheduler_end` now carries the scheduler's own `ended_at` (Slurm's
+  `EndTime` from `scontrol`), so a job entry reads both its start and end on the
+  scheduler's clock.
+- Install approval now shows the exact job that will run. Relay plans the
+  install job through the adapter's new `plan_install` before raising the ask,
+  so the card carries the planned `JobSnapshot` (partition, nodes, cores, time
+  limit and the sealed `psij-job.json`, with `phase=planned`). The approved plan
+  stays on the card once the job is queued.
+- JARVIS owns install sizing. Relay dropped its own core override and reads the
+  check (one core, shared) and build (one whole node, exclusive) shape from
+  JARVIS's `install_job`. Cards say Check or Build, and Dependency check or
+  Build component, with cores and exclusivity. Caller `duration` and
+  `queue_name` still flow through the shared scheduler sizing path, and install
+  logs stay in the run folder, with `install_log` surfaced on failure.
+- A compute check for an unchecked package now goes through the site spend
+  gate, with a planned job card bound by `plan_sha256`, separately from the
+  remembered package approval. The gate matches the placement JARVIS's route
+  picks.
+- Every job kind (check, build, pilot, run, serve) is priced through one shared
+  path, `site/pricing.py`. A shared job is charged for the cores it claims, in
+  core-hours and node fraction, unless the resource graph states per-node
+  billing, which is reported with its provenance. `JobSnapshot` carries the
+  shape (nodes, cores, exclusive) and a structured charge with a summary, and
+  the spend ask quotes the same figure.
+- Worker install jobs carry `job_id`, `time_limit_s`, `scheduler` and the plan
+  details on their cards.
+- A worker running different code now refuses with a plain sentence that says
+  so.
+
+### Fixed
+
+- Queue polls no longer churn. Relay keeps the queue's absolute
+  `estimated_start` and drops the volatile `starts_in_s` and `observed_at` at
+  the origin, derives the queue-switch wait from it, and skips rewriting an
+  unchanged operation record.
+
 ## 2.0.7 (2026-12-12)
 
 ### Changed

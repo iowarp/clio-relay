@@ -56,6 +56,8 @@ class FrpcConfig:
     stun_server: str | None = None
     extra_proxies: tuple[tuple[str, str], ...] = ()
     """More ``(type, name)`` proxies of the same local port and secret."""
+    use_encryption: bool = False
+    """Emit ``transport.useEncryption = true`` on each proxy block."""
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,8 @@ def render_frpc_config(config: FrpcConfig) -> str:
             f"localIP = {_toml_string(config.local_ip)}",
             f"localPort = {config.local_port}",
         ]
+        if config.use_encryption:
+            lines.append("transport.useEncryption = true")
     return "\n".join(lines) + "\n"
 
 

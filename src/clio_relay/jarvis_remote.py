@@ -344,7 +344,29 @@ def installed(
         root=jarvis_submit.site_root(str(data["root"])),
         shared=jarvis_submit.shared_dir(output),
     )
+    if (plan := jarvis_plan.parse(output)) is not None:
+        jarvis_data[jarvis_plan.KEY] = plan
+    if (written := jarvis_batch.parse(output)) is not None:
+        jarvis_data[jarvis_batch.KEY] = written
     return JobHandle(adapter=adapter, native_id=native, data={**jarvis_data, **base})
+
+
+def install_planned(
+    text: str,
+    *,
+    spec: JobSpec,
+    site: str,
+    install_walltime_s: int | None,
+) -> dict[str, Any] | None:
+    """Read :func:`install_script`'s answer to ``install_plan``: JARVIS's install job plan."""
+    found = parse_sections(text)
+    if "nodir" in found:
+        return None
+    output = "\n".join(found.get("out", [])).strip()
+    rc = one(found, "rc")
+    return jarvis_exits.planned(
+        rc, output, output, spec=spec, site=site, install_walltime_s=install_walltime_s
+    )
 
 
 def _lost(job_dir: str, site: str) -> JobStatus:

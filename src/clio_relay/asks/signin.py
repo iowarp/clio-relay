@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 Mode = Literal["external", "identity", "keyring", "askpass", "prompt", "confirm"]
-SignInState = Literal["idle", "running", "done", "failed"]
+SignInState = Literal["idle", "running", "checking", "done", "failed"]
 MODES: tuple[Mode, ...] = ("external", "identity", "keyring", "askpass", "prompt", "confirm")
 # How often a running sign-in reads its ask, to stop once it is declined or cancelled.
 _WATCH_S = 0.5
@@ -147,15 +147,23 @@ class SignIns:
         self._notify(item)
 
     async def complete(self, item: SignIn, answer: dict[str, Any] | None = None) -> None:
-        """Mark the sign-in and its ask finished."""
-        item.state = "done"
-        item.message = None
-        self.owner.finish_url_ask(item.ask_id, answer or {"signed_in": True})
+        """Run post-sign-in checks in the ``checking`` state, then mark finished."""
         if item.session is not None:
             askpass.broker().forget(item.session)
             item.session = None
         if item.mode == "identity":
-            self.owner.after_sign_in(item.provider)
+            item.state = "checking"
+            item.message = None
+            self._notify(item)
+            try:
+                self.owner.after_sign_in(item.provider)
+            except Exception as exc:  # noqa: BLE001 - preserve real provider/probe error verbatim
+                detail = str(exc).strip()
+                self._fail(item, detail or type(exc).__name__)
+                return
+        item.state = "done"
+        item.message = None
+        self.owner.finish_url_ask(item.ask_id, answer or {"signed_in": True})
         self._notify(item)
 
     async def cancel(self, ask_id: str) -> None:
@@ -181,7 +189,7 @@ class SignIns:
     async def start(self, ask: Ask) -> None:
         """Start (or restart) an ask's sign-in. Runs on the provider's loop."""
         item = self.get(ask)
-        if item.state in ("running", "done"):
+        if item.state in ("running", "checking", "done"):
             return
         for task in item.tasks:
             task.cancel()
@@ -202,8 +210,23 @@ class SignIns:
             step=item.step,
         )
 
+    def _site_profile(self, site_id: str) -> str | None:
+        sites = getattr(self.owner.context, "sites", None)
+        if sites is None:
+            return None
+        getter = getattr(sites, "get", None)
+        if not callable(getter):
+            return None
+        entry: Any = getter(site_id)
+        profile = getattr(entry, "identity_profile", None)
+        return profile if isinstance(profile, str) and profile else None
+
+    def _identity_for(self, item: SignIn) -> Any:
+        profile = self._site_profile(item.site)
+        return self.owner.identities().for_site(item.provider, profile=profile)
+
     async def _start_identity(self, item: SignIn) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         if identity is None:
             self._fail(item, f"There is no {item.provider} sign-in set up")
             return
@@ -221,7 +244,7 @@ class SignIns:
             item.tasks.append(self.owner.runner.spawn(self._watch(item, work)))
 
     async def _poll(self, item: SignIn, ctx: SignInContext) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         step = item.step
         if identity is None or step is None:
             return
@@ -347,7 +370,7 @@ class SignIns:
         await self._finish_identity(item, {"code": code})
 
     async def _finish_identity(self, item: SignIn, params: dict[str, str]) -> None:
-        identity = self.owner.identities().get(item.provider)
+        identity = self._identity_for(item)
         if identity is None:
             self._fail(item, f"There is no {item.provider} sign-in set up")
             return
@@ -365,8 +388,9 @@ class SignIns:
         """Keep a password the person typed, for a keyring ask."""
         item = self.get(ask)
         name = item.provider.removeprefix("keyring:")
+        profile = self._site_profile(item.site)
         try:
-            self.owner.token_store().set_secret(name, value)
+            self.owner.token_store().set_secret(name, value, profile=profile)
         except Refusal as refusal:
             self._fail(item, refusal.message)
             return

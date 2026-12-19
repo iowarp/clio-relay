@@ -60,9 +60,10 @@ from clio_relay.jobs import declines, endings
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name, step_software
-from clio_relay.surface import last_known
+from clio_relay.surface import last_known, submitted_jobs
 from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
+from clio_relay.surface.guarding import cost_text
 from clio_relay.surface.view_frames import card_views
 
 if TYPE_CHECKING:
@@ -179,11 +180,95 @@ def _job(record: OperationRecord) -> JobSpec | None:
 
 
 def _charge(record: OperationRecord) -> Charge | None:
-    found = (record.result or {}).get("charge")
+    result = record.result or {}
+    found = result.get("charge")
+    if not isinstance(found, dict):
+        install = result.get("install")
+        if isinstance(install, dict):
+            found = cast(dict[str, Any], install).get("charge")
     try:
         return Charge.model_validate(found) if isinstance(found, dict) else None
     except ValueError:
         return None
+
+
+def _pos_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _shape(
+    plan: dict[str, Any],
+    job: JobSpec | None,
+    charge: Charge | None,
+    components: list[dict[str, Any]],
+) -> tuple[int | None, int | None, bool | None]:
+    """Return ``(nodes, cores, exclusive)`` for the card header from one shared source."""
+    install_job = (
+        cast(dict[str, Any], plan.get("install_job"))
+        if isinstance(plan.get("install_job"), dict)
+        else {}
+    )
+    is_install = plan.get("action") in ("install", "install_check") or bool(install_job)
+    if is_install:
+        exclusive: bool | None = install_job.get("exclusive") is True
+    elif charge is not None:
+        exclusive = charge.exclusive
+    elif isinstance(plan.get("exclusive"), bool):
+        exclusive = bool(plan.get("exclusive"))
+    elif job is not None:
+        exclusive = bool(job.resources.exclusive_node_use)
+    else:
+        exclusive = None
+
+    nodes: int | None = None
+    if charge is not None and charge.nodes > 0:
+        nodes = charge.nodes
+    else:
+        nodes = _pos_int(install_job.get("nodes")) or _pos_int(plan.get("nodes"))
+        if nodes is None:
+            comp_nodes = sum(n for item in components if (n := _pos_int(item.get("nodes"))))
+            if comp_nodes > 0:
+                nodes = comp_nodes
+            elif job is not None:
+                nodes = job.resources.nodes()
+
+    if exclusive is True:
+        cores: int | None = None
+    elif charge is not None and charge.cores_claimed is not None:
+        cores = charge.cores_claimed
+    elif is_install:
+        ntasks = _pos_int(install_job.get("ntasks")) or 1
+        cpus = _pos_int(install_job.get("cpus_per_task"))
+        cores = ntasks * cpus if cpus is not None else ntasks
+    else:
+        comp_cores = sum(c for item in components if (c := _pos_int(item.get("cores"))))
+        if comp_cores > 0:
+            cores = comp_cores
+        elif job is not None:
+            cores = job.resources.claimed_cores()
+        else:
+            cores = None
+    return nodes, cores, exclusive
+
+
+def _charge_card(charge: Charge | None) -> dict[str, Any] | None:
+    """Return the structured spend summary for ``JobSnapshot``, or None when unpriced."""
+    if charge is None:
+        return None
+    return {
+        "nodes": charge.nodes,
+        "exclusive": charge.exclusive,
+        "cores_claimed": charge.cores_claimed,
+        "cores_per_node": charge.cores_per_node,
+        "threads_per_node": charge.threads_per_node,
+        "walltime_s": charge.walltime_s,
+        "amount": charge.amount,
+        "unit": charge.unit,
+        "node_hours": charge.node_hours,
+        "billing": charge.billing,
+        "billing_source": charge.billing_source,
+        "summary": cost_text(charge),
+    }
 
 
 def _step_nodes(charge: Charge | None, steps: list[PackageRef], index: int) -> int | None:
@@ -299,10 +384,46 @@ def _reported(
     return found
 
 
+def _handle_plan_data(data: Any) -> dict[str, Any] | None:
+    """Read the JARVIS plan from a handle's ``data`` dict, including a worker-wrapped handle."""
+    if not isinstance(data, dict):
+        return None
+    mapping = cast(dict[str, Any], data)
+    found = mapping.get(jarvis_plan.KEY)
+    if not isinstance(found, dict):
+        remote = mapping.get("remote")
+        if isinstance(remote, dict):
+            remote_data = cast(dict[str, Any], remote).get("data")
+            if isinstance(remote_data, dict):
+                found = cast(dict[str, Any], remote_data).get(jarvis_plan.KEY)
+    return cast(dict[str, Any], found) if isinstance(found, dict) else None
+
+
+def _install_handle_dict(record: OperationRecord) -> dict[str, Any] | None:
+    """Return the serialized active install handle from ``record.result``, if any."""
+    install = (record.result or {}).get("install")
+    if not isinstance(install, dict):
+        return None
+    install_map = cast(dict[str, Any], install)
+    if install_map.get("stage") != "installing":
+        return None
+    handle = install_map.get("handle")
+    return cast(dict[str, Any], handle) if isinstance(handle, dict) else None
+
+
 def _plan(record: OperationRecord) -> dict[str, Any] | None:
     """The plan JARVIS submitted the job with, else the one its card showed."""
-    found = record.handle.data.get(jarvis_plan.KEY) if record.handle else None
-    found = found or (record.result or {}).get(jarvis_plan.KEY)
+    if record.handle and (found := _handle_plan_data(record.handle.data)) is not None:
+        return found
+    if (ih := _install_handle_dict(record)) is not None and (
+        found := _handle_plan_data(ih.get("data"))
+    ) is not None:
+        return found
+    found = (record.result or {}).get(jarvis_plan.KEY)
+    if not isinstance(found, dict):
+        install = (record.result or {}).get("install")
+        if isinstance(install, dict):
+            found = cast(dict[str, Any], install).get("plan")
     return cast(dict[str, Any], found) if isinstance(found, dict) else None
 
 
@@ -319,6 +440,23 @@ def _planned(
     held = state in ("running", "starting")
     lines = _lines(record, state)
     found: list[dict[str, Any]] = []
+    install_job = (
+        cast(dict[str, Any], plan.get("install_job"))
+        if isinstance(plan.get("install_job"), dict)
+        else {}
+    )
+    is_install_action = plan.get("action") in ("install", "install_check")
+    install_exclusive = install_job.get("exclusive") is True
+    install_cores = (
+        None
+        if install_exclusive
+        else (install_job.get("cpus_per_task") or install_job.get("ntasks"))
+    )
+    install_label = (
+        "Dependency check"
+        if plan.get("action") == "install_check"
+        else ("Build" if install_exclusive else "Install")
+    )
     for item in cast(list[dict[str, Any]], plan.get("components") or []):
         nodes = item.get("nodes")
         line = lines.get(str(item.get("id"))) if state != "planned" else None
@@ -331,24 +469,52 @@ def _planned(
             current = state
         hosts = cast(list[str], (line or {}).get("hosts") or [])
         allocated = len(hosts) if hosts else (nodes or 0) if held else 0
-        label = _component_label(item, titles)
-        found.append(
-            {
-                "id": item.get("id"),
-                "label": label,
-                "package": item.get("package"),
-                "role": jarvis_plan.role(plan, item),
-                "nodes": nodes,
-                "ranks": item.get("ranks"),
-                "host_slice": item.get("host_slice"),
-                "node_range": item.get("node_range"),
-                "state": current,
-                "nodes_allocated": allocated,
-                "nodes_running": allocated if current == "running" else 0,
-                "hosts": hosts,
-                "reason": (line or {}).get("reason"),
-            }
-        )
+        is_jarvis_install = is_install_action and item.get("package") == "jarvis.install"
+        label = install_label if is_jarvis_install else _component_label(item, titles)
+        entry: dict[str, Any] = {
+            "id": item.get("id"),
+            "label": label,
+            "package": item.get("package"),
+            "role": jarvis_plan.role(plan, item),
+            "nodes": nodes,
+            "ranks": item.get("ranks"),
+            "host_slice": item.get("host_slice"),
+            "node_range": item.get("node_range"),
+            "state": current,
+            "nodes_allocated": allocated,
+            "nodes_running": allocated if current == "running" else 0,
+            "hosts": hosts,
+            "reason": (line or {}).get("reason"),
+        }
+        if is_jarvis_install:
+            if install_cores is not None:
+                entry["cores"] = install_cores
+            if install_exclusive:
+                entry["exclusive"] = True
+        found.append(entry)
+    if is_install_action and not any(item.get("nodes") for item in found):
+        nodes = install_job.get("nodes") or plan.get("nodes") or 1
+        allocated = nodes if held else 0
+        fallback: dict[str, Any] = {
+            "id": "install",
+            "label": install_label,
+            "package": None,
+            "role": "install",
+            "nodes": nodes,
+            "ranks": install_job.get("ntasks") or 1,
+            "host_slice": None,
+            "node_range": None,
+            "state": state,
+            "nodes_allocated": allocated,
+            "nodes_running": allocated if state == "running" else 0,
+            "hosts": [],
+            "reason": None,
+        }
+        if install_cores is not None:
+            fallback["cores"] = install_cores
+        if install_exclusive:
+            fallback["exclusive"] = True
+        found = [fallback]
     return found
 
 
@@ -509,12 +675,13 @@ def _installed_what(item: dict[str, Any], titles: dict[str, str]) -> str:
     return spec or person_name(str(item.get("package") or ""), titles)
 
 
-def _label(service: RelayService, record: OperationRecord) -> str | None:
+def job_label(service: RelayService, record: OperationRecord, *, check: bool = False) -> str | None:
     """What an install job is called: "Install" and what it installs.
 
     Once JARVIS's check has reported, that is the spec of each package it builds
     (a Spack spec's root, such as ``lammps@20240829.1``); before, or when the site
-    already has every one, the packages the install names.
+    already has every one, the packages the install names. A check job
+    (``check``, or a plan whose action is the check) reads "Check" instead.
     """
     if record.kind != "install":
         return None
@@ -532,7 +699,11 @@ def _label(service: RelayService, record: OperationRecord) -> str | None:
     else:
         names = [person_name(step.name, titles) for step in job.steps()] if job else []
     names = list(dict.fromkeys(name for name in names if name))
-    return f"Install {', '.join(names)}" if names else None
+    if not names:
+        return None
+    plan = _plan(record) or {}
+    verb = "Check" if check or plan.get("action") == "install_check" else "Install"
+    return f"{verb} {', '.join(names)}"
 
 
 def _checkpoint(record: OperationRecord) -> dict[str, Any] | None:
@@ -622,19 +793,43 @@ def _health(
     return {"state": "ok", "reason": None, "message": None, "since": None, "clock": None}
 
 
+_LINK_KEYS = ("requested", "carrying", "state", "since", "note", "event")
+
+
 def _link(record: OperationRecord) -> dict[str, Any] | None:
-    """A live service's link, as its forward last saw it: whether its desktop port
-    reaches the service now (``up``, ``reconnecting``, ``down``) and since when."""
-    if record.kind != "serve" or record.state.final:
+    """A live job's link: which protocol carries it, whether it is ``up``,
+    ``reconnecting`` or ``down``, and since when.
+
+    A service's is its forward's, as the forward last saw it, with the service's own
+    line (``endpoint_note``), how often its desktop port was bound again
+    (``rebinds``) and how often its program was started again in its job
+    (``relaunches``). Any other job's is the link that carries relay's calls to its site,
+    as of relay's last look at the job (``result.site_link``); it has no endpoint, so
+    those two are None. A site with no held link (ssh's connection per call) has none.
+    """
+    if record.state.final:
         return None
-    endpoint = (record.result or {}).get("endpoint")
-    if not isinstance(endpoint, dict):
-        return None
-    link = cast(dict[str, Any], endpoint).get("link")
+    result = record.result or {}
+    if record.kind == "serve":
+        endpoint = result.get("endpoint")
+        if not isinstance(endpoint, dict):
+            return None
+        held = cast(dict[str, Any], endpoint)
+        link = held.get("link")
+        if not isinstance(link, dict):
+            return None
+        shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
+        return {
+            **shown,
+            "endpoint_note": held.get("note"),
+            "rebinds": held.get("rebinds") or 0,
+            "relaunches": held.get("relaunches") or 0,
+        }
+    link = result.get(last_known.SITE_LINK)
     if not isinstance(link, dict):
         return None
-    keys = ("requested", "carrying", "state", "since", "note", "event")
-    return {key: cast(dict[str, Any], link).get(key) for key in keys}
+    shown = {key: cast(dict[str, Any], link).get(key) for key in _LINK_KEYS}
+    return {**shown, "endpoint_note": None, "rebinds": None, "relaunches": None}
 
 
 def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] | None:
@@ -655,7 +850,7 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     if walltime is None and job is not None and job.attributes.duration is not None:
         walltime = job.attributes.duration.total_seconds()
     plan = _plan(record) or {}
-    walltime = plan.get("time_limit_s") or walltime
+    walltime = plan.get("time_limit_s") or queue.get("time_limit_s") or walltime
     facts = cast(dict[str, Any] | None, (record.result or {}).get("site_facts"))
     couplings = _couplings(plan, job)
     titles = _titles(service, record.site, job)
@@ -666,19 +861,31 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         else _components(record, job, charge, state, titles)
     )
     software = _attach_software(components, software_by_pkg)
-    return {
+    install_h = _install_handle_dict(record)
+    job_id = (
+        record.handle.native_id
+        if record.handle
+        else (
+            str(install_h["native_id"])
+            if install_h and install_h.get("native_id")
+            else (str(queue["native_id"]) if queue.get("native_id") else None)
+        )
+    )
+    ordered = _in_flow_order(components, couplings)
+    nodes, cores, exclusive = _shape(plan, job, charge, ordered)
+    card: dict[str, Any] = {
         "version": VERSION,
         "operation_id": record.operation_id,
         "resource": job_uri(record.operation_id),
         "kind": record.kind,
-        "label": _label(service, record),
+        "label": job_label(service, record),
         "software": software,
-        "job_id": record.handle.native_id if record.handle else None,
+        "job_id": job_id,
         "revision": int(record.last_change.timestamp() * 1000),
         "updated_at": record.last_change.isoformat(),
         "source": "jarvis" if plan else "relay",
         "site": site,
-        "scheduler": plan.get("scheduler") or _scheduler(service, record),
+        "scheduler": plan.get("scheduler") or queue.get("provider") or _scheduler(service, record),
         "phase": phase,
         "outcome": outcome,
         "end": _end(record),
@@ -687,6 +894,10 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         or queue.get("partition"),
         "account": plan.get("account") or (charge.account if charge else None),
         "qos": plan.get("qos"),
+        "nodes": nodes,
+        "cores": cores,
+        "exclusive": exclusive,
+        "charge": _charge_card(charge),
         "time_limit_s": None if walltime is None else int(walltime),
         "started_at": began.isoformat() if began else None,
         "ended_at": ended.isoformat() if ended else None,
@@ -704,12 +915,12 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
             {
                 "reason": queue.get("reason"),
                 "position": None,
-                "starts_in_s": queue.get("starts_in_s"),
+                "estimated_start": queue.get("estimated_start"),
             }
             if phase == "queued" and queue
             else None
         ),
-        "components": _in_flow_order(components, couplings),
+        "components": ordered,
         "couplings": couplings,
         "checkpoint": _checkpoint(record),
         "views": card_views(record),
@@ -718,6 +929,8 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         "settled_at_launch": jarvis_plan.advisories(plan, facts, settled=True),
         "script": plan.get("script"),
     }
+    card["jobs"] = submitted_jobs.cards(record, str(site.get("label") or record.site), card)
+    return card
 
 
 def _seconds(value: object) -> int | None:
@@ -811,6 +1024,7 @@ def command_snapshot(
         "advisories": [],
         "settled_at_launch": [],
         "script": None,
+        "jobs": [],
     }
 
 

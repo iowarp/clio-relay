@@ -64,6 +64,7 @@ type IdentityFactory = Callable[[IdentityContext], IdentityProvider]
 _BUILTIN: dict[str, str] = {
     "globus": "clio_relay.identity.globus:create",
     "github": "clio_relay.identity.github:create",
+    "ndp": "clio_relay.identity.ndp:create",
     "tacc": "clio_relay.identity.tacc:TaccIdentity",
 }
 
@@ -143,6 +144,22 @@ class Identities:
         provider = factory(self.context)
         with self._lock:
             return self._built.setdefault(key, provider)
+
+    def for_site(
+        self,
+        name: str,
+        *,
+        site_id: str | None = None,
+        profile: str | None = None,
+    ) -> IdentityProvider | None:
+        """Return ``name`` scoped to ``site_id`` and/or ``profile`` when supported."""
+        provider = self.get(name)
+        if provider is None or (site_id is None and profile is None):
+            return provider
+        scoper = getattr(provider, "for_site", None)
+        if callable(scoper):
+            return scoper(site_id=site_id, profile=profile)  # pyright: ignore[reportReturnType]
+        return provider
 
     def names(self) -> list[str]:
         """Return every provider that can be built here."""

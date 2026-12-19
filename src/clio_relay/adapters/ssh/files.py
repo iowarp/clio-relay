@@ -8,8 +8,13 @@ quoted through a shell.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
+import json
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any, cast
 
 from clio_relay.adapters.ssh.transport import SshTransport
 from clio_relay.jarvis_remote import parse_sections
@@ -17,12 +22,19 @@ from clio_relay.jobs.file_rules import (
     check_offset,
     check_relative,
     not_empty_refusal,
+    part_path,
     protected_refusal,
     resume_refusal,
 )
 from clio_relay.jobs.handles import FileEntry, FileKind
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import SHA256_PATTERN
+from clio_relay.site.remote_fetch import (
+    GRANT_POLL_S,
+    REMOTE_PULL_PYTHON,
+    revoked_refusal,
+    validate_remote_url,
+)
 from clio_relay.site.scripts import FRESH, q, root_expression
 
 _STAT = """\
@@ -380,6 +392,124 @@ class SshFileAccess:
         if result.exit_code != 0 or (found is None and "none" not in sections):
             raise self._failed("hash", path, result.error_text())
         return found if found and SHA256_PATTERN.match(found.lower()) else None
+
+    async def pull_remote(
+        self,
+        *,
+        url: str,
+        path: str,
+        overwrite: bool,
+        auth_header: str | None = None,
+        auth_host: str | None = None,
+        grant_alive: Callable[[], bool] | None = None,
+        grant_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Pull ``url`` directly onto the SSH site without bytes transiting relay."""
+        target_url = validate_remote_url(url)
+        if grant_alive is not None and not grant_alive():
+            raise revoked_refusal(grant_provider)
+        spec_line = (
+            json.dumps(
+                {
+                    "url": target_url,
+                    "overwrite": overwrite,
+                    "auth_header": auth_header,
+                    "auth_host": auth_host,
+                },
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        script = (
+            self._start(path)
+            + _KEEP
+            + "if command -v python3 >/dev/null 2>&1; then PY=python3\n"
+            + "elif command -v python >/dev/null 2>&1; then PY=python\n"
+            + 'else echo "@@error 0 python3 not found on site"; exit 1; fi\n'
+            + f'CLIO_FETCH_DEST="$p" "$PY" -u -c {q(REMOTE_PULL_PYTHON)}\n'
+        )
+        ssh_task = asyncio.create_task(
+            self.transport.ssh(
+                script,
+                data=spec_line,
+                timeout_s=None,
+                what="fetching remote file",
+                hold_stdin=True,
+                retry=False,
+            )
+        )
+        if grant_alive is None:
+            result = await ssh_task
+        else:
+
+            async def _watch() -> None:
+                while grant_alive():
+                    await asyncio.sleep(GRANT_POLL_S)
+
+            watch_task = asyncio.create_task(_watch())
+            done, pending = await asyncio.wait(
+                {ssh_task, watch_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            for task in pending:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            if watch_task in done and ssh_task not in done:
+                with contextlib.suppress(Refusal, OSError):
+                    await self.delete(part_path(path))
+                raise revoked_refusal(grant_provider)
+            result = await ssh_task
+            if not grant_alive():
+                with contextlib.suppress(Refusal, OSError):
+                    await self.delete(path)
+                with contextlib.suppress(Refusal, OSError):
+                    await self.delete(part_path(path))
+                raise revoked_refusal(grant_provider)
+
+        out = result.text()
+        for line in out.splitlines():
+            if line == "@@exists":
+                raise self._exists(path)
+            if line == "@@isdir":
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    f"{path} is a directory; give the file's own path",
+                    path=path,
+                )
+            if line == "@@aborted":
+                raise revoked_refusal(grant_provider)
+            if line.startswith("@@http "):
+                _, _, rest = line.partition(" ")
+                code_text, _, reason = rest.partition(" ")
+                code = int(code_text) if code_text.isdigit() else 0
+                if code in {401, 403}:
+                    raise Refusal(
+                        RefusalReason.NEEDS_SIGN_IN,
+                        f"remote source refused credentials (HTTP {code}) for {target_url}",
+                        provider=grant_provider or "https",
+                        status=code,
+                    )
+                if code == 404:
+                    raise Refusal(
+                        RefusalReason.PATH_NOT_FOUND,
+                        f"remote source returned HTTP 404 for {target_url}",
+                        url=target_url,
+                    )
+                raise Refusal(
+                    RefusalReason.UNREACHABLE,
+                    f"remote source returned HTTP {code} ({reason}) for {target_url}",
+                    url=target_url,
+                    status=code,
+                )
+            if line.startswith("@@error "):
+                _, _, detail = line.partition(" ")
+                raise self._failed("fetch", path, detail)
+            if line.startswith("@@fetch "):
+                payload: object = json.loads(line[len("@@fetch ") :])
+                if isinstance(payload, dict):
+                    return cast(dict[str, Any], payload)
+        raise self._failed("fetch", path, result.error_text() or out or "unknown fetch failure")
 
     def _cas(self, digest: str) -> str:
         digest = digest.lower()

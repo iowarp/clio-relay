@@ -21,6 +21,7 @@ sign-in; only a worker it cannot reach any more asks for one.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -32,7 +33,7 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import clio_relay
 from clio_relay.control_channel import ChannelDropped, ChannelEndpoint
@@ -47,7 +48,7 @@ from clio_relay.session_api import (
 if TYPE_CHECKING:
     from clio_relay.adapters.worker.config import Rendezvous, WorkerLink
 
-WORKER_PROTOCOL: Final = 7
+WORKER_PROTOCOL: Final = 8
 """3: the site's local adapter hands package jobs to ``jarvis ppl submit``. 4: it also
 stops them, installs their software and installs jarvis-cd (``/stop``, ``/install``,
 ``/install-jarvis``), and takes multi-package pipelines. 5: it runs light on the login
@@ -56,7 +57,8 @@ on ``/shutdown``, and holds an ``stcp`` or ``xtcp`` proxy as placement chose. 6:
 link is one of ``ssh``, ``stcp`` or ``xtcp`` (:mod:`clio_relay.links`); for ``xtcp`` it
 holds the ``stcp`` proxy too, so calls have a path while the punch fails. 7: it reports
 its :func:`relay_code`, and works in the ``work_dir`` relay sends, relay's directory on
-the account, which the ``ssh`` adapter shares."""
+the account, which the ``ssh`` adapter shares. 8: it serves ``/adapter/vault`` and sets
+``transport.useEncryption = true`` on its frp proxies."""
 REPLACE_FROM_PROTOCOL: Final = 7
 """The oldest worker protocol whose worker can place its successor: it writes files,
 runs a command and stops on ``/shutdown`` as the replacement needs."""
@@ -142,6 +144,10 @@ class WorkerConnection:
     @property
     def cluster(self) -> str:
         return self._cluster
+
+    @property
+    def spec(self) -> LinkSpec:
+        return self._spec
 
     @property
     def connected(self) -> bool:
@@ -342,6 +348,98 @@ class WorkerConnection:
             else:
                 stream.close()
 
+    async def open_stream(
+        self,
+        scope: Any,
+        *,
+        socket_path: str | None = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a bidirectional :class:`WebSocketMessageStream` over this worker's active link.
+
+        Works identically across ``ssh``, ``stcp``, and ``xtcp`` links and fails
+        closed with :class:`StreamLinkDownError` when the link is not up.
+        """
+        import asyncio
+
+        from websockets.asyncio.client import connect as ws_connect
+        from websockets.exceptions import WebSocketException
+
+        from clio_relay.streams.channel import WebSocketMessageStream
+        from clio_relay.streams.errors import StreamLinkDownError
+        from clio_relay.streams.routes import STREAM_SOCKET_HEADER
+        from clio_relay.streams.wire import (
+            HEARTBEAT_INTERVAL_S,
+            HEARTBEAT_TIMEOUT_S,
+            MAX_FRAME_BYTES,
+        )
+
+        endpoint, link = self._endpoint, self._link
+        if endpoint is None or link is None or not link.alive():
+            raise StreamLinkDownError(
+                f"the active worker link to {self._cluster!r} is down",
+                site_id=scope.site_id,
+            )
+        try:
+            opened = await asyncio.to_thread(link.open, timeout_s=min(timeout_s, 15.0))
+        except (OSError, LinkFailed) as exc:
+            raise StreamLinkDownError(
+                f"could not open stream channel over worker link to {self._cluster!r}: {exc}",
+                site_id=scope.site_id,
+            ) from exc
+
+        raw_sock = opened.socket
+        raw_sock.setblocking(False)
+        params: dict[str, str] = {
+            "scope_key": str(scope.scope_key),
+            "heartbeat_timeout_s": f"{HEARTBEAT_TIMEOUT_S:g}",
+        }
+        if socket_path:
+            params["socket_path"] = socket_path
+        query = urllib.parse.urlencode(params)
+        uri = f"ws://{endpoint.host}:{endpoint.port}/adapter/stream?{query}"
+        headers = {
+            "Authorization": f"Bearer {self._api_token}",
+            OWNER_SESSION_ID_HEADER: self._session_id,
+            SESSION_GENERATION_ID_HEADER: self._generation_id,
+        }
+        try:
+            ws = await ws_connect(
+                uri,
+                sock=raw_sock,
+                additional_headers=headers,
+                open_timeout=timeout_s,
+                max_size=MAX_FRAME_BYTES,
+                ping_interval=HEARTBEAT_INTERVAL_S,
+                ping_timeout=20.0,
+            )
+        except (OSError, TimeoutError, WebSocketException) as exc:
+            with contextlib.suppress(OSError):
+                raw_sock.close()
+            raise StreamLinkDownError(
+                f"worker stream handshake to {self._cluster!r} failed: {exc}",
+                site_id=scope.site_id,
+            ) from exc
+
+        remote_sock: str | None = None
+        response = getattr(ws, "response", None)
+        if response is not None:
+            resp_headers = getattr(response, "headers", None)
+            if resp_headers is not None:
+                found = resp_headers.get(STREAM_SOCKET_HEADER)
+                if isinstance(found, str) and found:
+                    remote_sock = found
+
+        return WebSocketMessageStream(
+            scope,
+            ws,
+            remote_socket_path=remote_sock,
+            link_alive=lambda: self.connected,
+            max_bytes=MAX_FRAME_BYTES,
+            heartbeat_interval_s=HEARTBEAT_INTERVAL_S,
+            heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
+        )
+
     def close(self, *, at_exit: bool = False) -> None:  # noqa: ARG002 - same call at exit
         """Release the streams and the link, also while ``connect`` is still bringing it up."""
         with self._lock:
@@ -384,6 +482,7 @@ def connection_for(
             secret=link.stcp_secret,
             server_name=host.address,
             stun_server=host.stun_server,
+            use_encryption=True,
         )
         spec = LinkSpec(
             protocol=link.link_mode, ports=(port,), frp=frp, wait_s=host.direct_wait_s, label=label

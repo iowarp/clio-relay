@@ -16,28 +16,40 @@ Relay uses [uv](https://docs.astral.sh/uv/) and Python 3.12.
 ```bash
 git clone https://github.com/iowarp/clio-relay
 cd clio-relay
-uv sync --all-extras
-uv run pytest tests/relay_next
+uv sync --all-extras --all-groups
+uv run pytest tests/contracts
 ```
 
 ## Checks
 
-A change is ready when all of these pass, with no test skipped:
+A change is ready when the static checks pass:
 
 ```bash
 uv run ruff check --fix
 uv run ruff format
 uv run pyright
-uv run pytest
 ```
 
-Some tests need a real site: a Slurm cluster, a Tapis tenant, an ssh host.
-They take its address from the environment and fail without it; run them
-where you have that site, or leave them to the maintainers.
+The tests are narrow and deep. There are three kinds, and CI runs all of them:
 
-The repository also keeps two ratchets: `scripts/check_file_size.py` (a file
-stays under 800 lines) and `scripts/check_pyright_ratchet.py` (the count of
-pyright errors only goes down).
+| Directory | What it proves |
+| --- | --- |
+| `tests/contracts/` | Relay's real boundaries: the MCP tools as CLIO and the marketplace consume them, relay state written by released versions, the JARVIS handoff, the guard and asks, where secrets may go, and each adapter's conformance |
+| `tests/e2e/` | Journeys a person takes, through the installed `clio-relay` and a real adapter and transport: run, files both ways, exec, cancel, gates, a worker link that drops and comes back, a JARVIS install, and a served port |
+| `tests/smoke/` | The installed wheel on Windows, macOS and Linux |
+
+Add a test when a change moves one of those boundaries or journeys. A fixed bug
+does not need its own test: make the journey or contract that should have
+caught it catch it.
+
+The journeys and some contracts need the Docker fixture sites
+(`scripts/ares/fixtures.sh up`, then point `CLIO_RELAY_FIXTURES_ENV` at the env
+file it writes). They fail without them, and are never skipped. The local
+journey, `tests/e2e/test_j1_local.py`, needs no fixtures:
+
+```bash
+uv run pytest tests/e2e/test_j1_local.py
+```
 
 CI also runs the conformance kit against the adapter template, the way its
 README tells a newcomer to, so a change to the adapter contract that breaks an
@@ -47,10 +59,6 @@ outside adapter fails here first:
 cd examples/adapter-template
 uv run pytest
 ```
-
-A second CI job runs the conformance kit for the `ssh` and `worker` adapters
-against Docker fixture sites (`scripts/ares/fixtures.sh up`). It is a regression
-check and does not gate merges.
 
 ## Layout
 
@@ -73,7 +81,7 @@ adapter carries it to the site.
 | `src/clio_relay/frp_visitor/` | Relay's own desktop frp visitor (stcp over tcp, websocket and wss), run as its own process by `serve` |
 | `src/clio_relay/testing/conformance/` | The conformance kit every adapter passes |
 | `src/clio_relay/testing/fixture_adapter.py` | A simulated site for relay's own tests; `tests/conftest.py` registers it, since it is not a shipped entry point |
-| `tests/` | Tests, one directory per area |
+| `tests/` | `contracts/`, `e2e/` and `smoke/`, as in the checks above; `fixtures/` holds the Docker fixture sites |
 | `docs/` | The documentation people read; `docs/design/` holds the design record |
 
 ## Writing

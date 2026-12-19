@@ -134,8 +134,13 @@ class GrantFileProvider:
         return "signed_in"
 
 
-def provider(name: str = "globus") -> TokenProvider:
-    """Return the provider ``name`` relay is serving with, or the grant-file stand-in."""
+def provider(
+    name: str = "globus",
+    *,
+    site_id: str | None = None,
+    profile: str | None = None,
+) -> TokenProvider:
+    """Return the provider ``name`` relay is serving with, scoped to site/profile when given."""
     try:
         module = importlib.import_module("clio_relay.identity")
     except ImportError:
@@ -143,7 +148,12 @@ def provider(name: str = "globus") -> TokenProvider:
     shared = getattr(module, "shared", None)
     if not callable(shared):
         return GrantFileProvider(name)
-    found: object = cast(Any, shared()).get(name)
+    identities = cast(Any, shared())
+    for_site = getattr(identities, "for_site", None)
+    if callable(for_site) and (site_id is not None or profile is not None):
+        found: object = for_site(name, site_id=site_id, profile=profile)
+    else:
+        found = identities.get(name)
     if found is None:
         return GrantFileProvider(name)
     return cast(TokenProvider, found)

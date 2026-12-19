@@ -1,13 +1,5 @@
 """The ONE canonical stcp/xtcp proxy name a cluster's link resolves to (clio-relay#279).
 
-A dedicated single-function module rather than adding this to ``frp_link.py``
-(the more obvious home, already the shared frp-link substrate): that module
-sits right at the file-size ratchet's 800-line cap
-(``scripts/check_file_size.py``), and this codebase's own convention when a
-capped file has no room is a new, tightly-scoped owner module -- not a new
-baseline entry (baselines only ratchet down, per the cleanup program's
-ground rules) and not bolting one more concern onto an already-full file.
-
 ``frpc_unit.py`` (the cluster-side proxy TOML/unit renderer, clio-relay#279)
 imports :func:`canonical_proxy_name` from here, and the worker adapter stores
 the same name in the cluster's ``frp_transport.proxy_name`` for the desktop's

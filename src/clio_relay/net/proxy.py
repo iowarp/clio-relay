@@ -59,6 +59,11 @@ _SOCKS_REPLIES = {
 class ProxyError(ConnectionError):
     """The proxy did not open the tunnel."""
 
+    def __init__(self, message: str, *, status: int | None = None, detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
 
 @dataclass(frozen=True)
 class Proxy:
@@ -218,17 +223,33 @@ async def _connect(wire: _Wire, host: str, port: int) -> None:
         token = base64.b64encode(f"{proxy.username}:{proxy.password}".encode()).decode()
         lines.append(f"Proxy-Authorization: Basic {token}")
     await wire.send(("\r\n".join(lines) + "\r\n\r\n").encode())
-    head = b""
-    while not head.endswith(b"\r\n\r\n"):
-        if len(head) >= _HEADER_LIMIT:
-            raise ProxyError(f"the proxy at {proxy.shown} sent an answer too long to read")
-        head += await wire.exactly(1, " before it answered CONNECT")
-    status = head.split(b"\r\n", 1)[0].decode("latin-1").strip()
-    fields = status.split(" ", 2)
-    if len(fields) < 2 or not fields[0].startswith("HTTP/") or not fields[1].isdigit():
-        raise ProxyError(f"the proxy at {proxy.shown} did not answer CONNECT: {status!r}")
-    if not 200 <= int(fields[1]) < 300:
-        raise ProxyError(f"the proxy at {proxy.shown} refused CONNECT {authority}: {status}")
+    while True:
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            if len(head) >= _HEADER_LIMIT:
+                raise ProxyError(f"the proxy at {proxy.shown} sent an answer too long to read")
+            head += await wire.exactly(1, " before it answered CONNECT")
+        header_lines = head.decode("latin-1").split("\r\n")
+        status = header_lines[0].strip()
+        fields = status.split(" ", 2)
+        if len(fields) < 2 or not fields[0].startswith("HTTP/") or not fields[1].isdigit():
+            raise ProxyError(f"the proxy at {proxy.shown} did not answer CONNECT: {status!r}")
+        code = int(fields[1])
+        if 100 <= code < 200:
+            continue
+        if not 200 <= code < 300:
+            detail = ""
+            for line in header_lines[1:]:
+                name, sep, value = line.partition(":")
+                if sep and name.strip().lower() == "x-clio-error":
+                    detail = value.strip()
+                    break
+            raise ProxyError(
+                f"the proxy at {proxy.shown} refused CONNECT {authority}: {status}",
+                status=code,
+                detail=detail,
+            )
+        return
 
 
 async def _socks5(wire: _Wire, host: str, port: int) -> None:

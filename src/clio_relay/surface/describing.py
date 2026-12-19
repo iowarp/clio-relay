@@ -114,7 +114,8 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
 
     It asks the adapter that serves ``describe`` whether a sign-in is needed. Most read
     the local credential or connection state; the worker adapter also checks that its
-    worker answers, with one status request that runs nothing on the site.
+    worker answers, with one status request that runs nothing on the site. A site
+    relay is bringing back by itself is ``reconnecting``: it needs no sign-in.
     """
     try:
         name, _config, skipped = service.route(site, "describe")
@@ -124,10 +125,30 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
         adapter = service.adapter_named(site, name)
         need = await adapter.sign_in_needed()
     except Refusal as refusal:
+        if refusal.data.get("reconnecting"):
+            return {"state": "reconnecting", "detail": refusal.message}
         return {"state": "unavailable", "reason": refusal.reason.value, "detail": refusal.message}
     if need is not None:
         return {"state": "needs_sign_in", "provider": need.provider, "detail": need.text}
     return {"state": "ready"}
+
+
+def _credential_location(service: RelayService, *, site: SiteEntry | None = None) -> dict[str, Any]:
+    """Return the ``CredentialLocationInfo`` JSON payload for ``describe``."""
+    from clio_relay.identity.store import TokenStore
+
+    provider_store = getattr(service.ask_provider, "token_store", None)
+    if callable(provider_store):
+        store = cast(TokenStore, provider_store())
+    else:
+        store = TokenStore(config_dir=service.paths.config_dir)
+    scope = ""
+    if site is not None:
+        if site.identity_profile:
+            scope = f"site/{site.id} (profile:{site.identity_profile})"
+        else:
+            scope = f"site/{site.id}"
+    return store.credential_location(scope=scope).model_dump(mode="json")
 
 
 async def relay_report(service: RelayService) -> dict[str, Any]:
@@ -151,6 +172,7 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
         ],
         "adapters": registry.names(),
         "verbs": list(VERBS),
+        "credential_location": _credential_location(service),
     }
 
 
@@ -229,6 +251,11 @@ async def _fetch_site_info(service: RelayService, site: SiteEntry) -> tuple[dict
         return {"info": None, "refusal": refusal.to_dict()}, False
 
 
+async def site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
+    """Return cached described info (or refusal) for ``site``."""
+    return await _site_info(service, site)
+
+
 async def _site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     cache = _cache(service)
     return await _coalesced_cached(
@@ -271,6 +298,7 @@ async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
         "skill": skill,
         **packages,
         "jobs": site_jobs(service, site.id),
+        "credential_location": _credential_location(service, site=site),
         **info_part,
     }
 

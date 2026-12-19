@@ -258,7 +258,10 @@ Always allow.
 
 The question shows the nodes, the ranks per node, the cores per rank and
 whether the job takes whole nodes (exclusive), the walltime, the most the
-job may use in node-hours, the queue and the account. For a package job it is
+job may use in node-hours, the queue and the account. A whole-node job also
+says what each node holds, in physical cores and the threads the scheduler
+counts as CPUs ("1 whole node of 20 cores (40 threads)"), and the card's
+charge carries both as `cores_per_node` and `threads_per_node`. For a package job it is
 JARVIS's own plan, made and sealed before the question is asked: the Slurm
 CPUs per rank (cores per rank times the resource graph's threads per core, or
 a typed unknown with its reason), the plan's directives and packages, what

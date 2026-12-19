@@ -41,25 +41,30 @@ from clio_relay.adapters import registry
 from clio_relay.asks.pages import outcome
 from clio_relay.asks.signin import mode_of
 from clio_relay.identity.probe import load as load_probes
-from clio_relay.identity.probe import probes_file
+from clio_relay.identity.probe import probes_file, try_site
 from clio_relay.identity.store import keyring_usable
 from clio_relay.jobs.records import write_json_atomic
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.surface.a2ui import adding, cards, i18n, protocol, surfaces, table
-from clio_relay.surface.a2ui.actions import Outcome, TabActions
+from clio_relay.surface.a2ui.actions import Handler, Outcome, TabActions
+from clio_relay.surface.a2ui.dialog_actions import DIALOG_PATHS, TEST_TIMEOUT_S
 from clio_relay.surface.a2ui.forms import Form, form
 from clio_relay.surface.a2ui.protocol import (
+    COMPUTE_REDESIGN,
     MIME_TYPE,
     RELAY_CATALOG_ID,
     TABLE_PICKER,
     A2UIClient,
     Message,
     a2ui_client,
+    downgrade_v0911,
     embedded,
     request_locale,
 )
+from clio_relay.surface.a2ui.site_details import facts_file, load_site_facts
 from clio_relay.surface.a2ui.surfaces import (
+    ADD_DIALOG,
     ADD_SURFACE,
     SIGN_IN_DIALOG,
     SITES_SURFACE,
@@ -81,7 +86,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TAB_URI = "a2ui://clio-relay/compute"
-WATCH_INTERVAL_S = 2.0
+WATCH_INTERVAL_S = 0.5
+TEST_CANCEL_POLL_S = 0.2
+"""How often an in-flight Add site test checks shared tab state for cross-process Stop/Close."""
 LIVE_INTERVAL_S = 30.0
 """How often the page reads its sites' live state again while a client hears changes."""
 READ_BUDGET_S = 0.25
@@ -226,6 +233,9 @@ class ComputeTab(TabActions):
         self._announcing: asyncio.Task[None] | None = None
         self._late: set[asyncio.Task[SiteView]] = set()
         self._identity_locks: dict[str, asyncio.Lock] = {}
+        self._test_gen = 0
+        self._test_task: asyncio.Task[Any] | None = None
+        self._testing_line = ""
         signins = getattr(service.ask_provider, "signins", None)
         add_listener = getattr(signins, "add_listener", None)
         if callable(add_listener):
@@ -248,10 +258,19 @@ class ComputeTab(TabActions):
         asyncio.get_running_loop().create_task(self._handle_sign_in_event(site_id, ask_id, state))
 
     async def _handle_sign_in_event(self, site_id: str, ask_id: str, state: str) -> None:
+        resume_add = False
         if state == "done":
             async with self._lock:
                 await asyncio.to_thread(self._load_state)
                 changed = False
+                if self.state.add.get("sign_in_ask") == ask_id:
+                    self.state.add.pop("sign_in_ask", None)
+                    self.state.add.pop("sign_in", None)
+                    draft = as_dict(self.state.add.get("draft"))
+                    draft["detected_interactive"] = True
+                    self.state.add["draft"] = draft
+                    resume_add = self.state.dialog == ADD_DIALOG
+                    changed = True
                 if self.state.sign_ins.get(site_id) == ask_id:
                     self.state.sign_ins.pop(site_id, None)
                     changed = True
@@ -265,12 +284,31 @@ class ComputeTab(TabActions):
                 self._reading.pop(site_id, None)
                 await self._clear_probe(site_id)
                 if changed:
-                    site = self._site(site_id)
-                    title = site.title if site is not None else site_id
-                    self.state.notice = f"Connected to {title}."
+                    if not resume_add:
+                        site = self._site(site_id)
+                        title = site.title if site is not None else site_id
+                        self.state.notice = f"Connected to {title}."
                     await asyncio.to_thread(self._save_state)
                     self._seen = await asyncio.to_thread(self._snapshot)
+            if resume_add:
+                await self._resume_add_test()
+                return
             await self.views(READ_BUDGET_S, again=True)
+        await self.changes.resource_updated(TAB_URI)
+
+    async def _resume_add_test(self) -> None:
+        """Re-run Step 3 Test automatically once an inline SSH sign-in succeeds."""
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            if self.state.dialog != ADD_DIALOG:
+                return
+            draft = as_dict(self.state.add.get("draft"))
+        handler = await self.test_first("add", draft)
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            await handler("add", draft)
+            await asyncio.to_thread(self._save_state)
+            self._seen = await asyncio.to_thread(self._snapshot)
         await self.changes.resource_updated(TAB_URI)
 
     # What the tab remembers, shared by every relay process serving it
@@ -548,6 +586,27 @@ class ComputeTab(TabActions):
         except (OSError, TypeError, ValueError):  # the next process reads the sites again
             logger.debug("could not store the tab's site views", exc_info=True)
 
+    def _held_signed_in(self, site: SiteEntry) -> bool | None:
+        """Read whether a connection is currently held locally (never connects)."""
+        try:
+            adapter = self.service.adapter_for(site, "describe")
+        except Exception:
+            return None
+        transport: Any = getattr(adapter, "transport", None)
+        signed_in_fn: Any = getattr(transport, "signed_in", None)
+        if callable(signed_in_fn):
+            try:
+                return bool(signed_in_fn())
+            except Exception:
+                return None
+        adapter_signed_in: Any = getattr(adapter, "signed_in", None)
+        if callable(adapter_signed_in):
+            try:
+                return bool(adapter_signed_in())
+            except Exception:
+                return None
+        return None
+
     async def views(
         self, budget_s: float | None = None, *, again: bool | None = None
     ) -> list[SiteView]:
@@ -561,6 +620,7 @@ class ComputeTab(TabActions):
         """
         identities = self._identities()
         probes = load_probes(self.service.paths)
+        site_facts = load_site_facts(self.service.paths)
         sites = self.service.sites.list()
         if self._known is None:
             await asyncio.to_thread(self._known_views)
@@ -588,7 +648,14 @@ class ComputeTab(TabActions):
                     view = SiteView(site=site, status=dict(CHECKING))
                 elif _stale(view):
                     view = replace(view, status=_last_known_status(view))
-            found.append(_reconcile_probe(view, probe))
+            reconciled = _reconcile_probe(view, probe)
+            found.append(
+                replace(
+                    reconciled,
+                    held_signed_in=self._held_signed_in(site),
+                    facts=site_facts.get(site.id),
+                )
+            )
         self._shown = {view.site.id: view for view in found}
         if late:
             self._late.update(late)
@@ -621,10 +688,28 @@ class ComputeTab(TabActions):
 
     def _catalog(self) -> list[SiteEntry]:
         try:
-            return list(catalog.sites())
+            return [
+                entry for entry in catalog.sites() if entry.adapter in registry.OFFERED_PROTOCOLS
+            ]
         except Refusal as refusal:
             logger.warning("reading the catalog for the tab: %s", refusal.message)
             return []
+
+    def _refresh_add_sign_in(self) -> None:
+        """Keep the inline Step 3 SSH sign-in snapshot current without writing state."""
+        ask_id = str(self.state.add.get("sign_in_ask") or "")
+        if not ask_id:
+            self.state.add.pop("sign_in", None)
+            return
+        ask = self.service.asks.get(ask_id)
+        if ask is None or outcome(ask) is not None:
+            self.state.add.pop("sign_in_ask", None)
+            self.state.add.pop("sign_in", None)
+            return
+        snap_fn = getattr(self.service.ask_provider, "sign_in_snapshot", None)
+        snap = as_dict(snap_fn(ask)) if callable(snap_fn) else {}
+        if snap:
+            self.state.add["sign_in"] = snap
 
     async def _surfaces(
         self, views: list[SiteView], client: A2UIClient
@@ -633,11 +718,22 @@ class ComputeTab(TabActions):
         forms = self.forms()
         self.state.sign_in_status = await asyncio.to_thread(self.sign_in_states)
         self.state.links = await asyncio.to_thread(self.sign_in_links)
+        await asyncio.to_thread(self._refresh_add_sign_in)
+        self.state.testing = self.testing_status()
         if client.catalog_id == RELAY_CATALOG_ID:
             inputs = await asyncio.to_thread(self.dialog_inputs)
             inputs.rich = client.knows(TABLE_PICKER)
-            page = table.endpoints_surface(views, self.state, forms, self.tokens, inputs)
-            return {SITES_SURFACE: page}
+            components, data = table.endpoints_surface(
+                views,
+                self.state,
+                forms,
+                self.tokens,
+                inputs,
+                config_dir=self.service.paths.config_dir,
+            )
+            if not client.knows(COMPUTE_REDESIGN):
+                components = downgrade_v0911(components)
+            return {SITES_SURFACE: (components, data)}
         return {
             SITES_SURFACE: cards.sites_surface(views, self.state, forms, self.tokens),
             ADD_SURFACE: adding.add_surface(forms, self._catalog(), self.state, self.tokens),
@@ -673,6 +769,7 @@ class ComputeTab(TabActions):
             self.service.paths.sites_file,
             self.service.sites.defaults_path,
             probes_file(self.service.paths),
+            facts_file(self.service.paths),
             self._state_file,
         ):
             try:
@@ -747,6 +844,90 @@ class ComputeTab(TabActions):
         finally:
             i18n.reset(spoken)
 
+    def _test_is_active(self, test_id: str) -> bool:
+        """Return True while ``test_id`` is still the active test in shared tab state."""
+        if self._test_id != test_id:
+            return False
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        loaded = TabState.from_dict(data)
+        active = as_dict(loaded.add.get("testing"))
+        return loaded.dialog == ADD_DIALOG and active.get("id") == test_id
+
+    def _clear_testing_on_disk(self, test_id: str) -> None:
+        """Best-effort cleanup if a test RPC is cancelled externally before recording."""
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        loaded = TabState.from_dict(data)
+        if as_dict(loaded.add.get("testing")).get("id") != test_id:
+            return
+        loaded.add.pop("testing", None)
+        try:
+            write_json_atomic(self._state_file, loaded.to_dict())
+        except OSError:
+            logger.debug("could not clear cancelled test state", exc_info=True)
+
+    async def test_first(self, _subject: str, values: dict[str, Any]) -> Handler:
+        """Start an Add site test and run its network check off the tab lock."""
+        async with self._lock:
+            await asyncio.to_thread(self._load_state)
+            started = self._start_test(values)
+            await asyncio.to_thread(self._save_state)
+            self._seen = await asyncio.to_thread(self._snapshot)
+        if started is None:
+
+            async def invalid(_subject: str, _values: dict[str, Any]) -> Outcome:
+                return Outcome(ok=False, resend={SITES_SURFACE: DIALOG_PATHS})
+
+            return invalid
+        built, _draft, test_id, started_key = started
+        assert built.entry is not None
+        await self.changes.resource_updated(TAB_URI)
+        started_at = time.monotonic()
+        result: tuple[str, str | None, Any] | None = None
+        if self._test_id == test_id:
+            task: asyncio.Task[Any] = asyncio.create_task(
+                try_site(built.entry, self.service.paths, once=True)
+            )
+            self._test_task = task
+
+            async def watch_cancel() -> None:
+                while not task.done():
+                    await asyncio.sleep(TEST_CANCEL_POLL_S)
+                    if not await asyncio.to_thread(self._test_is_active, test_id):
+                        task.cancel()
+                        return
+
+            watcher: asyncio.Task[None] = asyncio.create_task(watch_cancel())
+            try:
+                result = await asyncio.wait_for(task, TEST_TIMEOUT_S)
+            except asyncio.CancelledError:
+                if self._test_id == test_id and await asyncio.to_thread(
+                    self._test_is_active, test_id
+                ):
+                    self._test_id = ""
+                    await asyncio.to_thread(self._clear_testing_on_disk, test_id)
+                    raise
+                result = None
+            except TimeoutError:
+                result = ("unreachable", None, None)
+            finally:
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
+                if self._test_task is task:
+                    self._test_task = None
+        seconds = time.monotonic() - started_at
+
+        async def record(_subject: str, _values: dict[str, Any]) -> Outcome:
+            return await self._apply_test(built, test_id, started_key, result, seconds)
+
+        return record
+
     async def _act(
         self,
         ctx: Context | None,
@@ -812,13 +993,14 @@ class ComputeTab(TabActions):
                 is_error=True,
             )
         handler = self._handlers()[action]
+        merged = as_dict(values) | (choice or {})
         failed: Exception | None = None
         first = self._reaching().get(action)
         if first is not None:
             # Its step that reaches a site runs before the lock, so other presses
             # on the page don't wait on that site.
             try:
-                handler = await first(grant.subject)
+                handler = await first(grant.subject, merged)
             except Exception as exc:  # said under the lock, as a handler's failure is
                 failed = exc
         async with self._lock:
@@ -827,7 +1009,7 @@ class ComputeTab(TabActions):
             try:
                 if failed is not None:
                     raise failed
-                outcome = await handler(grant.subject, as_dict(values) | (choice or {}))
+                outcome = await handler(grant.subject, merged)
             except Exception as exc:  # the tab says what failed rather than going blank
                 logger.exception("the Compute page's %s action failed", action)
                 self.state.notice = f"That did not work: {type(exc).__name__}."
@@ -841,8 +1023,9 @@ class ComputeTab(TabActions):
                 if self._known is not None:
                     self._known.pop(grant.subject, None)
                 self._reading.pop(grant.subject, None)
-            await asyncio.to_thread(self._save_state)
-            self._seen = await asyncio.to_thread(self._snapshot)
+            if outcome.persist:
+                await asyncio.to_thread(self._save_state)
+                self._seen = await asyncio.to_thread(self._snapshot)
             # Within the page's read budget: a site that is slow to answer shows what
             # relay last knew, and the page is announced again when its read ends.
             views = await self.views(READ_BUDGET_S, again=True)
@@ -896,7 +1079,7 @@ class _HideFromPlainClients(Middleware):
         return [item for item in resources if str(getattr(item, "uri", "")) != TAB_URI]
 
 
-def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
+def _action_tool(server: FastMCP[Any], compute_tab: ComputeTab, action: str) -> None:
     async def act(
         ctx: Context,
         token: Annotated[
@@ -908,15 +1091,49 @@ def _action_tool(server: FastMCP[Any], tab: ComputeTab, action: str) -> None:
         row: Annotated[str, PydanticField(description="The table row the action came from")] = "",
         column: Annotated[str, PydanticField(description="The table column picked in")] = "",
         value: Annotated[Any, PydanticField(description="The value picked")] = None,
+        tab: Annotated[str, PydanticField(description="The tab selected in Tabs.onTabChange")] = "",
+        step: Annotated[str, PydanticField(description="The step id in clio.step-list.v1")] = "",
+        prompt_id: Annotated[
+            str, PydanticField(description="Prompt id for inline SSH sign-in answer")
+        ] = "",
+        toggle_advanced: Annotated[
+            bool, PydanticField(description="Toggle Advanced section inside Edit")
+        ] = False,
+        refresh_edit: Annotated[
+            bool, PydanticField(description="Redraw Edit dialog on conditional picker change")
+        ] = False,
+        field: Annotated[str, PydanticField(description="Field key that triggered redraw")] = "",
+        close_inspector: Annotated[
+            bool, PydanticField(description="Close the right-side site inspector")
+        ] = False,
         reaches: Annotated[
             Any,
             PydanticField(description="Where the button connects; for the page, not used here"),
         ] = None,
     ) -> ToolResult:
-        # A table row adds row, column and value; a picker adds value.
-        choice = {"column": column, "value": value} if (column or value is not None) else None
+        # A table row adds row, column and value; Tabs adds tab; step-list adds value/step.
+        choice_map: dict[str, Any] = {}
+        if column:
+            choice_map["column"] = column
+        if value is not None:
+            choice_map["value"] = value
+        if tab:
+            choice_map["tab"] = tab
+        if step:
+            choice_map["step"] = step
+        if prompt_id:
+            choice_map["prompt_id"] = prompt_id
+        if toggle_advanced:
+            choice_map["toggle_advanced"] = True
+        if refresh_edit:
+            choice_map["refresh_edit"] = True
+        if field:
+            choice_map["field"] = field
+        if close_inspector:
+            choice_map["close_inspector"] = True
+        choice = choice_map or None
         del row, reaches
-        return await tab.act(ctx, action, token, values, choice)
+        return await compute_tab.act(ctx, action, token, values, choice)
 
     server.tool(
         name=action,

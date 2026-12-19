@@ -13,6 +13,9 @@ config:
   endpoint: eb28e239-288a-4974-8341-27c49cacb37a
   user_config_keys:
     queue: partition
+alternatives:
+  ssh: {}
+  worker: {}
 policy: guarded
 spend:
   ask: always
