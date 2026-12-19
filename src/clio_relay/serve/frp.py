@@ -128,6 +128,7 @@ def render_visitors(
     *,
     direct: bool,
     direct_wait_s: float = 10,
+    use_encryption: bool = False,
 ) -> str:
     """The desktop visitor: one per ``(base name, local port)``, bound to loopback only (RL22).
 
@@ -153,6 +154,8 @@ def render_visitors(
                 f"fallbackTo = {_q(stcp)}",
                 f"fallbackTimeoutMs = {round(direct_wait_s * 1000)}",
             ]
+            if use_encryption:
+                lines.append("transport.useEncryption = true")
         lines += [
             "",
             "[[visitors]]",
@@ -163,6 +166,8 @@ def render_visitors(
             'bindAddr = "127.0.0.1"',
             f"bindPort = {-1 if direct else local_port}",
         ]
+        if use_encryption:
+            lines.append("transport.useEncryption = true")
     return "\n".join(lines) + "\n"
 
 

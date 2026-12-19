@@ -130,8 +130,10 @@ if TYPE_CHECKING:
     from clio_relay.sites.models import SiteEntry
     from clio_relay.streams.channel import MessageStream
 
-Verb = Literal["describe", "run", "exec", "files", "serve"]
+Verb = Literal["describe", "run", "exec", "files", "serve", "vault"]
 VERBS: tuple[Verb, ...] = get_args(Verb)
+VaultOp = Literal["where", "receive", "release", "list"]
+VaultStoreChoice = Literal["auto", "files", "os"]
 ASKED_WHEN_ADDED = "x-relay-asked-when-added"
 """A ``Config`` property's JSON Schema key: the add dialog asks for this optional
 setting too. Give it as ``Field(..., json_schema_extra=ASK_WHEN_ADDED)``."""
@@ -594,6 +596,20 @@ class BaseAdapter[ConfigT: BaseModel]:
     async def serve(self, spec: ServiceSpec, *, operation_id: str) -> Endpoint:
         raise not_implemented(self.name, "serve", self.not_offered.get("serve"))
 
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials."""
+        del op, bundle, delegation_id, clio_python, vault_dir, vault_store
+        raise not_implemented(self.name, "vault")
+
     async def open_stream(
         self,
         *,
@@ -788,6 +804,8 @@ __all__ = [
     "ASK_WHEN_ADDED",
     "SHOWN_WHEN_KEY",
     "VERBS",
+    "VaultOp",
+    "VaultStoreChoice",
     "shown_when",
     "Adapter",
     "AdapterContext",

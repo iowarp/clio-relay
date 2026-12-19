@@ -1,9 +1,9 @@
 """Host-agnostic bidirectional message streams over active relay links.
 
-Relay carries opaque ``MessageFrame`` envelopes (matching ``clio.issuer.v1``)
-between a site's ``0600`` ``SO_PEERCRED`` Unix domain socket (or direct stdio
-peer) and a workstation upstream handler or WebSocket without any grant logic,
-CLIO coupling, or secrets stored on the site.
+Relay carries opaque ``MessageFrame`` envelopes between a site's ``0600``
+``SO_PEERCRED`` Unix domain socket (or direct stdio peer) and a workstation
+upstream handler or WebSocket without any application coupling or secrets
+stored on the site.
 """
 
 from __future__ import annotations

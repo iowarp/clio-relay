@@ -87,6 +87,7 @@ def link_spec(
         ca_file=ca_file,
         server_name=rendezvous.tls_name(),
         stun_server=rendezvous.stun_server,
+        use_encryption=False,
     )
     return LinkSpec(
         protocol="xtcp" if rendezvous.direct else "stcp",

@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
 from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from clio_relay import (
@@ -25,7 +27,13 @@ from clio_relay import (
     site_outputs,
 )
 from clio_relay.adapters import registry
-from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteAdded, Verb
+from clio_relay.adapters.base import (
+    AdapterContext,
+    BaseAdapter,
+    SiteAdded,
+    VaultOp,
+    Verb,
+)
 from clio_relay.adapters.hooks import (
     Ask,
     AskProvider,
@@ -1341,6 +1349,102 @@ class RelayService:
         if skipped:
             shown["skipped"] = [item.model_dump() for item in skipped]
         return shown
+
+    async def vault(
+        self,
+        site: str,
+        op: VaultOp,
+        *,
+        handoff_path: str | None = None,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials.
+
+        This is relay's own operation carrying no agent-written command, so the
+        guard is not consulted. For ``receive``, ``handoff_path`` is read and
+        deleted in a ``finally`` block before invoking the adapter.
+        """
+        payload: bytes | None = bundle
+        if op == "receive":
+            if payload is None:
+                if not handoff_path:
+                    raise Refusal(
+                        RefusalReason.INVALID_ARGUMENTS,
+                        "vault receive requires handoff_path or bundle",
+                        site=site,
+                    )
+                handoff = Path(handoff_path)
+                try:
+                    payload = handoff.read_bytes()
+                except FileNotFoundError as exc:
+                    raise Refusal(
+                        RefusalReason.PATH_NOT_FOUND,
+                        f"handoff file not found: {handoff_path}",
+                        site=site,
+                    ) from exc
+                except OSError as exc:
+                    raise Refusal(
+                        RefusalReason.INVALID_ARGUMENTS,
+                        f"could not read handoff file: {exc.strerror or 'os error'}",
+                        site=site,
+                    ) from exc
+                finally:
+                    with contextlib.suppress(OSError):
+                        handoff.unlink(missing_ok=True)
+            try:
+                parsed: object = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "vault bundle must be valid UTF-8 JSON",
+                    site=site,
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "vault bundle must be a JSON object",
+                    site=site,
+                )
+        entry = self.site(site)
+        name, config, _ = self.route(entry, "vault")
+        adapter = self._build(entry, name, config)
+        sign_in = await _sign_in_needed(adapter)
+        if sign_in is not None:
+            raise Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                str(getattr(sign_in, "message", f"sign in to {entry.title}")),
+                site=entry.id,
+                provider=getattr(sign_in, "provider", None),
+            )
+        result = await adapter.vault(
+            op,
+            bundle=payload,
+            delegation_id=delegation_id,
+            clio_python=entry.clio_python,
+            vault_dir=entry.vault_dir,
+            vault_store=entry.vault_store,
+        )
+        if op == "where":
+            updates: dict[str, Any] = {}
+            discovered_py = result.get("clio_python")
+            if (
+                entry.clio_python is None
+                and isinstance(discovered_py, str)
+                and discovered_py.strip()
+            ):
+                updates["clio_python"] = discovered_py.strip()
+            discovered_dir = result.get("vault_dir")
+            if (
+                entry.vault_dir is None
+                and isinstance(discovered_dir, str)
+                and discovered_dir.strip()
+            ):
+                updates["vault_dir"] = discovered_dir.strip()
+            if updates:
+                with contextlib.suppress(Refusal):
+                    self.sites.edit(entry.id, updates)
+        return result
 
     # views
 

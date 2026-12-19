@@ -325,6 +325,7 @@ class FrpRoute:
     ca_file: str | None = None
     server_name: str | None = None
     stun_server: str | None = None
+    use_encryption: bool = True
 
 
 @dataclass(frozen=True)
@@ -412,6 +413,7 @@ def launch(spec: LinkSpec, directory: Path) -> tuple[list[str], dict[str, str]]:
         [(port.name, port.local) for port in spec.ports],
         direct=spec.protocol == "xtcp",
         direct_wait_s=spec.wait_s,
+        use_encryption=route.use_encryption,
     )
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "visitor.toml"
