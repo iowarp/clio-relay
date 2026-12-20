@@ -463,6 +463,22 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         "  fi\n"
         "fi\n"
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
+        "  JP=\n"
+        "  JB_BASE=${JB%/bin/jarvis}\n"
+        '  for cand in "$JB_BASE/tools/jarvis-cd/bin/python" '
+        '"$JB_BASE/uv-tools/jarvis-cd/bin/python" "${JB%/*}/python"; do\n'
+        '    if [ -x "$cand" ]; then JP="$cand"; break; fi\n'
+        "  done\n"
+        '  if [ -z "$JP" ]; then\n'
+        '    shb=$(head -n 1 "$JB" 2>/dev/null '
+        '| sed -n "s/^#![[:space:]]*\\([^[:space:]]*\\).*/\\1/p")\n'
+        '    case ${shb##*/} in python*) [ -x "$shb" ] && JP="$shb" ;; esac\n'
+        "  fi\n"
+        '  if [ -n "$JP" ]; then\n'
+        '    JPV=$("$JP" -c \'import sys; print(".".join(map(str, sys.version_info[:3])))\' '
+        "</dev/null 2>/dev/null) || JPV=\n"
+        '    [ -n "$JPV" ] && printf "%s\\n" "@@jarvis_python $JPV"\n'
+        "  fi\n"
         + jarvis_graph.NO_BUILTIN
         + 'T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"\n'
         'echo "@@graph"\n'

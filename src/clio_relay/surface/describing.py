@@ -201,7 +201,11 @@ async def _fetch_package_listing(
                 "setup": jarvis_submit.SETUP_STEP,
             }
             return {"packages": [], "jarvis": setup}, False
-        note["jarvis"] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
+        jarvis_note: dict[str, Any] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
+        pyver = service.packages.python_version(site.id)
+        if pyver is not None:
+            jarvis_note["python_version"] = pyver
+        note["jarvis"] = jarvis_note
         cacheable = True
     except Refusal as refusal:
         note["packages_note"] = f"the last listing read; listing now failed: {refusal.message}"
