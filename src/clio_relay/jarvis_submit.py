@@ -1179,6 +1179,7 @@ def record_status(
         issues=issues,
         site_facts=_dict(metadata.get("site_facts")) or None,
         outcomes=_dict(metadata.get("outcomes")) or None,
+        phase_timings=_dict(metadata.get("phase_timings")) or None,
         started_at=scheduler_start(record, job_id),
         ended_at=scheduler_end_time(record) if state.final else None,
         scheduler_end=(_dict(metadata.get("scheduler_end")) or None) if state.final else None,

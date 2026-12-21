@@ -95,6 +95,14 @@ class SiteEntry(BaseModel):
         default="auto",
         description="Site vault store preference: auto, files, or os",
     )
+    records_dir: str | None = Field(
+        default=None,
+        description=(
+            "Site-side directory holding shared immutable run records for this site "
+            "(e.g. a project/org directory on shared storage, or ~/clio-relay-runs/records "
+            "when unset). Must stay outside relay's .clio-relay directory."
+        ),
+    )
 
     @property
     def title(self) -> str:
