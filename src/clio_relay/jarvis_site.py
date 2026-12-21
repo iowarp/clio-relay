@@ -35,7 +35,7 @@ every valid Spack spec form, including virtual edge attributes like ``^[virtuals
 pip unpacks beside the environment it fills, not in the node's own temp)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "a5db3dc6ecff568a1fee92a0fc7757eeed6e5c0d"
+CLIO_JARVIS_REF = "e54b8ba6499d13f70af067ad732787ec89141216"
 """The clio-jarvis ref relay registers in a site's root (clio-jarvis checks branch: slicer3d
 supports offscreen EGL and OSMesa and discovers Mesa prefixes from JARVIS's site catalog)."""
 CLIO_JARVIS = "clio_jarvis"
