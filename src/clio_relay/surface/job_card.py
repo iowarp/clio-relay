@@ -179,10 +179,20 @@ def _job(record: OperationRecord) -> JobSpec | None:
     return None
 
 
+def _in_install_phase(record: OperationRecord) -> bool:
+    if record.kind == "install":
+        return True
+    install = (record.result or {}).get("install")
+    return isinstance(install, dict) and cast(dict[str, Any], install).get("stage") in (
+        "asking",
+        "installing",
+    )
+
+
 def _charge(record: OperationRecord) -> Charge | None:
     result = record.result or {}
     found = result.get("charge")
-    if not isinstance(found, dict):
+    if not isinstance(found, dict) and _in_install_phase(record):
         install = result.get("install")
         if isinstance(install, dict):
             found = cast(dict[str, Any], install).get("charge")
@@ -420,7 +430,7 @@ def _plan(record: OperationRecord) -> dict[str, Any] | None:
     ) is not None:
         return found
     found = (record.result or {}).get(jarvis_plan.KEY)
-    if not isinstance(found, dict):
+    if not isinstance(found, dict) and _in_install_phase(record):
         install = (record.result or {}).get("install")
         if isinstance(install, dict):
             found = cast(dict[str, Any], install).get("plan")
