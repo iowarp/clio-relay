@@ -12,12 +12,16 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from clio_relay.adapters.base import VaultOp, VaultStoreChoice
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.quoting import quoted
-from clio_relay.site.shell import SiteShell
+
+if TYPE_CHECKING:
+    # site.shell imports the ssh adapter, which imports this module: a runtime import
+    # here fails whenever site.shell is the first of them imported, as on a worker.
+    from clio_relay.site.shell import SiteShell
 
 _VALID_OPS: frozenset[str] = frozenset({"where", "receive", "release", "list"})
 _VALID_STORES: frozenset[str] = frozenset({"auto", "files", "os"})
