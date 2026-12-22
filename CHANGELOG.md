@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+## 2.0.10 (2026-12-22)
+
 ### Fixed
 
+- A finished run's outputs are found where JARVIS writes them, under the
+  execution's `shared/` folder, as well as in `artifacts/`. `status` lists
+  them, so a run's checks see its settings and results instead of reporting no
+  outputs.
 - A build or check job JARVIS has no measured time for is no longer planned at
   the partition's longest time and put to the person. Relay submits nothing and
   settles the operation `install_unsized`, naming what is unmeasured and what
