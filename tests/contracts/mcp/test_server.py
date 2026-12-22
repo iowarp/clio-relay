@@ -28,13 +28,14 @@ from clio_relay.jobs.records import OperationState
 from clio_relay.surface.server import create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB, package_job
 
 from ..conftest import add_site, answer_page
 
 pytestmark = pytest.mark.release_platform("posix")
 
-ECHO: dict[str, Any] = {"executable": "echo", "arguments": ["hello-relay"]}
-LONG: dict[str, Any] = {"executable": "sleep", "arguments": ["300"]}
+ECHO: dict[str, Any] = PACKAGE_JOB
+LONG: dict[str, Any] = package_job(run_s=300)
 
 
 def _structured(result: Any) -> dict[str, Any]:
@@ -70,10 +71,12 @@ def test_tools_are_the_verbs_and_operations(relay_paths: RelayPaths) -> None:
                     "serve",
                     "packages",
                     "packages_read",
+                    "runs_read",
                     "shutdown",
                     "cancel",
                     "site_clean",
                     "site_fact",
+                    "vault",
                 }
                 for tool in tools.values():
                     listed = tool.model_dump(by_alias=True, mode="json", exclude_none=True)
@@ -91,7 +94,7 @@ def test_failed_job_is_an_error_result(relay_paths: RelayPaths) -> None:
     async def scenario() -> None:
         async with Client(create_server(relay_paths), mode="legacy") as client:
             result = await client.call_tool(
-                "run", {"site": "fx", "spec": {"executable": "false"}}, raise_on_error=False
+                "run", {"site": "fx", "spec": package_job(exit_code=1)}, raise_on_error=False
             )
             assert result.is_error
             assert _structured(result)["state"] == "failed"
@@ -111,7 +114,7 @@ def test_refusals_are_typed(relay_paths: RelayPaths) -> None:
             assert missing.is_error
             assert _structured(missing)["refusal"]["reason"] == "site_not_found"
             guarded = await client.call_tool(
-                "run", {"site": "guarded", "spec": ECHO}, raise_on_error=False
+                "exec", {"site": "guarded", "command": ["echo", "hi"]}, raise_on_error=False
             )
             assert _structured(guarded)["refusal"]["reason"] == "guard_unavailable"
             served = await client.call_tool(
@@ -235,7 +238,7 @@ def test_client_without_elicitation_gets_a_typed_refusal_and_a_page(
             assert ask["page"].startswith("http://127.0.0.1:")
             assert await asyncio.to_thread(answer_page, ask["page"]) == 200
             operation_id = refusal["data"]["operation_id"]
-            changed = {**ECHO, "arguments": ["something-else"]}
+            changed = package_job(stdout="something-else")
             mismatch = await client.call_tool(
                 "run",
                 {"resume": operation_id, "site": "fx", "spec": changed, "wait_s": 0},

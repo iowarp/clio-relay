@@ -11,14 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from clio_relay.adapters.ssh import SshConfig
+from clio_relay.adapters.ssh import SshConfig, dialer, held
 from clio_relay.adapters.ssh import transport as ssh_transport
 from clio_relay.adapters.ssh.process import Sink
+from clio_relay.adapters.ssh.profile import Profile
 from clio_relay.adapters.ssh.transport import (
     Completed,
     SshTransport,
     exit_marker,
 )
+from clio_relay.net import proxy as proxies
 
 DROPPED = "client_loop: send disconnect: Broken pipe\n"
 
@@ -91,3 +93,39 @@ async def test_the_script_goes_on_stdin_and_never_on_the_command_line(
     assert len(line) < 1000
     assert stdin.endswith(b"DATA")
     assert b"echo long" in stdin
+
+
+@pytest.mark.asyncio
+async def test_proxy_connect_refusal_does_not_fall_back_or_leak_proxy_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 102 Processing\r\nX-Clio-Wait: ask\r\n\r\n"
+            b"HTTP/1.1 502 Bad Gateway\r\n"
+            b"X-Clio-Error: could not reach 198.51.100.10:22: connection timed out\r\n"
+            b"Content-Length: 0\r\n\r\n"
+        )
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    profile = Profile(destination="demo", host="198.51.100.10", port=22, user="alice")
+    try:
+        with pytest.raises(proxies.ProxyError) as info:
+            await dialer.dial(profile, 5, 5)
+    finally:
+        server.close()
+        await server.wait_closed()
+    exc = info.value
+    assert exc.status == 502
+    assert exc.detail == "could not reach 198.51.100.10:22: connection timed out"
+    text = await held.failure_text(exc, profile, None, None, ())
+    assert "127.0.0.1" not in text
+    assert "WinError" not in text
+    assert "could not reach 198.51.100.10:22: connection timed out" in text

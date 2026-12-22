@@ -17,8 +17,10 @@ from fastmcp.tools import InputRequiredToolResult, ToolResult
 from pydantic import Field
 
 from clio_relay.jobs.refusals import Refusal
+from clio_relay.run_records import query_run_records
 from clio_relay.surface.elicit import refusal_result
 from clio_relay.surface.files_verb import MAX_INLINE_BYTES, FilesArgs
+from clio_relay.surface.instructions import NO_SITES_YET
 from clio_relay.surface.package_tool import packages as packages_op
 from clio_relay.surface.results import READ, record_result, text
 
@@ -58,6 +60,14 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
             described = await relay.service.describe(site)
         except Refusal as refusal:
             return refusal_result(refusal)
+        if site is None and not described.get("sites"):
+            # The listing alone says no site exists, not what the agent can do about it.
+            described = {"next": NO_SITES_YET, **described}
+            content = [
+                mcp_types.TextContent(type="text", text=NO_SITES_YET),
+                mcp_types.TextContent(type="text", text=text(described)),
+            ]
+            return ToolResult(content=content, structured_content=described)
         skill = cast("dict[str, Any] | None", described.get("skill")) if site else None
         guide = skill.get("text") if skill else None
         if not (skill and isinstance(guide, str) and guide):
@@ -137,3 +147,82 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
         Writes, deletes, stage, upload and download are in files."""
         arguments = FilesArgs(op=op, path=path, offset=offset, limit=limit)
         return await relay.files(ctx, site, arguments)
+
+    @server.tool(
+        name="runs_read",
+        title="Read past run records for sizing and pilot decisions",
+        annotations=READ,
+    )
+    async def runs_read(  # pyright: ignore[reportUnusedFunction]
+        site: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional site id filter. Omit to read across all configured sites "
+                    "(for cross-site translation via both sites' resource graphs)."
+                )
+            ),
+        ] = None,
+        package: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional JARVIS package filter (exact name or substring, e.g. "
+                    "'clio_jarvis.lammps' or 'lammps')."
+                )
+            ),
+        ] = None,
+        executable: Annotated[
+            str | None,
+            Field(description="Optional executable filter for command jobs."),
+        ] = None,
+        state: Annotated[
+            Literal["completed", "failed", "cancelled"] | None,
+            Field(
+                description=(
+                    "Optional final state filter. Cancelled pilots still carry their "
+                    "settled pace and resource evidence."
+                )
+            ),
+        ] = None,
+        pilot: Annotated[
+            bool | None,
+            Field(description="Optional filter for pilot runs (true) or full runs (false)."),
+        ] = None,
+        include_site_shared: Annotated[
+            bool,
+            Field(
+                description=(
+                    "When true (default), also read peer records shared on each site's "
+                    "records_dir via the adapter's files verb."
+                )
+            ),
+        ] = True,
+        limit: Annotated[
+            int,
+            Field(ge=1, le=100, description="Maximum number of newest records to return."),
+        ] = 20,
+    ) -> ToolResult:
+        """Look up typed evidence from past finalized runs across local cache, any
+        configured shared team directory, and each site's shared records_dir. Returns
+        spec, package versions and parameters, input SHA-256 fingerprints and byte
+        sizes, units/ranks/threads/devices held, queue wait, wall time, phase timings,
+        settled pace, outcome, site/node/network profile from the resource graph with
+        provenance, and explicit unknowns. Relay applies only the structural filters
+        passed here and never decides whether a past run matches your problem. When
+        run-record memory is turned off, returns enabled: false with no records.
+        This only reads."""
+        try:
+            payload = await query_run_records(
+                relay.service,
+                site=site,
+                package=package,
+                executable=executable,
+                state=state,
+                pilot=pilot,
+                include_site_shared=include_site_shared,
+                limit=limit,
+            )
+            return _shown(payload)
+        except Refusal as refusal:
+            return refusal_result(refusal)

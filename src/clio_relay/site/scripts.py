@@ -463,6 +463,22 @@ def graph_script(remote_dir: str, jarvis: str = "", graph: str = "") -> str:
         "  fi\n"
         "fi\n"
         'if [ -x "$JB" ] && [ -f "$R/jarvis_config.yaml" ]; then\n'
+        "  JP=\n"
+        "  JB_BASE=${JB%/bin/jarvis}\n"
+        '  for cand in "$JB_BASE/tools/jarvis-cd/bin/python" '
+        '"$JB_BASE/uv-tools/jarvis-cd/bin/python" "${JB%/*}/python"; do\n'
+        '    if [ -x "$cand" ]; then JP="$cand"; break; fi\n'
+        "  done\n"
+        '  if [ -z "$JP" ]; then\n'
+        '    shb=$(head -n 1 "$JB" 2>/dev/null '
+        '| sed -n "s/^#![[:space:]]*\\([^[:space:]]*\\).*/\\1/p")\n'
+        '    case ${shb##*/} in python*) [ -x "$shb" ] && JP="$shb" ;; esac\n'
+        "  fi\n"
+        '  if [ -n "$JP" ]; then\n'
+        '    JPV=$("$JP" -c \'import sys; print(".".join(map(str, sys.version_info[:3])))\' '
+        "</dev/null 2>/dev/null) || JPV=\n"
+        '    [ -n "$JPV" ] && printf "%s\\n" "@@jarvis_python $JPV"\n'
+        "  fi\n"
         + jarvis_graph.NO_BUILTIN
         + 'T=; command -v timeout >/dev/null 2>&1 && T="timeout 60"\n'
         'echo "@@graph"\n'
@@ -634,10 +650,22 @@ def describe_script(
     look's script: JARVIS's scheduler facts alone, with no graph part.
     """
     queues = (
+        'T_ACCT=; command -v timeout >/dev/null 2>&1 && T_ACCT="timeout 5"\n'
         'case "$S" in\n'
         'slurm) echo "@@queues"; sinfo -h -o %R 2>/dev/null\n'
-        f'  echo "@@sinfo"; sinfo --noheader --format={q(sched_info.SINFO_FORMAT)} 2>/dev/null ;;\n'
-        "pbs) echo \"@@queues\"; qstat -Q 2>/dev/null | awk 'NR>2 {print $1}' ;;\n"
+        f'  echo "@@sinfo"; sinfo --noheader --format={q(sched_info.SINFO_FORMAT)} 2>/dev/null\n'
+        "  if command -v sacctmgr >/dev/null 2>&1; then\n"
+        '    echo "@@accounts"\n'
+        '    $T_ACCT sacctmgr -n -P show assoc user="$(whoami 2>/dev/null || id -un)" '
+        'format=account 2>/dev/null | cut -d"|" -f1 | sort -u\n'
+        "  fi ;;\n"
+        "pbs) echo \"@@queues\"; qstat -Q 2>/dev/null | awk 'NR>2 {print $1}'\n"
+        "  if command -v projects >/dev/null 2>&1; then\n"
+        '    echo "@@accounts"; $T_ACCT projects 2>/dev/null | tr " " "\\n" | sort -u\n'
+        "  fi ;;\n"
+        "lsf) if command -v bugroup >/dev/null 2>&1; then\n"
+        "    echo \"@@accounts\"; $T_ACCT bugroup 2>/dev/null | awk 'NR>1 {print $1}' | sort -u\n"
+        "  fi ;;\n"
         "esac\n"
     )
     jarvis_part = ""

@@ -164,6 +164,13 @@ class JobStatus(BaseModel):
             "separately, so a service that crashed while the application finished says so"
         ),
     )
+    phase_timings: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "JARVIS's metadata.phase_timings on the execution when reported by the package "
+            "or runtime (per-phase seconds such as setup, solve, io)"
+        ),
+    )
     started_at: datetime | None = Field(
         default=None,
         description=(

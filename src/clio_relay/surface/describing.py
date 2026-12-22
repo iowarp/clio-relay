@@ -133,12 +133,31 @@ async def site_status(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     return {"state": "ready"}
 
 
+def _credential_location(service: RelayService, *, site: SiteEntry | None = None) -> dict[str, Any]:
+    """Return the ``CredentialLocationInfo`` JSON payload for ``describe``."""
+    from clio_relay.identity.store import TokenStore
+
+    provider_store = getattr(service.ask_provider, "token_store", None)
+    if callable(provider_store):
+        store = cast(TokenStore, provider_store())
+    else:
+        store = TokenStore(config_dir=service.paths.config_dir)
+    scope = ""
+    if site is not None:
+        if site.identity_profile:
+            scope = f"site/{site.id} (profile:{site.identity_profile})"
+        else:
+            scope = f"site/{site.id}"
+    return store.credential_location(scope=scope).model_dump(mode="json")
+
+
 async def relay_report(service: RelayService) -> dict[str, Any]:
     """List every site with its status, the installed adapters and the verbs."""
     entries = service.sites.list()
     statuses = await asyncio.gather(*(site_status(service, entry) for entry in entries))
     config_dir = service.paths.config_dir
     known = await asyncio.to_thread(skills, config_dir)
+    run_records_cfg = service.run_record_settings.effective()
     return {
         "sites": [
             {
@@ -154,6 +173,8 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
         ],
         "adapters": registry.names(),
         "verbs": list(VERBS),
+        "run_records": run_records_cfg.model_dump(mode="json"),
+        "credential_location": _credential_location(service),
     }
 
 
@@ -182,7 +203,11 @@ async def _fetch_package_listing(
                 "setup": jarvis_submit.SETUP_STEP,
             }
             return {"packages": [], "jarvis": setup}, False
-        note["jarvis"] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
+        jarvis_note: dict[str, Any] = {"root": root, "set_up": True, "jarvis_cd": JARVIS_PIN}
+        pyver = service.packages.python_version(site.id)
+        if pyver is not None:
+            jarvis_note["python_version"] = pyver
+        note["jarvis"] = jarvis_note
         cacheable = True
     except Refusal as refusal:
         note["packages_note"] = f"the last listing read; listing now failed: {refusal.message}"
@@ -232,6 +257,11 @@ async def _fetch_site_info(service: RelayService, site: SiteEntry) -> tuple[dict
         return {"info": None, "refusal": refusal.to_dict()}, False
 
 
+async def site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
+    """Return cached described info (or refusal) for ``site``."""
+    return await _site_info(service, site)
+
+
 async def _site_info(service: RelayService, site: SiteEntry) -> dict[str, Any]:
     cache = _cache(service)
     return await _coalesced_cached(
@@ -274,6 +304,7 @@ async def site_report(service: RelayService, site: SiteEntry) -> dict[str, Any]:
         "skill": skill,
         **packages,
         "jobs": site_jobs(service, site.id),
+        "credential_location": _credential_location(service, site=site),
         **info_part,
     }
 

@@ -22,12 +22,13 @@ from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 
 from .conftest import add_site, hidden_fields, origin_of, provider_of, submit
 
 pytestmark = [pytest.mark.release_platform("posix"), pytest.mark.asyncio]
 
-ECHO = JobSpec(executable="echo", arguments=["hello-relay"])
+ECHO = JobSpec.model_validate(PACKAGE_JOB)
 
 
 async def _approval(paths: RelayPaths) -> tuple[RelayService, Ask, str]:

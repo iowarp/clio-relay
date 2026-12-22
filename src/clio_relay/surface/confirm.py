@@ -209,11 +209,17 @@ async def after_reviews(
     record.result = {k: v for k, v in (record.result or {}).items() if k != REVIEW_FIRST}
     site = service.site(record.site)
     try:
+        from clio_relay.surface import queue_switch
+
         adapter = service.adapter_named(site, record.adapter)
-        job = installing.job_of(record)
+        job = queue_switch.applied(record, installing.job_of(record))
         decision = await service.guard.check_run(site, job)
         decision.raise_if_refused()
-        charge = Charge.model_validate((record.result or {}).get("charge") or {})
+        if record.kind != "install":
+            charge = await service.price_job(site, job)
+            record.result = {**(record.result or {}), "charge": charge.model_dump(mode="json")}
+        else:
+            charge = Charge.model_validate((record.result or {}).get("charge") or {})
         asks = await operation_asks(
             service,
             site,

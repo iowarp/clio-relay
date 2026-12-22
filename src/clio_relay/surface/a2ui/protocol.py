@@ -44,6 +44,8 @@ class A2UIClient:
 
 TABLE_PICKER = "0.9.1"
 """The clio-schemas release with the picker table, its groups and TextField ``enabled``."""
+COMPUTE_REDESIGN = "0.9.12"
+"""The clio-schemas release with step-list, markdown, fact-groups and extended Compute props."""
 
 
 def _release(text: str) -> tuple[int, ...]:
@@ -187,3 +189,241 @@ def update(
             }
         )
     return messages
+
+
+def downgrade_v0911(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip 0.9.12-only components and properties for clients on clio-schemas < 0.9.12.
+
+    Strict clio-schemas validators reject unknown properties or component types.
+    Clients advertising ``clioSchemas >= 0.9.12`` receive the full tree untouched.
+    """
+    out: list[dict[str, Any]] = []
+    extra: list[dict[str, Any]] = []
+    for raw in components:
+        comp = dict(raw)
+        kind = str(comp.get("component") or "")
+        cid = str(comp.get("id") or "")
+        if kind == "clio.step-list.v1":
+            child_ids: list[str] = []
+            if comp.get("title"):
+                tid = f"{cid}-t"
+                extra.append(
+                    {"id": tid, "component": "Text", "text": str(comp["title"]), "variant": "h5"}
+                )
+                child_ids.append(tid)
+            for idx, step in enumerate(cast(list[dict[str, Any]], comp.get("steps") or [])):
+                sid = f"{cid}-s{idx}"
+                label = f"{idx + 1}. {step.get('title', '')} ({step.get('state', '')})"
+                if step.get("detail"):
+                    label += f": {step['detail']}"
+                extra.append({"id": sid, "component": "Text", "text": label, "variant": "body"})
+                child_ids.append(sid)
+                prompt = step.get("prompt")
+                if isinstance(prompt, dict):
+                    p = cast(dict[str, Any], prompt)
+                    if p.get("body"):
+                        pid = f"{sid}-b"
+                        extra.append(
+                            {
+                                "id": pid,
+                                "component": "Text",
+                                "text": str(p["body"]),
+                                "variant": "caption",
+                            }
+                        )
+                        child_ids.append(pid)
+                    if p.get("verbatim"):
+                        vid = f"{sid}-v"
+                        extra.append(
+                            {
+                                "id": vid,
+                                "component": "Text",
+                                "text": str(p["verbatim"]),
+                                "variant": "code",
+                            }
+                        )
+                        child_ids.append(vid)
+                    for a_idx, act in enumerate(cast(list[dict[str, Any]], p.get("actions") or [])):
+                        bid = f"{sid}-a{a_idx}"
+                        lbl_id = f"{bid}-l"
+                        extra.append(
+                            {"id": lbl_id, "component": "Text", "text": str(act.get("label", ""))}
+                        )
+                        extra.append(
+                            {
+                                "id": bid,
+                                "component": "Button",
+                                "child": lbl_id,
+                                "action": act.get("action"),
+                            }
+                        )
+                        child_ids.append(bid)
+            stop = comp.get("stop")
+            if isinstance(stop, dict):
+                s = cast(dict[str, Any], stop)
+                bid = f"{cid}-stop"
+                lbl_id = f"{bid}-l"
+                extra.append({"id": lbl_id, "component": "Text", "text": str(s.get("label", ""))})
+                extra.append(
+                    {"id": bid, "component": "Button", "child": lbl_id, "action": s.get("action")}
+                )
+                child_ids.append(bid)
+            out.append({"id": cid, "component": "Column", "children": child_ids})
+            continue
+        if kind == "clio.markdown.v1":
+            child_ids = []
+            if comp.get("title"):
+                tid = f"{cid}-t"
+                extra.append(
+                    {"id": tid, "component": "Text", "text": str(comp["title"]), "variant": "h5"}
+                )
+                child_ids.append(tid)
+            if comp.get("source"):
+                sid = f"{cid}-src"
+                extra.append(
+                    {
+                        "id": sid,
+                        "component": "Text",
+                        "text": str(comp["source"]),
+                        "variant": "caption",
+                    }
+                )
+                child_ids.append(sid)
+            body = str(comp.get("markdown") or comp.get("empty") or "")
+            if body:
+                bid = f"{cid}-md"
+                extra.append({"id": bid, "component": "Text", "text": body, "variant": "body"})
+                child_ids.append(bid)
+            out.append({"id": cid, "component": "Column", "children": child_ids})
+            continue
+        if kind == "clio.fact-groups.v1":
+            child_ids = []
+            if comp.get("meta"):
+                mid = f"{cid}-m"
+                extra.append(
+                    {
+                        "id": mid,
+                        "component": "Text",
+                        "text": str(comp["meta"]),
+                        "variant": "caption",
+                    }
+                )
+                child_ids.append(mid)
+            unknown_lbl = str(comp.get("unknownLabel") or "Not measured yet")
+            for g_idx, grp in enumerate(cast(list[dict[str, Any]], comp.get("groups") or [])):
+                gid = f"{cid}-g{g_idx}"
+                heading = str(grp.get("title") or "")
+                if grp.get("technical"):
+                    heading = f"{heading} ({grp['technical']})"
+                extra.append({"id": gid, "component": "Text", "text": heading, "variant": "h5"})
+                child_ids.append(gid)
+                for f_idx, fact in enumerate(cast(list[dict[str, Any]], grp.get("facts") or [])):
+                    fid = f"{gid}-f{f_idx}"
+                    flabel = str(fact.get("label") or "")
+                    if fact.get("technical"):
+                        flabel = f"{flabel} ({fact['technical']})"
+                    fval = str(fact.get("value") or unknown_lbl)
+                    if fact.get("source"):
+                        fval = f"{fval} [{fact['source']}]"
+                    fk = f"{fid}-k"
+                    fv = f"{fid}-v"
+                    extra.append(
+                        {"id": fk, "component": "Text", "text": flabel, "variant": "caption"}
+                    )
+                    extra.append({"id": fv, "component": "Text", "text": fval, "variant": "body"})
+                    extra.append(
+                        {
+                            "id": fid,
+                            "component": "Row",
+                            "children": [fk, fv],
+                            "justify": "spaceBetween",
+                            "align": "start",
+                        }
+                    )
+                    child_ids.append(fid)
+            out.append({"id": cid, "component": "Column", "children": child_ids})
+            continue
+
+        if kind == "TextField":
+            comp.pop("help", None)
+            comp.pop("placeholder", None)
+        elif kind == "ChoicePicker":
+            comp.pop("help", None)
+            if isinstance(comp.get("options"), list):
+                comp["options"] = [
+                    {k: v for k, v in cast(dict[str, Any], opt).items() if k != "description"}
+                    for opt in cast(list[Any], comp["options"])
+                    if isinstance(opt, dict)
+                ]
+        elif kind == "Button":
+            comp.pop("tooltip", None)
+            comp.pop("tone", None)
+        elif kind == "Tabs":
+            comp.pop("activeTab", None)
+            comp.pop("onTabChange", None)
+            if isinstance(comp.get("tabs"), list):
+                comp["tabs"] = [
+                    {
+                        k: v
+                        for k, v in cast(dict[str, Any], tab).items()
+                        if k not in ("id", "icon", "tooltip")
+                    }
+                    for tab in cast(list[Any], comp["tabs"])
+                    if isinstance(tab, dict)
+                ]
+        elif kind == "clio.picker.v1":
+            comp.pop("help", None)
+            comp.pop("hiddenNote", None)
+            comp.pop("rowActionLabel", None)
+            if isinstance(comp.get("items"), list):
+                comp["items"] = [
+                    {k: v for k, v in cast(dict[str, Any], item).items() if k != "meta"}
+                    for item in cast(list[Any], comp["items"])
+                    if isinstance(item, dict)
+                ]
+        elif kind == "clio.choice-table.v1":
+            comp.pop("rowActionsStyle", None)
+            if isinstance(comp.get("rows"), list):
+                cleaned_rows: list[dict[str, Any]] = []
+                for row in cast(list[Any], comp["rows"]):
+                    if not isinstance(row, dict):
+                        continue
+                    r = dict(cast(dict[str, Any], row))
+                    if isinstance(r.get("menu"), list):
+                        r["menu"] = [
+                            {
+                                k: v
+                                for k, v in cast(dict[str, Any], m).items()
+                                if k not in ("icon", "tooltip")
+                            }
+                            for m in cast(list[Any], r["menu"])
+                            if isinstance(m, dict)
+                        ]
+                    cleaned_rows.append(r)
+                comp["rows"] = cleaned_rows
+            defaults = comp.get("defaults")
+            if isinstance(defaults, dict):
+                d = dict(cast(dict[str, Any], defaults))
+                d.pop("options", None)
+                comp["defaults"] = d
+        elif kind == "clio.dialog.v1":
+            comp.pop("back", None)
+            comp.pop("footerNote", None)
+            comp.pop("alert", None)
+            tabs = comp.get("tabs")
+            if isinstance(tabs, dict):
+                t = dict(cast(dict[str, Any], tabs))
+                t.pop("onTabChange", None)
+                comp["tabs"] = t
+            status = comp.get("status")
+            if isinstance(status, dict):
+                st = dict(cast(dict[str, Any], status))
+                st_act = st.get("action")
+                if isinstance(st_act, dict):
+                    a = dict(cast(dict[str, Any], st_act))
+                    a.pop("icon", None)
+                    a.pop("tooltip", None)
+                    st["action"] = a
+                comp["status"] = st
+        out.append(comp)
+    return out + extra

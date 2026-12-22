@@ -15,13 +15,21 @@ from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel
 
-from clio_relay.adapters.base import AdapterContext, BaseAdapter, SiteInfo, Verb
+from clio_relay.adapters.base import (
+    AdapterContext,
+    BaseAdapter,
+    SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
+    Verb,
+)
 from clio_relay.adapters.local import LocalConfig, LocalFileAccess
 from clio_relay.jobs.handles import ExecResult, FileAccess, JobHandle, JobStatus, StallReport
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.site.jobs import SiteJobs
 from clio_relay.site.settings import SiteSettings
 from clio_relay.site.shell import LocalShell
+from clio_relay.site.vault import run_site_vault
 
 # Within the 120 s the relay that holds the link waits for describe.
 COMMAND_TIMEOUT_S = 110.0
@@ -32,7 +40,7 @@ class SiteAdapter(BaseAdapter[LocalConfig]):
 
     name: ClassVar[str] = "site"
     Config: ClassVar[type[BaseModel]] = LocalConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files"})
+    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "vault"})
     runs_packages: ClassVar[bool] = True
     reads_service_runtimes: ClassVar[bool] = True
 
@@ -119,3 +127,27 @@ class SiteAdapter(BaseAdapter[LocalConfig]):
     async def files(self) -> FileAccess:
         await asyncio.to_thread(self.work_dir.mkdir, parents=True, exist_ok=True)
         return LocalFileAccess(self.work_dir, self.context.content)
+
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials locally on the site."""
+        return await run_site_vault(
+            LocalShell(self.context.title),
+            op,
+            site_id=self.context.site_id,
+            title=self.context.title,
+            timeout_s=COMMAND_TIMEOUT_S,
+            bundle=bundle,
+            delegation_id=delegation_id,
+            clio_python=clio_python,
+            vault_dir=vault_dir,
+            vault_store=vault_store,
+        )

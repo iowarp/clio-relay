@@ -171,7 +171,9 @@ class GlobusAdapter(BaseAdapter[GlobusConfig]):
 
     def __init__(self, config: GlobusConfig, context: AdapterContext) -> None:
         super().__init__(config, context)
-        self.identity: tokens.TokenProvider = tokens.provider("globus")
+        self.identity: tokens.TokenProvider = tokens.provider(
+            "globus", site_id=context.site_id, profile=context.identity_profile
+        )
         self.records = context.state_dir / "globus-jobs"
 
     async def _compute_service(self) -> ComputeService:

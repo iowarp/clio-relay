@@ -33,6 +33,8 @@ TOOLS = {
     "cancel",
     "site_clean",
     "site_fact",
+    "runs_read",
+    "vault",
 }
 # A client that renders relay's catalog gets the endpoint table.
 AD = {

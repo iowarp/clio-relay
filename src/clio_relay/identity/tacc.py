@@ -42,6 +42,7 @@ from clio_relay.identity.base import (
 )
 from clio_relay.identity.store import TokenStore
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.secrets import tacc_keys, tacc_write_key
 
 PROVIDER = "tacc"
 TITLE = "TACC"
@@ -188,7 +189,10 @@ class TaccIdentity:
         settings: TaccSettings | None = None,
         store: TokenStore | None = None,
         clock: Callable[[], float] = time.time,
+        site_id: str | None = None,
+        identity_profile: str | None = None,
     ) -> None:
+        self._context = context
         context_store: Any = getattr(context, "store", None)
         self.settings = settings or TaccSettings.resolve(getattr(context, "settings", None))
         if store is not None:
@@ -198,24 +202,58 @@ class TaccIdentity:
         else:
             self.store = default_store()
         self.clock = clock
-        self.key = f"{PROVIDER}:{self.settings.base_url.rstrip('/')}"
+        self.site_id = site_id
+        self.identity_profile = identity_profile
+        self._legacy_key = f"{PROVIDER}:{self.settings.base_url.rstrip('/')}"
+        self.key = tacc_write_key(
+            self.settings.base_url,
+            site_id=self.site_id,
+            profile=self.identity_profile,
+        )
+
+    def for_site(
+        self,
+        *,
+        site_id: str | None = None,
+        profile: str | None = None,
+    ) -> TaccIdentity:
+        """Return a TACC identity scoped to ``site_id`` and/or ``profile``."""
+        return TaccIdentity(
+            self._context,
+            settings=self.settings,
+            store=self.store,
+            clock=self.clock,
+            site_id=site_id,
+            identity_profile=profile,
+        )
 
     # the stored record
 
-    def _load(self) -> TaccRecord:
-        raw = self.store.get(self.key)
+    def _load_with_scope(self) -> tuple[str | None, TaccRecord]:
+        matched_key, raw = self.store.get_scoped(
+            tacc_keys(
+                self.settings.base_url,
+                site_id=self.site_id,
+                profile=self.identity_profile,
+            ),
+            legacy_names=(self._legacy_key,),
+        )
         if not raw:
-            return TaccRecord()
+            return matched_key, TaccRecord()
         try:
-            return TaccRecord.model_validate(raw)
+            return matched_key, TaccRecord.model_validate(raw)
         except ValueError:
-            return TaccRecord()
+            return matched_key, TaccRecord()
 
-    def _save(self, record: TaccRecord) -> None:
+    def _load(self) -> TaccRecord:
+        return self._load_with_scope()[1]
+
+    def _save(self, record: TaccRecord, *, key: str | None = None) -> None:
+        target = key or self.key
         if record == TaccRecord():
-            self.store.delete(self.key)
+            self.store.delete(target)
         else:
-            self.store.set(self.key, record.model_dump(mode="json"))
+            self.store.set(target, record.model_dump(mode="json"))
 
     def _client(self, access_token: str | None = None) -> Any:
         from clio_relay.adapters.tapis.client import make_client
@@ -264,11 +302,12 @@ class TaccIdentity:
     # the provider interface
 
     async def status(self) -> IdentityStatus:
-        record = self._load()
+        matched_scope, record = self._load_with_scope()
+        scope = matched_scope or self.key
         now = self.clock()
         if record.access_token is None:
             return IdentityStatus(provider=PROVIDER, title=TITLE, state="signed_out").with_store(
-                self.store
+                self.store, scope=scope
             )
         expires = record.access_expires_at
         live = expires is not None and expires > now
@@ -280,7 +319,7 @@ class TaccIdentity:
             source=self.store.source,
             account=record.account,
             expires_at=None if expires is None else datetime.fromtimestamp(expires, UTC),
-        ).with_store(self.store)
+        ).with_store(self.store, scope=scope)
 
     def _can_refresh(self, record: TaccRecord) -> bool:
         if not record.refresh_token or self.settings.client_key is None:
@@ -289,14 +328,14 @@ class TaccIdentity:
 
     async def token(self, resource_server: str | None = None) -> Token | None:
         """Return a live access token, refreshing it first when it is close to expiry."""
-        record = self._load()
+        matched_key, record = self._load_with_scope()
         if record.access_token is None:
             return None
         now = self.clock()
         expires = record.access_expires_at or 0.0
         if expires - now <= self.settings.refresh_margin_s:
             if self._can_refresh(record):
-                record = await self._refresh(record)
+                record = await self._refresh(record, target_key=matched_key)
                 if record.access_token is None:
                     return None
             elif expires <= now:
@@ -312,7 +351,7 @@ class TaccIdentity:
             ),
         )
 
-    async def _refresh(self, record: TaccRecord) -> TaccRecord:
+    async def _refresh(self, record: TaccRecord, *, target_key: str | None = None) -> TaccRecord:
         from clio_relay.adapters.tapis.client import TapisCallError, acall
 
         assert self.settings.client_key is not None
@@ -329,11 +368,11 @@ class TaccIdentity:
         except TapisCallError as exc:
             if exc.status is None or exc.status >= 500:
                 raise exc.refusal(RefusalReason.UNREACHABLE, provider=PROVIDER) from None
-            # The refresh token was refused: the identity is signed out.
-            self._save(TaccRecord(pending=record.pending))
+            # The refresh token was refused: sign out the scope where it lived.
+            self._save(TaccRecord(pending=record.pending), key=target_key)
             return TaccRecord()
         fresh = self._store_tokens(record, result)
-        self._save(fresh)
+        self._save(fresh, key=target_key)
         return fresh
 
     async def access_token(self) -> str | None:
@@ -372,11 +411,11 @@ class TaccIdentity:
 
     async def refresh_now(self) -> bool:
         """Refresh the access token now, whatever its expiry. True when a new one arrived."""
-        record = self._load()
+        matched_key, record = self._load_with_scope()
         if not self._can_refresh(record):
             return False
         before = record.access_token
-        fresh = await self._refresh(record)
+        fresh = await self._refresh(record, target_key=matched_key)
         return fresh.access_token is not None and fresh.access_token != before
 
     def pending(self) -> PendingCode | None:
@@ -456,7 +495,7 @@ class TaccIdentity:
         """
         from clio_relay.adapters.tapis.client import TapisCallError, acall
 
-        record = self._load()
+        matched_key, record = self._load_with_scope()
         pending = record.pending
         now = self.clock()
         if pending is None:
@@ -464,11 +503,11 @@ class TaccIdentity:
                 return SignInResult(state="done", message="signed in")
             return SignInResult(state="failed", message="no sign-in is in progress")
         if pending.expires_at <= now:
-            return self._expired(record)
+            return self._expired(record, target_key=matched_key)
         if now < pending.next_poll_at and not force:
             return SignInResult(state="pending", message="waiting for the TACC sign-in")
         pending.next_poll_at = now + pending.interval_s
-        self._save(record)
+        self._save(record, key=matched_key)
         try:
             result = await acall(
                 self._client(),
@@ -485,22 +524,22 @@ class TaccIdentity:
             if "slow_down" in text or "slow down" in text:
                 pending.interval_s += 5.0
                 pending.next_poll_at = now + pending.interval_s
-                self._save(record)
+                self._save(record, key=matched_key)
                 return SignInResult(state="slow_down", message="waiting for the TACC sign-in")
             if "not ready" in text or "authorization_pending" in text:
                 return SignInResult(state="pending", message="waiting for the TACC sign-in")
             if "expired" in text:
-                return self._expired(record)
+                return self._expired(record, target_key=matched_key)
             record.pending = None
-            self._save(record)
+            self._save(record, key=matched_key)
             return SignInResult(state="failed", message=f"TACC refused the sign-in: {exc.message}")
         self._save(self._store_tokens(record, result))
         return SignInResult(state="done", message="signed in to TACC")
 
-    def _expired(self, record: TaccRecord) -> SignInResult:
+    def _expired(self, record: TaccRecord, *, target_key: str | None = None) -> SignInResult:
         """Drop the dead code. Relay then calls ``begin`` for a new one on the same ask."""
         record.pending = None
-        self._save(record)
+        self._save(record, key=target_key)
         return SignInResult(state="expired", message="the TACC code expired; a new one is needed")
 
     async def callback(self, ctx: SignInContext | None, params: Mapping[str, str]) -> SignInResult:
@@ -510,13 +549,17 @@ class TaccIdentity:
         """Revoke the tokens where Tapis allows it, then forget them."""
         from clio_relay.adapters.tapis.client import TapisCallError, acall
 
-        record = self._load()
+        matched_key, record = self._load_with_scope()
         for token in (record.access_token, record.refresh_token):
             if not token:
                 continue
             with contextlib.suppress(TapisCallError):
                 await acall(self._client(), "authenticator", "revoke_token", token=token)
         self.store.delete(self.key)
+        if matched_key and matched_key != self.key:
+            self.store.delete(matched_key)
+        if not self.site_id and not self.identity_profile:
+            self.store.delete(self._legacy_key)
 
 
 def create(context: IdentityContext | None = None) -> TaccIdentity:

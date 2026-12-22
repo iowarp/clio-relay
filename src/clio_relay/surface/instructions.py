@@ -52,7 +52,9 @@ GENERAL = (
     "Reads never change anything and never ask: describe (a site, an operation or a "
     "service with job=...), exec_read (a command "
     "on relay's read-only list, such as squeue or jarvis sched info +json), files_read "
-    "(list, stat, read) and packages_read (the packages a site's JARVIS root holds). "
+    "(list, stat, read), packages_read (the packages a site's JARVIS root holds) and "
+    "runs_read (typed evidence from past runs across local and site-shared records for "
+    "sizing or deciding whether pilots can be skipped). "
     "cancel cancels a job or stops a service; site_clean removes relay's deployment from "
     "a site after the person's yes, keeping the Spack store; site_fact proposes a fact "
     "about one node (a measured clock, a slow or unhealthy node) with its evidence, and "
@@ -66,6 +68,9 @@ NO_SITES = (
     "No compute sites are configured yet: the person adds one on the Compute page, "
     "and relay names it here."
 )
+ADD_SITE = "Relay's tools cannot add a site; ask the person to add it on the Compute page."
+"""What an agent does about a site relay does not have, said where it learns it is missing."""
+NO_SITES_YET = f"No compute sites are configured yet. {ADD_SITE}"
 MAX_LISTED = 12
 SUMMARY_CHARS = 100
 REFRESH_S = 5.0

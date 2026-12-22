@@ -27,6 +27,17 @@ class SshConfig(BaseModel):
         default=None,
         description="An ssh_config file to use instead of ~/.ssh/config",
     )
+    identity_file: str | None = Field(
+        default=None,
+        description="SSH private key file (-i) to use instead of ~/.ssh/config or agent defaults",
+    )
+    account: str | None = Field(
+        default=None,
+        description=(
+            "Default scheduler allocation (Slurm account, PBS project) when site defaults "
+            "leave account unset"
+        ),
+    )
     ssh_options: list[str] = Field(
         default_factory=list[str],
         description="Extra ssh options as Key=Value, passed with -o",

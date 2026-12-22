@@ -5,9 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import secrets
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -16,8 +15,13 @@ from clio_relay.adapters.base import ASK_WHEN_ADDED, shown_when
 from clio_relay.adapters.worker.site_server import IDLE_EXIT_S
 from clio_relay.links import DEFAULT_WAIT_S, LinkProtocol, protocol_of
 from clio_relay.login_load import LoginLimits
+from clio_relay.secrets import worker_rendezvous_key
+from clio_relay.secrets.encrypted_vault import read_no_follow
 from clio_relay.serve.config import DEFAULT_STUN_SERVER
 from clio_relay.site.settings import SchedulerChoice
+
+if TYPE_CHECKING:
+    from clio_relay.identity.store import TokenStore
 
 _REMOTE_DIR_PATTERN = re.compile(r"^(~/)?[A-Za-z0-9_./-]+$")
 RENDEZVOUS_TOKEN_FILE = "rendezvous.token"
@@ -25,32 +29,98 @@ RELAY_FRPS_ADDR_ENV = "CLIO_RELAY_FRPS_ADDR"
 
 
 def rendezvous_token_path(adapter_state_dir: Path) -> Path:
-    """Return where relay keeps one worker site's pasted frps token."""
+    """Return the legacy plaintext path for one worker site's pasted frps token."""
     return adapter_state_dir / RENDEZVOUS_TOKEN_FILE
 
 
-def save_rendezvous_token(adapter_state_dir: Path, token: str) -> Path:
-    """Store a worker site's frps token in relay's own state with owner-only permissions."""
-    target = rendezvous_token_path(adapter_state_dir)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{secrets.token_hex(4)}")
-    tmp.write_text(token.strip(), encoding="utf-8")
-    with contextlib.suppress(OSError):
-        os.chmod(tmp, 0o600)
-    os.replace(tmp, target)
-    with contextlib.suppress(OSError):
-        os.chmod(target, 0o600)
-    return target
+def _rendezvous_site_id(adapter_state_dir: Path, site_id: str | None) -> str:
+    if site_id:
+        return site_id
+    parent_name = adapter_state_dir.parent.name
+    return parent_name or "default"
 
 
-def read_rendezvous_token(adapter_state_dir: Path) -> str | None:
-    """Read a worker site's stored frps token from relay's state, if any."""
-    path = rendezvous_token_path(adapter_state_dir)
+def _rendezvous_store(store: TokenStore | None) -> TokenStore:
+    if store is not None:
+        return store
+    from clio_relay import identity
+
+    return identity.shared().context.store
+
+
+def save_rendezvous_token(
+    adapter_state_dir: Path,
+    token: str,
+    *,
+    site_id: str | None = None,
+    store: TokenStore | None = None,
+) -> str:
+    """Store a worker site's frps token in relay's ``TokenStore`` and remove any legacy file."""
+    resolved_site = _rendezvous_site_id(adapter_state_dir, site_id)
+    key = worker_rendezvous_key(resolved_site)
+    cleaned = token.strip()
+    active = _rendezvous_store(store)
+    active.set_text(key, cleaned)
+    legacy = rendezvous_token_path(adapter_state_dir)
+    if legacy.exists():
+        with contextlib.suppress(Exception):
+            if active.get_text(key) == cleaned:
+                legacy.unlink(missing_ok=True)
+    return key
+
+
+def read_rendezvous_token(
+    adapter_state_dir: Path,
+    *,
+    site_id: str | None = None,
+    store: TokenStore | None = None,
+) -> str | None:
+    """Read a worker site's stored frps token from ``TokenStore``, migrating legacy plaintext."""
+    resolved_site = _rendezvous_site_id(adapter_state_dir, site_id)
+    key = worker_rendezvous_key(resolved_site)
+    active = _rendezvous_store(store)
+    found = active.get_text(key)
+    if found and found.strip():
+        return found.strip()
+    legacy = rendezvous_token_path(adapter_state_dir)
     try:
-        value = path.read_text(encoding="utf-8").strip()
-    except OSError:
+        raw = read_no_follow(legacy).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
-    return value or None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    # Transparent migration from plaintext rendezvous.token into TokenStore with read-back check.
+    active.set_text(key, cleaned)
+    verified = active.get_text(key)
+    if verified == cleaned:
+        with contextlib.suppress(OSError):
+            legacy.unlink(missing_ok=True)
+        from clio_relay.identity.store import (
+            _record_migration_receipt,  # pyright: ignore[reportPrivateUsage]
+        )
+
+        _record_migration_receipt(
+            active.config_dir,
+            source=f"file:worker/{RENDEZVOUS_TOKEN_FILE}",
+            target_backend=active.posture().active_backend,
+            target_service=active.service,
+        )
+    return cleaned
+
+
+def delete_rendezvous_token(
+    adapter_state_dir: Path,
+    *,
+    site_id: str | None = None,
+    store: TokenStore | None = None,
+) -> None:
+    """Remove a worker site's stored frps token from ``TokenStore`` and any legacy file."""
+    resolved_site = _rendezvous_site_id(adapter_state_dir, site_id)
+    key = worker_rendezvous_key(resolved_site)
+    _rendezvous_store(store).delete(key)
+    with contextlib.suppress(OSError):
+        rendezvous_token_path(adapter_state_dir).unlink(missing_ok=True)
 
 
 class Rendezvous(BaseModel):

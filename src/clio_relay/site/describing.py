@@ -51,6 +51,16 @@ def site_info(
 
     cpus = first("cpus")
     queues = sorted({line.strip() for line in sections.get("queues", []) if line.strip()})
+    accounts = sorted(
+        {
+            line.strip()
+            for line in sections.get("accounts", [])
+            if line.strip()
+            and not line.strip().startswith("#")
+            and " " not in line.strip()
+            and not line.strip().lower().startswith("error")
+        }
+    )
     sched_text = "\n".join(sections.get("sched", []))
     sched = sched_info.report(sched_text)
     sinfo = None
@@ -161,6 +171,7 @@ def site_info(
         scheduler=scheduler if scheduler != "none" else None,
         queues=queues or [partition.name for partition in partitions],
         partitions=partitions,
+        accounts=accounts,
         mpi=cast(dict[str, Any], (sched or {}).get("mpi") or {}),
         facts={
             "host": first("host"),
@@ -174,7 +185,9 @@ def site_info(
             **site_outputs.dir_facts(remote_dir, outputs_dir),
             "resource_graph": graph,
             "sched": _sched_facts(sched, sections, sched_text, sinfo),
-            "jarvis": _jarvis_facts(remote_dir, jarvis, graph_setting),
+            "jarvis": _jarvis_facts(
+                remote_dir, jarvis, graph_setting, python_version=first("jarvis_python")
+            ),
         },
         verbs=sorted(verbs),
     )
@@ -244,9 +257,15 @@ def _sched_facts(
     return {"note": "jarvis sched info gave no report", "detail": quoted(text) or None}
 
 
-def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str, Any]:
+def _jarvis_facts(
+    remote_dir: str,
+    jarvis: str,
+    graph_setting: str,
+    *,
+    python_version: str | None = None,
+) -> dict[str, Any]:
     home = remote_dir.rstrip("/") or "/"
-    return {
+    facts: dict[str, Any] = {
         "exec": scripts.jarvis_command(remote_dir, jarvis, graph_setting),
         "read": ["jarvis"],
         "root": jarvis_submit.site_root(home),
@@ -259,3 +278,6 @@ def _jarvis_facts(remote_dir: str, jarvis: str, graph_setting: str) -> dict[str,
             "--site_spack <root> +json, once the person agrees; a guarded site asks a plan"
         ),
     }
+    if python_version is not None:
+        facts["python_version"] = python_version
+    return facts

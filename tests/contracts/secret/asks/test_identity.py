@@ -150,22 +150,49 @@ def test_tokens_live_in_the_os_keyring(tmp_path: Path, monkeypatch: pytest.Monke
     keyring = importlib.import_module("keyring")
     plaintext = importlib.import_module("keyrings.alt.file")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.delenv("CLIO_RELAY_KEYRING")
+    monkeypatch.setenv("CLIO_RELAY_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("CLIO_RELAY_KEYRING", raising=False)
     before = keyring.get_keyring()
     keyring.set_keyring(plaintext.PlaintextKeyring())
     try:
-        store = TokenStore()
-        assert store.kind == "keyring"
-        store.set("identity:globus", {"tokens": [{"access_token": "kept"}]})
-        assert TokenStore().get("identity:globus") == {"tokens": [{"access_token": "kept"}]}
-        assert keyring.get_password("clio-relay", "identity:globus") is not None
-        store.set_secret("cloud", "typed")
-        assert TokenStore().secret("cloud") == "typed"
-        store.delete("identity:globus")
-        store.delete("identity:globus")
-        assert store.get("identity:globus") is None
+        # keyrings.alt is explicitly rejected by the OS keyring allowlist.
+        rejected = TokenStore()
+        assert rejected.kind == "file"
+        assert rejected.posture().active_backend == "owner_file"
     finally:
         keyring.set_keyring(before)
+
+    # An allowlisted OS keyring backend stores chunked/inline entries under store.service.
+    vault: dict[tuple[str, str], str] = {}
+
+    class _AllowlistedKeyring:
+        def get_password(self, service: str, username: str) -> str | None:
+            return vault.get((service, username))
+
+        def set_password(self, service: str, username: str, password: str) -> None:
+            vault[(service, username)] = password
+
+        def delete_password(self, service: str, username: str) -> None:
+            vault.pop((service, username), None)
+
+    fake_raw = _AllowlistedKeyring()
+
+    def _stub_inspect(
+        _service: str = "ai.iowarp.clio-relay", *, keyring_module: object | None = None
+    ) -> tuple[_AllowlistedKeyring, str, None]:
+        return (fake_raw, "OS Keyring (stub)", None)
+
+    monkeypatch.setattr("clio_relay.secrets.backends.inspect_os_keyring", _stub_inspect)
+    store = TokenStore()
+    assert store.kind == "keyring"
+    store.set("shared/identity/globus", {"tokens": [{"access_token": "kept"}]})
+    assert TokenStore().get("shared/identity/globus") == {"tokens": [{"access_token": "kept"}]}
+    assert (store.service, "shared/identity/globus") in vault
+    store.set_secret("cloud", "typed")
+    assert TokenStore().secret("cloud") == "typed"
+    store.delete("shared/identity/globus")
+    store.delete("shared/identity/globus")
+    assert store.get("shared/identity/globus") is None
 
 
 # Globus, against a stub of Globus Auth

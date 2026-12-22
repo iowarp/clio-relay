@@ -388,6 +388,11 @@ async def shutdown(
         mine: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         try:
+            closed_streams = await service.streams.close_site(entry.id)
+            for _ in range(closed_streams):
+                mine.append(
+                    {"site": entry.id, "kind": "message_stream", "detail": "message stream"}
+                )
             await asyncio.wait_for(_site(service, entry, mine, errors, spare), timeout_s)
         except TimeoutError:
             errors.append(

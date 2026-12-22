@@ -14,6 +14,7 @@ config:
   tenant_id: tacc
   authn: tms
 alternatives:
+  ssh: {}
   worker: {}
 policy: guarded
 spend:

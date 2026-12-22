@@ -45,10 +45,12 @@ from pydantic import Field
 
 from clio_relay import shutdown as shutdown_ops
 from clio_relay.adapters.hooks import Ask, MountsPages, Transport, ask_detail
+from clio_relay.guard import allowance
 from clio_relay.jobs import declines
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import JobSpec, ServiceSpec
+from clio_relay.streams.routes import mount_stream_routes
 from clio_relay.surface import (
     callers,
     confirm,
@@ -57,6 +59,7 @@ from clio_relay.surface import (
     job_card,
     job_watch,
     last_known,
+    package_new,
     step_wait,
 )
 from clio_relay.surface.a2ui import install as install_compute_tab
@@ -89,7 +92,6 @@ from clio_relay.surface.files_verb import MAX_INLINE_BYTES, FilesArgs, files_too
 from clio_relay.surface.http_limits import allow_chunk_bodies
 from clio_relay.surface.install_share import advance_holders
 from clio_relay.surface.install_tool import install_tool
-from clio_relay.surface.package_tool import packages as packages_op
 from clio_relay.surface.progress import latest_note, progress_message
 from clio_relay.surface.read_tools import install as install_read_tools
 from clio_relay.surface.results import CHANGE as _CHANGE
@@ -629,6 +631,7 @@ class RelayServer:
         if result["stderr"]:
             text += f"\n[stderr]\n{result['stderr']}"
         text += f"\n[exit {result['exit_code']}{', timed out' if result['timed_out'] else ''}]"
+        text += allowance.said(result)
         return ToolResult(
             content=[mcp_types.TextContent(type="text", text=text)],
             structured_content=result,
@@ -714,45 +717,16 @@ class RelayServer:
                 ),
             ] = None,
         ) -> ToolResult | InputRequiredToolResult:
-            """Run one command on the site's login side and return bounded output. A
-            command that only reads (ls, squeue, jarvis sched info +json and the like)
-            runs through exec_read, which never asks."""
+            """Run one command on the site's login side and return bounded output: for
+            looking and preparing (listing, probing, making an environment, converting
+            input data). It runs under the site's login allowance (result.login_allowance)
+            and a scheduler command is refused: work that computes a result is a job, and
+            a job is a package (packages op="new" makes one from a script). A command that
+            only reads (ls, squeue, jarvis sched info +json and the like) runs through
+            exec_read, which never asks."""
             return await relay.exec(ctx, site, command, timeout_s, max_output_bytes, plan)
 
-        @server.tool(
-            name="packages",
-            title="Add a package repository to a site's JARVIS root",
-            annotations=_CHANGE,
-        )
-        async def packages(  # pyright: ignore[reportUnusedFunction]
-            op: Literal["add"],
-            site: Annotated[str, Field(description="The site id")],
-            path: Annotated[
-                str,
-                Field(description="The repository directory on the site, from files"),
-            ],
-            force: Annotated[
-                bool, Field(description="Replace a repository of the same name")
-            ] = False,
-        ) -> ToolResult:
-            """Register a JARVIS repository the person wrote with the site's JARVIS root,
-            then list the site's packages. Copy the repository's directory, laid out
-            <name>/<name>/<package>/pkg.py, into the site's user space with files first,
-            and give that site path. add runs jarvis repo add there and installs
-            nothing (force replaces a repository of that name). The Python
-            requirements its pyproject.toml declares are part of each package's
-            review digest and card; relay installs them into the site's JARVIS
-            (wheels only) once a run is approved, before JARVIS checks it. A guarded
-            site reviews each package by its digest before its first run there. To list
-            what a site's root holds, use packages_read, which only reads."""
-            try:
-                result = await packages_op(relay.service, site, add=path, force=force)
-            except Refusal as refusal:
-                return refusal_result(refusal)
-            return ToolResult(
-                content=[mcp_types.TextContent(type="text", text=_text(result))],
-                structured_content=result,
-            )
+        package_new.install(server, relay)
 
         async def serve(
             ctx: Context,
@@ -811,6 +785,47 @@ class RelayServer:
                 structured_content=stopped,
             )
 
+        @server.tool(
+            name="vault",
+            title="Deliver and inspect site vault credentials",
+            annotations=_CHANGE,
+        )
+        async def vault(  # pyright: ignore[reportUnusedFunction]
+            site: Annotated[str, Field(description="The site id")],
+            op: Annotated[
+                Literal["where", "receive", "release", "list"],
+                Field(description="Vault operation: where, receive, release, or list"),
+            ],
+            handoff_path: Annotated[
+                str | None,
+                Field(
+                    description=(
+                        "Path to the one-shot bundle handoff file for receive; "
+                        "read and deleted before delivery"
+                    )
+                ),
+            ] = None,
+            delegation_id: Annotated[
+                str | None,
+                Field(description="Delegation id to release for release"),
+            ] = None,
+        ) -> ToolResult:
+            """Deliver, inspect, list, or release delegated credentials in a site's
+            CLIO token vault."""
+            try:
+                answered = await relay.service.vault(
+                    site,
+                    op,
+                    handoff_path=handoff_path,
+                    delegation_id=delegation_id,
+                )
+            except Refusal as refusal:
+                return refusal_result(refusal)
+            return ToolResult(
+                content=[mcp_types.TextContent(type="text", text=_text(answered))],
+                structured_content=answered,
+            )
+
         server.add_extension(self.tasks)
         server.add_provider(self.skills)
         self.changes.install(server)
@@ -864,6 +879,9 @@ def create_server(
         auth = RelayBearer(token, base_url=base_url)
         allow_chunk_bodies()
     server = RelayServer(service).build(auth=auth)
-    if transport == "http" and isinstance(service.ask_provider, MountsPages):
-        service.ask_provider.mount(server)
+    if transport == "http":
+        assert token is not None
+        mount_stream_routes(server, service, bearer_token=token)
+        if isinstance(service.ask_provider, MountsPages):
+            service.ask_provider.mount(server)
     return server

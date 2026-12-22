@@ -27,6 +27,7 @@ from clio_relay.jobs.content import ContentStore
 from clio_relay.surface.server import create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 from tests.fixtures.tapis_stub import TapisStub
 from tests.fixtures.tapis_stub.app import VERIFICATION_BASE
 from tests.fixtures.tapis_stub.support import (
@@ -45,7 +46,6 @@ from .conftest import add_site
 pytestmark = pytest.mark.release_platform("posix")
 
 SITE = "tp"
-ECHO: dict[str, Any] = {"executable": "echo", "arguments": ["hello-tacc"]}
 CODE = re.compile(r"enter the code ([A-Z0-9-]+)")
 
 
@@ -64,6 +64,16 @@ def _structured(result: Any) -> dict[str, Any]:
     structured = result.structured_content
     assert isinstance(structured, dict), result
     return structured  # pyright: ignore[reportUnknownVariableType]
+
+
+def _reached_the_site(view: dict[str, Any]) -> None:
+    """The signed-in run went on to the site: relay asks to set up JARVIS there for it."""
+    refusal: dict[str, Any] = view["refusal"]
+    assert refusal["reason"] == "needs_approval", refusal
+    asks: list[dict[str, Any]] = refusal["data"]["asks"]
+    (ask,) = asks
+    assert ask["kind"] == "approve", ask
+    assert "Set up JARVIS" in ask["message"] and f"on {SITE}" in ask["message"], ask
 
 
 def _secrets(stub: TapisStub, store: MemoryStore) -> set[str]:
@@ -121,12 +131,12 @@ def test_sign_in_is_one_url_elicitation_and_no_secret_leaks(
         async with Client(
             create_server(relay_paths), mode="legacy", elicitation_handler=person
         ) as client:
-            result = await client.call_tool("run", {"site": SITE, "spec": ECHO, "wait_s": 300})
+            result = await client.call_tool(
+                "run", {"site": SITE, "spec": PACKAGE_JOB, "wait_s": 300}, raise_on_error=False
+            )
             transcript.append(json.dumps(result.structured_content, default=str))
             transcript.extend(str(item) for item in result.content)
-            view = _structured(result)
-            assert view["state"] == "completed", view
-            assert "hello-tacc" in view["result"]["logs"]["stdout"]["text"]
+            _reached_the_site(_structured(result))
             described = await client.call_tool("describe", {"site": SITE})
             transcript.append(json.dumps(described.structured_content, default=str))
             facts = _structured(described)["info"]["facts"]
@@ -165,7 +175,7 @@ def test_client_without_elicitation_gets_needs_sign_in_with_the_address(
     async def scenario() -> None:
         async with Client(create_server(relay_paths), mode="legacy") as client:
             result = await client.call_tool(
-                "run", {"site": SITE, "spec": ECHO, "wait_s": 0}, raise_on_error=False
+                "run", {"site": SITE, "spec": PACKAGE_JOB, "wait_s": 0}, raise_on_error=False
             )
             assert result.is_error
             refusal = _structured(result)["refusal"]
@@ -179,9 +189,11 @@ def test_client_without_elicitation_gets_needs_sign_in_with_the_address(
             # The refusal's own route: the person signs in at TACC, then answers the ask.
             RelayService(relay_paths).answer(ask["ask_id"], "accept", by="person")
             resumed = await client.call_tool(
-                "run", {"resume": refusal["data"]["operation_id"], "wait_s": 300}
+                "run",
+                {"resume": refusal["data"]["operation_id"], "wait_s": 300},
+                raise_on_error=False,
             )
-            assert _structured(resumed)["state"] == "completed"
+            _reached_the_site(_structured(resumed))
 
     asyncio.run(scenario())
 

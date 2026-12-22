@@ -1,6 +1,6 @@
 [project]
 name = "clio-relay"
-version = "2.0.8"
+version = "2.0.9"
 description = "An MCP server and command line that runs jobs, commands, files and services on your compute sites."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -9,7 +9,7 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "aioquic>=1.9.1,<1.10",
     "asyncssh[bcrypt]>=2.24,<3",
-    "cryptography>=50.0.0",
+    "cryptography>=51.0.1",
     "fastapi>=0.115",
     "fastmcp==4.2.1",
     "fastmcp-slim[client,server]==4.2.1",
@@ -17,7 +17,7 @@ dependencies = [
     "filelock>=3.15",
     "httpx[socks]>=0.27,<1",
     "jsonschema>=4.23",
-    "keyring>=25",
+    "keyring>=25.7.0",
     "mcp==2.3.0",
     # fastapi's telemetry calls get_logger positionally; 1.46 made those keyword-only,
     # so every request fails. The worker resolves fresh, so the bound must be here.
@@ -98,7 +98,7 @@ prerelease = "allow"
 [dependency-groups]
 dev = [
     "hatchling==1.31.0",
-    "jarvis-cd @ git+https://github.com/grc-iit/jarvis-cd@9f03f04c4c99f91c955eacc8d6d7958ab198040d",
+    "jarvis-cd @ git+https://github.com/grc-iit/jarvis-cd@ca160d4f6615aede4c8051fe048f3eef1b6d5c5b",
     "pip-audit>=2.10.0",
     "pyright>=1.1.390",
     "pytest>=8.3",

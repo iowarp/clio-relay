@@ -20,6 +20,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from clio_relay.jobs.refusals import Refusal, RefusalReason
+from clio_relay.login_load import LoginLimits
 
 WARM_IDLE_S = 600
 """A warm allocation nobody uses for this long releases itself (RL26)."""
@@ -51,6 +52,17 @@ class SiteGuard(BaseModel):
         ),
     )
     warm_idle_s: int = Field(default=WARM_IDLE_S, ge=60)
+    exec_limits: LoginLimits = Field(
+        default_factory=lambda: LoginLimits(
+            cpu_quota_percent=200, memory_mb=4096, address_space_mb=16384, cpu_s=600
+        ),
+        description=(
+            "What one exec command may use on the site's login side: enough to look, "
+            "probe, make an environment and convert input data slice by slice; not "
+            "enough to hold a scan in memory or to compute a result, which is a package "
+            "run. There is no wall-clock limit: cpu_s counts processor seconds"
+        ),
+    )
 
 
 class GuardConfig(BaseModel):

@@ -157,7 +157,9 @@ class IriAdapter(BaseAdapter[IriConfig]):
 
     def __init__(self, config: IriConfig, context: AdapterContext) -> None:
         super().__init__(config, context)
-        self.identity: tokens.TokenProvider = tokens.provider(config.identity)
+        self.identity: tokens.TokenProvider = tokens.provider(
+            config.identity, site_id=context.site_id, profile=context.identity_profile
+        )
         self.records = context.state_dir / "iri-jobs"
         self.client = IriClient(
             config.base_url,

@@ -32,6 +32,8 @@ import socket
 import subprocess
 import sys
 import threading
+from collections import deque
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -1005,3 +1007,91 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
             ) from exc
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Sequence[str] | None = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a local bidirectional NDJSON message stream (subprocess or ``0600`` Unix socket)."""
+        from clio_relay.streams.channel import LocalSocketMessageStream, PipeMessageStream
+        from clio_relay.streams.errors import StreamLinkDownError
+        from clio_relay.streams.scoping import site_stream_scope
+        from clio_relay.streams.site_socket import resolve_site_socket_path
+        from clio_relay.streams.wire import MAX_FRAME_BYTES
+
+        del timeout_s
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        if command is not None:
+            if not command:
+                raise Refusal(
+                    RefusalReason.INVALID_ARGUMENTS,
+                    "open_stream command must not be empty",
+                    site=self.context.site_id,
+                )
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    limit=MAX_FRAME_BYTES,
+                )
+            except OSError as exc:
+                raise StreamLinkDownError(
+                    f"could not start local stream command {command[0]!r}: {exc}",
+                    site_id=self.context.site_id,
+                ) from exc
+            assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+            stdin_pipe, stdout_pipe, stderr_pipe = proc.stdin, proc.stdout, proc.stderr
+            stderr_lines: deque[str] = deque(maxlen=64)
+
+            async def _drain_stderr() -> None:
+                try:
+                    while True:
+                        raw = await stderr_pipe.readline()
+                        if not raw:
+                            break
+                        stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except (OSError, asyncio.CancelledError):
+                    pass
+
+            stderr_task = asyncio.create_task(_drain_stderr())
+
+            async def _write(data: bytes) -> None:
+                stdin_pipe.write(data)
+                await stdin_pipe.drain()
+
+            async def _close() -> None:
+                with contextlib.suppress(OSError):
+                    stdin_pipe.close()
+                if proc.returncode is None:
+                    with contextlib.suppress(OSError):
+                        proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=3.0)
+                    except TimeoutError:
+                        with contextlib.suppress(OSError):
+                            proc.kill()
+                        with contextlib.suppress(OSError):
+                            await proc.wait()
+                if not stderr_task.done():
+                    stderr_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stderr_task
+
+            return PipeMessageStream(
+                scope,
+                read_line=stdout_pipe.readline,
+                write_bytes=_write,
+                is_alive=lambda: proc.returncode is None,
+                on_close=_close,
+                remote_socket_path=None,
+                stderr_tail=lambda: "\n".join(stderr_lines),
+            )
+
+        target = resolve_site_socket_path(scope, socket_path)
+        stream = LocalSocketMessageStream(scope, target)
+        return await stream.start()

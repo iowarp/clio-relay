@@ -47,10 +47,16 @@ SET_VALUE = "compute_set_value"
 OPEN_DIALOG = "compute_open_dialog"
 PICK = "compute_pick"
 TEST_ENDPOINT = "compute_test_endpoint"
+STOP_TEST = "compute_stop_test"
 SAVE_ENDPOINT = "compute_save_endpoint"
 BACK = "compute_back"
 CLOSE_DIALOG = "compute_close_dialog"
 UNDO = "compute_undo"
+VIEW_SITE = "compute_view_site"
+VIEW_SKILL = "compute_view_skill"
+VIEW_GRAPH = "compute_view_graph"
+STEP_NEXT = "compute_step_next"
+TEST_ANSWER = "compute_test_answer"
 ACTIONS = (
     OPEN_ADD,
     ADD_SITE,
@@ -68,10 +74,16 @@ ACTIONS = (
     OPEN_DIALOG,
     PICK,
     TEST_ENDPOINT,
+    STOP_TEST,
     SAVE_ENDPOINT,
     BACK,
     CLOSE_DIALOG,
     UNDO,
+    VIEW_SITE,
+    VIEW_SKILL,
+    VIEW_GRAPH,
+    STEP_NEXT,
+    TEST_ANSWER,
 )
 REACHES = "compute_reaches"
 """The page's read-only tool that says where a button's test or probe connects."""
@@ -96,6 +108,10 @@ DIALOG_SUBJECT = "@dialog"
 ADD_DIALOG = "add"
 EDIT_DIALOG = "edit:"
 SIGN_IN_DIALOG = "signin:"
+REMOVE_DIALOG = "remove:"
+DETAIL_DIALOG = "detail:"
+SKILL_DIALOG = "skill:"
+GRAPH_DIALOG = "graph:"
 # The add dialog's tabs, by the id of each tab's child.
 ADD_TABS = ("add-catalog", "add-saved", "add-own")
 REMOVED_KEPT = 10
@@ -114,24 +130,32 @@ CATALOG_SITE_ERROR = "catalog.id"
 CATALOG_ID_ERROR = "catalog.site_id"
 
 # Each protocol (an adapter) by name, as a person reads it, with what it does.
+# Order is user-confirmed: SSH, Worker, Tapis, Globus Compute, IRI, SkyPilot (when offered).
 PROTOCOLS = {
     "ssh": ("SSH", "Runs over an SSH connection to a login node"),
     "worker": ("Worker", "A worker on the site runs the work"),
     "tapis": ("Tapis", "Runs through a Tapis tenant such as TACC's"),
-    "globus": ("Globus", "Runs on a Globus Compute endpoint"),
+    "globus": ("Globus Compute", "Runs on a Globus Compute endpoint"),
     "iri": ("IRI", "Runs through a facility's IRI API"),
     "sky": ("SkyPilot", "Runs on cloud machines SkyPilot launches"),
     "local": ("Local", "Runs on this computer"),
 }
 # Security is the site's policy; the stored values stay guarded and open.
 SECURITY = {
-    "guarded": ("Secure", "Allows only reviewed packages"),
+    "guarded": (
+        "Secure",
+        "Runs only JARVIS packages you approved once on this site; free-form commands are refused.",
+    ),
     "open": ("Open", "Allows any code the agent writes"),
 }
-SECURITY_HELP = "Secure allows only reviewed packages. Open allows any code the agent writes."
+SECURITY_HELP = (
+    "Controls what agents can run on this site. Secure runs only approved JARVIS packages; "
+    "Open allows any code."
+)
 # When relay asks before it submits a job. A threshold is a number of node-hours.
 SPEND_HELP = "When to check with you before a job is submitted."
 SPEND_ALWAYS = ("Ask every time", "Asks before it submits any job")
+SPEND_ABOVE_SUB = "Asks when a job could exceed your node-hour limit"
 SPEND_NEVER = (
     "Always allow",
     "Never asks, for unlimited allocations",
@@ -149,6 +173,7 @@ POLICY = Field(
     help=SECURITY_HELP,
     options=tuple(SECURITY),
     labels=tuple(label for label, _ in SECURITY.values()),
+    option_subtitles=tuple(desc for _, desc in SECURITY.values()),
 )
 SPEND = Field(
     "spend",
@@ -157,6 +182,7 @@ SPEND = Field(
     help=SPEND_HELP,
     options=("always", SPEND_ABOVE, "never"),
     labels=(SPEND_ALWAYS[0], "Ask above a limit", SPEND_NEVER[0]),
+    option_subtitles=(SPEND_ALWAYS[1], SPEND_ABOVE_SUB, SPEND_NEVER[1]),
 )
 SPEND_LIMIT_FIELD = Field(
     SPEND_LIMIT,
@@ -253,7 +279,7 @@ def protocol_order(names: Iterable[str], first: str = "") -> list[str]:
 
 def security_name(policy: str) -> str:
     """Return a site policy as the page's Security word."""
-    return SECURITY.get(policy, (policy.capitalize(), ""))[0]
+    return _(SECURITY.get(policy, (policy.capitalize(), ""))[0])
 
 
 @dataclass(frozen=True)
@@ -271,6 +297,10 @@ class SiteView:
     host_sign_in: str | None = None
     seen_at: str | None = None
     """When relay's live read of the site found this status."""
+    held_signed_in: bool = False
+    """Whether an in-memory connection/sign-in is currently held (read without network I/O)."""
+    facts: dict[str, Any] | None = None
+    """Saved per-site facts snapshot from ``site-facts.json``."""
 
 
 @dataclass
@@ -288,13 +318,22 @@ class TabState:
     address (:meth:~clio_relay.surface.a2ui.tab.ComputeTab.sign_in_links); never saved."""
     sign_in_status: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     """Live in-process SSH sign-in state and prompt, by endpoint; never saved."""
+    testing: str = ""
+    """Live add-dialog test progress line resolved from ``add['testing']``."""
     adding: bool = False
     defaults: dict[str, str] = field(default_factory=dict[str, str])
     """The site store's defaults for new endpoints, read on each load and never saved here."""
     pending: dict[str, str] = field(default_factory=dict[str, str])
     """A protocol picked for an endpoint that has no settings for it yet, by endpoint."""
     dialog: str = ""
-    """The open dialog: ``add``, ``defaults``, ``edit:<id>`` or ``signin:<id>``."""
+    """The open modal dialog: ``add``, ``edit:<id>``, ``remove:<id>``, ``skill:<id>``,
+    ``graph:<id>`` or ``signin:<id>``."""
+    selected: str = ""
+    """Site ID open in the right-side details inspector, or empty when closed."""
+    edit_advanced: set[str] = field(default_factory=set[str])
+    """Site IDs whose collapsed Advanced group is currently expanded in Edit."""
+    edit_drafts: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    """In-progress Edit drafts preserved across Advanced toggles and picker changes."""
     add: dict[str, Any] = field(default_factory=dict[str, Any])
     """The add dialog's draft: its tab, what was picked, the values sent, the last test."""
     undo: dict[str, Any] = field(default_factory=dict[str, Any])
@@ -317,6 +356,9 @@ class TabState:
             "adding": self.adding,
             "pending": self.pending,
             "dialog": self.dialog,
+            "selected": self.selected,
+            "edit_advanced": sorted(self.edit_advanced),
+            "edit_drafts": self.edit_drafts,
             "add": _scrub_add_secrets(self.add),
             "undo": self.undo,
             "removed": self.removed,
@@ -349,6 +391,13 @@ class TabState:
             adding=raw.get("adding") is True,
             pending={str(k): str(v) for k, v in mapping(raw.get("pending")).items()},
             dialog=str(raw.get("dialog") or ""),
+            selected=str(raw.get("selected") or ""),
+            edit_advanced=names("edit_advanced"),
+            edit_drafts={
+                str(k): mapping(v)
+                for k, v in mapping(raw.get("edit_drafts")).items()
+                if isinstance(v, dict)
+            },
             add=mapping(raw.get("add")),
             undo=mapping(raw.get("undo")),
             removed=[
@@ -369,8 +418,36 @@ class TabState:
         self.links.pop(site_id, None)
         self.sign_in_status.pop(site_id, None)
         self.pending.pop(site_id, None)
-        if self.dialog in (EDIT_DIALOG + site_id, SIGN_IN_DIALOG + site_id):
+        self.edit_advanced.discard(site_id)
+        self.edit_drafts.pop(site_id, None)
+        if self.selected == site_id:
+            self.selected = ""
+        if self.dialog in (
+            EDIT_DIALOG + site_id,
+            SIGN_IN_DIALOG + site_id,
+            REMOVE_DIALOG + site_id,
+            DETAIL_DIALOG + site_id,
+            SKILL_DIALOG + site_id,
+            GRAPH_DIALOG + site_id,
+        ):
             self.dialog = ""
+
+
+def scrub_draft_secrets(draft: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of an add-dialog draft without write-only secrets such as frps tokens."""
+    config = draft.get("config")
+    if not isinstance(config, dict):
+        return draft
+    worker = cast(dict[str, Any], config).get("worker")
+    if not isinstance(worker, dict):
+        return draft
+    rendezvous = cast(dict[str, Any], worker).get("rendezvous")
+    if not isinstance(rendezvous, dict) or "token" not in rendezvous:
+        return draft
+    clean_rendezvous = {k: v for k, v in cast(dict[str, Any], rendezvous).items() if k != "token"}
+    clean_worker = {**cast(dict[str, Any], worker), "rendezvous": clean_rendezvous}
+    clean_config = {**cast(dict[str, Any], config), "worker": clean_worker}
+    return {**draft, "config": clean_config}
 
 
 def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
@@ -378,20 +455,8 @@ def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
     draft = add.get("draft")
     if not isinstance(draft, dict):
         return add
-    config = cast(dict[str, Any], draft).get("config")
-    if not isinstance(config, dict):
-        return add
-    worker = cast(dict[str, Any], config).get("worker")
-    if not isinstance(worker, dict):
-        return add
-    rendezvous = cast(dict[str, Any], worker).get("rendezvous")
-    if not isinstance(rendezvous, dict) or "token" not in rendezvous:
-        return add
-    clean_rendezvous = {k: v for k, v in cast(dict[str, Any], rendezvous).items() if k != "token"}
-    clean_worker = {**cast(dict[str, Any], worker), "rendezvous": clean_rendezvous}
-    clean_config = {**cast(dict[str, Any], config), "worker": clean_worker}
-    clean_draft = {**cast(dict[str, Any], draft), "config": clean_config}
-    return {**add, "draft": clean_draft}
+    clean = scrub_draft_secrets(cast(dict[str, Any], draft))
+    return add if clean is draft else {**add, "draft": clean}
 
 
 # Text
@@ -400,19 +465,19 @@ def _scrub_add_secrets(add: dict[str, Any]) -> dict[str, Any]:
 def spend_text(ask: SpendAsk) -> str:
     """Return a spend setting as the page's Spending words."""
     if ask == "always":
-        return SPEND_ALWAYS[0]
+        return _(SPEND_ALWAYS[0])
     if ask == "never":
-        return SPEND_NEVER[0]
-    return f"Ask above {ask:g} node-hours"
+        return _(SPEND_NEVER[0])
+    return _("Ask above {limit} node-hours", limit=f"{ask:g}")
 
 
 def spend_sentence(ask: SpendAsk) -> str:
     """Return what a site does before it spends, as the rest of a sentence about the site."""
     if ask == "always":
-        return "asks before every job"
+        return _("asks before every job")
     if ask == "never":
-        return "submits jobs without asking"
-    return f"asks before a job that may use more than {ask:g} node-hours"
+        return _("submits jobs without asking")
+    return _("asks before a job that may use more than {limit} node-hours", limit=f"{ask:g}")
 
 
 def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
@@ -428,8 +493,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options = [
         {
             "value": "always",
-            "label": SPEND_ALWAYS[0],
-            "description": SPEND_ALWAYS[1],
+            "label": _(SPEND_ALWAYS[0]),
+            "description": _(SPEND_ALWAYS[1]),
             "icon": "notifications",
             "tone": "positive",
         }
@@ -437,8 +502,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options += [
         {
             "value": spend_value(limit),
-            "label": f"Ask above {limit:g}",
-            "description": f"Over {limit:g} node-hours, or no walltime",
+            "label": _("Ask above {limit}", limit=f"{limit:g}"),
+            "description": _("Over {limit} node-hours, or no walltime", limit=f"{limit:g}"),
             "icon": "payment",
             "tone": "neutral",
         }
@@ -447,8 +512,8 @@ def spend_options(used: Iterable[str | float]) -> list[dict[str, str]]:
     options.append(
         {
             "value": "never",
-            "label": SPEND_NEVER[0],
-            "description": SPEND_NEVER[1],
+            "label": _(SPEND_NEVER[0]),
+            "description": _(SPEND_NEVER[1]),
             "icon": "notificationsOff",
             "tone": "warning",
         }
@@ -506,6 +571,35 @@ def last_known_note(view: SiteView) -> str | None:
     )
 
 
+def is_config_error(view: SiteView) -> bool:
+    """Whether ``view`` is unavailable because of missing or invalid site settings."""
+    if str(view.status.get("state") or "") != "unavailable":
+        return False
+    detail = str(view.status.get("detail") or "").lower()
+    return any(
+        marker in detail
+        for marker in (
+            "unusable settings",
+            "config is not valid",
+            "field required",
+            "not_configured",
+        )
+    )
+
+
+def effective_status_key(view: SiteView) -> str:
+    """Return one consistent status key derived from status and saved test evidence."""
+    raw = str(view.status.get("state") or "checking")
+    if raw != "ready":
+        return raw
+    if view.site.adapter == "local" or view.held_signed_in or view.probe:
+        return "ready"
+    facts = view.facts if isinstance(view.facts, dict) else {}
+    if facts.get("tested_at"):
+        return "ready"
+    return "not_tested"
+
+
 def needs_sign_in(view: SiteView) -> bool:
     """Whether the site needs a sign-in, now or as relay last knew it."""
     return "needs_sign_in" in (view.status.get("state"), view.status.get("last_state"))
@@ -513,6 +607,8 @@ def needs_sign_in(view: SiteView) -> bool:
 
 def can_connect(view: SiteView) -> bool:
     """Whether the site offers a Connect action without requiring a failed test first."""
+    if is_config_error(view):
+        return False
     signed_out = view.identity is not None and view.identity.get("state") != "signed_in"
     if needs_sign_in(view) or signed_out:
         return True

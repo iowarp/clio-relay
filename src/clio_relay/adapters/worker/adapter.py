@@ -62,7 +62,15 @@ from pydantic import BaseModel, ValidationError
 
 import clio_relay
 from clio_relay import jarvis_batch, jarvis_plan, programs
-from clio_relay.adapters.base import BaseAdapter, Reach, SignInNeed, SiteInfo, Verb
+from clio_relay.adapters.base import (
+    BaseAdapter,
+    Reach,
+    SignInNeed,
+    SiteInfo,
+    VaultOp,
+    VaultStoreChoice,
+    Verb,
+)
 from clio_relay.adapters.ssh import errors as ssh_errors
 from clio_relay.adapters.ssh import hosts as ssh_hosts
 from clio_relay.adapters.worker import ownership, placement, reconnect, shared
@@ -73,7 +81,6 @@ from clio_relay.adapters.worker.config import (
     WorkerLink,
     WorkerReplacement,
     read_rendezvous_token,
-    rendezvous_token_path,
 )
 from clio_relay.adapters.worker.files import WorkerFileAccess
 from clio_relay.adapters.worker.own_wheel import RelayInstall, relay_install
@@ -182,7 +189,9 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
 
     name: ClassVar[str] = "worker"
     Config: ClassVar[type[BaseModel]] = WorkerConfig
-    implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files", "serve"})
+    implements: ClassVar[frozenset[Verb]] = frozenset(
+        {"describe", "run", "exec", "files", "serve", "vault"}
+    )
     # The site's local adapter hands a package job to jarvis ppl submit.
     runs_packages: ClassVar[bool] = True
     # and reads the port the package bound from JARVIS, so relay forwards that one.
@@ -273,7 +282,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
         if rendezvous.token:
             token = rendezvous.token.strip()
         if not token:
-            token = read_rendezvous_token(self.context.state_dir)
+            token = read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id)
         if not token and rendezvous.token_file:
             token = Path(rendezvous.token_file).expanduser().read_text(encoding="utf-8").strip()
         if not token and rendezvous.token_env:
@@ -388,10 +397,12 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             return None
         token_file = rendezvous.token_file
         token_env = rendezvous.token_env
+        token_store_key: str | None = None
         if token_file is None and token_env is None:
-            stored = rendezvous_token_path(self.context.state_dir)
-            if stored.exists():
-                token_file = str(stored)
+            if read_rendezvous_token(self.context.state_dir, site_id=self.context.site_id):
+                from clio_relay.secrets import worker_rendezvous_key
+
+                token_store_key = worker_rendezvous_key(self.context.site_id)
             else:
                 token_env = "CLIO_RELAY_FRP_TOKEN"
         return ServeLink(
@@ -401,6 +412,7 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
                 protocol=rendezvous.protocol,
                 token_file=token_file,
                 token_env=token_env,
+                token_store_key=token_store_key,
                 direct=link.link_mode == "xtcp",
                 stun_server=rendezvous.stun_server,
             ),
@@ -1531,6 +1543,65 @@ class WorkerAdapter(BaseAdapter[WorkerConfig]):
             ) from exc
         endpoint: Endpoint = await runtime.start_for(self, spec, operation_id=operation_id)
         return endpoint
+
+    async def vault(
+        self,
+        op: VaultOp,
+        *,
+        bundle: bytes | None = None,
+        delegation_id: str | None = None,
+        clio_python: str | None = None,
+        vault_dir: str | None = None,
+        vault_store: VaultStoreChoice = "auto",
+    ) -> dict[str, Any]:
+        """Deliver, inspect, list, or release site vault credentials over the worker link."""
+        connection = await self._connection()
+        spec = connection.spec
+        if spec.protocol != "ssh" and (spec.frp is None or not spec.frp.use_encryption):
+            raise Refusal(
+                RefusalReason.INVALID_CONFIG,
+                "the worker's frp link has transport.useEncryption off; "
+                "enable transport.useEncryption before sending credentials",
+            )
+        body: dict[str, Any] = {
+            "op": op,
+            "vault_store": vault_store,
+        }
+        if bundle is not None:
+            body["bundle"] = base64.b64encode(bundle).decode("ascii")
+        if delegation_id is not None:
+            body["delegation_id"] = delegation_id
+        if clio_python is not None:
+            body["clio_python"] = clio_python
+        if vault_dir is not None:
+            body["vault_dir"] = vault_dir
+        result = await self.call("/vault", body, timeout_s=_CALL_S)
+        if not isinstance(result, dict):
+            raise Refusal(
+                RefusalReason.UNREACHABLE,
+                f"the worker on {self.context.title} returned an unexpected vault payload",
+            )
+        return cast(dict[str, Any], result)
+
+    async def open_stream(
+        self,
+        *,
+        socket_path: str | None = None,
+        command: Any = None,
+        timeout_s: float = 30.0,
+    ) -> Any:
+        """Open a bidirectional message stream over the worker's active link (ssh/stcp/xtcp)."""
+        from clio_relay.streams.scoping import site_stream_scope
+
+        if command is not None:
+            raise Refusal(
+                RefusalReason.INVALID_ARGUMENTS,
+                "worker adapter streams attach to the site's 0600 Unix socket, not a raw command",
+                site=self.context.site_id,
+            )
+        connection = await self._connection(attempts=1)
+        scope = site_stream_scope(self.context.state_dir, self.context.site_id, self.name)
+        return await connection.open_stream(scope, socket_path=socket_path, timeout_s=timeout_s)
 
     # --- sign-in ----------------------------------------------------------
 

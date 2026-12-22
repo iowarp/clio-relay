@@ -25,6 +25,7 @@ from typing import Any, cast
 import pytest
 
 from tests.e2e import _helpers_link as h
+from tests.e2e._helpers_package import step_spec
 from tests.e2e.conftest import RelayHome, call, fixtures_env
 
 SITE = "fx-worker"
@@ -98,6 +99,7 @@ async def test_verbs_through_the_link(
         assert link["requested"] == "stcp", link
         assert link["state"] == "up", link
         assert h.visitors_of(session.pid), "the stcp link runs no visitor on this computer"
+        files_dir = await h.add_packages(client, SITE, f"{worker['REMOTE_DIR']}-files")
 
         # Files, both ways.
         text = f"through the link {uuid.uuid4().hex}\n"
@@ -175,11 +177,7 @@ async def test_verbs_through_the_link(
             "files stage",
         )
         spec = {
-            "executable": "/bin/sh",
-            "arguments": [
-                "-c",
-                f'tr a-z A-Z < in.txt > "$HOME/{worker["REMOTE_DIR"]}-files/out.txt"',
-            ],
+            **step_spec(source="in.txt", target=f"{files_dir}/out.txt"),
             "inputs": [{"name": "in.txt", "sha256": staged["sha256"]}],
         }
         started = await h.settle(client, await call(client, "run", {"site": SITE, "spec": spec}))
@@ -200,7 +198,7 @@ async def test_verbs_through_the_link(
         assert ran["stdout"].strip() == "linked" and ran["exit_code"] == 3, ran
 
         # Cancel a job that would run for ten minutes.
-        long = {"executable": "/bin/sh", "arguments": ["-c", "sleep 600"]}
+        long = step_spec(sleep_s=600)
         started = await h.settle(client, await call(client, "run", {"site": SITE, "spec": long}))
         operation = h.operation_of(h.accepted(started, "the long run"))
         assert operation is not None, started
@@ -223,7 +221,9 @@ async def test_link_drop_is_last_known_then_recovers(
         left: list[tuple[str, str, str]] = []
         try:
             await h.sign_in(client, SITE)
-            long = {"executable": "/bin/sh", "arguments": ["-c", "sleep 1800"]}
+            await h.add_packages(client, SITE, f"{worker['REMOTE_DIR']}-files")
+            queued = set(h.site_shell(worker, HOST, "squeue -h -o %i", check=False).split())
+            long = step_spec(sleep_s=1800, duration=1900)
             started = await h.settle(
                 client, await call(client, "run", {"site": SITE, "spec": long})
             )
@@ -328,8 +328,8 @@ async def test_link_drop_is_last_known_then_recovers(
             await h.wait_state(client, service, h.FINAL_STATES, timeout_s=300)
 
             def gone() -> bool:
-                jobs = h.site_shell(worker, HOST, "squeue -h -o %j", check=False)
-                return not any(op in jobs for op in (run, service))
+                jobs = set(h.site_shell(worker, HOST, "squeue -h -o %i", check=False).split())
+                return not jobs - queued
 
             h.eventually(gone, what=f"Slurm to drop {run} and {service}", timeout_s=120)
         finally:
@@ -378,6 +378,7 @@ async def test_recorded_forward_pid_reused_is_not_killed(
     """A recorded forward pid that now names another process is left alone when relay stops."""
     async with h.crashable_session(relay_home) as session:
         await h.sign_in(session.client, SITE)
+        await h.add_packages(session.client, SITE, f"{worker['REMOTE_DIR']}-files")
         service, port = await h.serve_ready(
             session.client, SITE, h.service_spec(h.new_token("j3r"))
         )

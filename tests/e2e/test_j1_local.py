@@ -2,12 +2,18 @@
 
 The local site is this machine, so this journey runs on every OS the wheel
 ships for, Windows included, from the installed wheel. It adds the site with
-``clio-relay site add``, then over MCP: puts a file in, runs a job that reads it
-and writes another, watches the job to its end, takes the file it wrote back,
-writes and reads a file, runs a read and a command, and cancels a long job.
+``clio-relay site add``, then over MCP: puts a file in, runs a JARVIS package
+that reads it and writes another, watches the run to its end, takes the file it
+wrote back, writes and reads a file, runs a read and a command, and cancels a
+long run.
+
+Work on a site is a JARVIS package run, never a bare command. Where JARVIS runs
+(POSIX), the journey sets JARVIS up on the site, adds the journey's package and
+runs it. On Windows, where JARVIS does not run, it checks relay refuses a bare
+command and says why; the files, the read and the command are the same there.
 
 It asserts what the person sees: the card's phase and outcome, the operation id,
-the bytes that came back, and that a cancelled job's process is really gone.
+the bytes that came back, and that a cancelled run's process is really gone.
 Every command is ``python -c``, so no shell builtin differs between systems.
 It imports only the harness and the standard library.
 """
@@ -26,23 +32,11 @@ from typing import Any, cast
 
 import pytest
 
+from tests.e2e._helpers_local_ssh import Seen
+from tests.e2e._helpers_package import make_step, run_step, step_spec
 from tests.e2e.conftest import RelayHome, relay_session
 
 FINAL = ("completed", "failed", "cancelled")
-
-_WRITE = (
-    "import pathlib, sys\n"
-    "text = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')\n"
-    "pathlib.Path('result.txt').write_text(text.upper(), encoding='utf-8')\n"
-    "print('wrote', len(text), 'characters')\n"
-)
-_LONG = (
-    "import os, pathlib, sys, time\n"
-    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()), encoding='utf-8')\n"
-    "print('started', flush=True)\n"
-    "time.sleep(600)\n"
-    "print('never')\n"
-)
 
 
 async def _tool(client: Any, name: str, arguments: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -118,7 +112,7 @@ def _home(tmp_path: Path) -> RelayHome:
 @pytest.mark.asyncio
 @pytest.mark.timeout(900)
 async def test_local_site_journey(tmp_path: Path) -> None:
-    """A job on this machine: in, run, watch, out, read, exec, cancel."""
+    """Work on this machine: in, run, watch, out, read, exec, cancel."""
     home = _home(tmp_path)
     work = tmp_path / "site"
     work.mkdir()
@@ -129,6 +123,10 @@ async def test_local_site_journey(tmp_path: Path) -> None:
     source.parent.mkdir()
     payload = "relay carried this line\nand this one\n"
     source.write_text(payload, encoding="utf-8")
+    # A run's inputs and outputs live outside the site's own directory.
+    data = tmp_path / "data"
+    data.mkdir()
+    seen = Seen()
 
     async with relay_session(home) as client:
         # The site the person added is listed and described.
@@ -141,57 +139,59 @@ async def test_local_site_journey(tmp_path: Path) -> None:
         upload, _ = await _tool(
             client,
             "files",
-            {"site": "here", "op": "upload", "local_path": str(source), "path": "input.txt"},
+            {
+                "site": "here",
+                "op": "upload",
+                "local_path": str(source),
+                "path": str(data / "input.txt"),
+            },
         )
         assert "refusal" not in upload, upload
         sent = source.read_bytes()
         assert upload["size"] == len(sent), upload
         assert upload["sha256"] == hashlib.sha256(sent).hexdigest(), upload
-        assert (work / "input.txt").read_bytes() == sent
+        assert (data / "input.txt").read_bytes() == sent
 
-        # A job reads it and writes a file of its own.
-        spec = {
-            "executable": sys.executable,
-            "arguments": ["-c", _WRITE, str(work / "input.txt")],
-        }
-        submitted, text = await _tool(client, "run", {"site": "here", "spec": spec, "wait_s": 1})
-        assert "refusal" not in submitted, submitted
-        operation_id = str(submitted["operation_id"])
-        assert operation_id in text, text
+        if sys.platform == "win32":
+            # JARVIS does not run here, so this site runs no work; a bare command is
+            # refused, and relay says work is a JARVIS package.
+            bare = {"executable": sys.executable, "arguments": ["-c", "print('hi')"]}
+            refused, text = await _tool(client, "run", {"site": "here", "spec": bare})
+            refusal = cast(dict[str, Any], refused.get("refusal") or {})
+            assert refusal.get("reason") == "policy_refused", refused
+            assert "JARVIS package" in str(refusal.get("message")), refused
+        else:
+            # The person's package reads it and writes a file of its own.
+            await make_step(client, "here", seen, remote_dir=str(work))
+            target = data / "result.txt"
+            spec = step_spec(source=str(data / "input.txt"), target=str(target))
+            operation_id = await run_step(client, "here", spec, seen)
 
-        view = await _until(client, operation_id, FINAL)
-        card = _card(view)
-        assert view["state"] == "completed", view
-        assert view["exit_code"] == 0, view
-        assert view["site"] == "here", view
-        assert view.get("last_known") is None, view
-        assert card["operation_id"] == operation_id, card
-        assert card["phase"] == "ended", card
-        assert card["outcome"] == "succeeded", card
-        assert card["job_id"] == view["native_id"], (card, view)
-        assert view["result"]["logs"]["stdout"]["text"].strip() == (
-            f"wrote {len(payload)} characters"
-        ), view["result"]
-        _, shown = await _tool(client, "describe", {"job": operation_id})
-        assert operation_id in shown and "completed" in shown, shown
+            view = await _until(client, operation_id, FINAL)
+            card = _card(view)
+            assert view["state"] == "completed", view
+            assert view["exit_code"] == 0, view
+            assert view["site"] == "here", view
+            assert view.get("last_known") is None, view
+            assert card["operation_id"] == operation_id, card
+            assert card["phase"] == "ended", card
+            assert card["outcome"] == "succeeded", card
+            assert card["job_id"] == view["native_id"], (card, view)
+            stdout = str(view["result"]["logs"]["stdout"]["text"])
+            assert f"wrote {len(payload.encode())} bytes" in stdout.splitlines(), view["result"]
+            _, shown = await _tool(client, "describe", {"job": operation_id})
+            assert operation_id in shown and "completed" in shown, shown
 
-        # The file it wrote comes back.
-        outputs = {item["name"]: item for item in view["outputs"]}
-        assert "result.txt" in outputs, view["outputs"]
-        back = tmp_path / "mine" / "result.txt"
-        download, _ = await _tool(
-            client,
-            "files",
-            {
-                "site": "here",
-                "op": "download",
-                "path": outputs["result.txt"]["path"],
-                "local_path": str(back),
-            },
-        )
-        assert "refusal" not in download, download
-        assert back.read_text(encoding="utf-8") == payload.upper()
-        assert download["sha256"] == hashlib.sha256(back.read_bytes()).hexdigest(), download
+            # The file it wrote comes back.
+            back = tmp_path / "mine" / "result.txt"
+            download, _ = await _tool(
+                client,
+                "files",
+                {"site": "here", "op": "download", "path": str(target), "local_path": str(back)},
+            )
+            assert "refusal" not in download, download
+            assert back.read_text(encoding="utf-8") == payload.upper()
+            assert download["sha256"] == hashlib.sha256(back.read_bytes()).hexdigest(), download
 
         # A note is written, listed and read back.
         wrote, _ = await _tool(
@@ -232,17 +232,17 @@ async def test_local_site_journey(tmp_path: Path) -> None:
         assert said.get("exit_code") == 0, said
         assert said["stdout"].strip() == "a & b 50% (x)", said
 
-        # A long job is cancelled, and its process is really gone.
-        marker = tmp_path / "mine" / "long.pid"
-        long_spec = {"executable": sys.executable, "arguments": ["-c", _LONG, str(marker)]}
-        started, _ = await _tool(client, "run", {"site": "here", "spec": long_spec, "wait_s": 1})
-        assert "refusal" not in started, started
-        long_id = str(started["operation_id"])
+        if sys.platform == "win32":
+            return
+        # A long run is cancelled, and its process is really gone.
+        marker = data / "long.pid"
+        long_spec = step_spec(duration=900, marker=str(marker), sleep_s=600)
+        long_id = await run_step(client, "here", long_spec, seen)
         running = await _until(client, long_id, ("running",))
         assert _card(running)["phase"] == "running", running
         deadline = time.monotonic() + 60
         while not marker.is_file() or not marker.read_text(encoding="utf-8").strip():
-            assert time.monotonic() < deadline, "the long job never started"
+            assert time.monotonic() < deadline, "the long run never started"
             await asyncio.sleep(0.2)
         pid = int(marker.read_text(encoding="utf-8"))
         assert _alive(pid)
@@ -257,7 +257,3 @@ async def test_local_site_journey(tmp_path: Path) -> None:
         while _alive(pid):
             assert time.monotonic() < deadline, f"process {pid} still runs after cancel"
             await asyncio.sleep(0.5)
-        result = cast(dict[str, Any], ended.get("result") or {})
-        logs = cast(dict[str, Any], result.get("logs") or {})
-        stdout = cast(dict[str, Any], logs.get("stdout") or {})
-        assert "never" not in str(stdout.get("text") or ""), stdout

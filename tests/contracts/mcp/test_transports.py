@@ -35,12 +35,13 @@ from mcp.client.streamable_http import streamable_http_client
 from clio_relay.jobs.file_rules import CHUNK_BYTES
 from clio_relay.surface.http_limits import MAX_HTTP_BODY_BYTES
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 
 from ..conftest import RELAY_ENTRY, add_site, answer_page
 
 pytestmark = pytest.mark.release_platform("posix")
 
-ECHO: dict[str, Any] = {"executable": "echo", "arguments": ["over-the-wire"]}
+ECHO: dict[str, Any] = PACKAGE_JOB
 ENTRY = RELAY_ENTRY
 MODES = ["legacy", "auto"]
 
@@ -158,6 +159,8 @@ def test_stdio_task(relay_paths: RelayPaths) -> None:
                 "serve",
                 "packages",
                 "packages_read",
+                "runs_read",
+                "vault",
                 "shutdown",
                 "cancel",
                 "site_clean",
@@ -261,6 +264,8 @@ def test_plain_mcp_client_over_stdio(relay_paths: RelayPaths, mode: str) -> None
                 "serve",
                 "packages",
                 "packages_read",
+                "runs_read",
+                "vault",
                 "site_clean",
                 "site_fact",
                 "shutdown",

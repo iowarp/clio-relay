@@ -85,6 +85,8 @@ class SshTransport:
         options: list[str] = [self.config.ssh_command]
         if self.config.ssh_config:
             options += ["-F", os.path.expanduser(self.config.ssh_config)]
+        if self.config.identity_file:
+            options += ["-i", os.path.expanduser(self.config.identity_file)]
         options += [
             "-o",
             "BatchMode=yes",
@@ -355,6 +357,60 @@ class SshTransport:
     def register_sign_in(self) -> None:
         """Offer the starter to relay's sign-in page."""
         askpass.register_sign_in(self.site_id, self.starter())
+
+    async def open_stream_channel(
+        self,
+        command: str,
+        *,
+        wait_ready: Callable[[str], str | None] | None = None,
+        timeout_s: float = 30.0,
+    ) -> held.HeldChannel:
+        """Open a long-lived bidirectional channel over this site's held SSH connection.
+
+        Refuses with ``needs_sign_in`` if the site requires interactive sign-in
+        and is not currently signed in, or raises :class:`StreamLinkDownError`
+        when the link cannot be opened.
+        """
+        from clio_relay.streams.errors import StreamLinkDownError
+
+        use_held = await self.holds()
+        if not use_held:
+            raise Refusal(
+                RefusalReason.ADAPTER_UNAVAILABLE,
+                f"message streams on {self.who} require relay's held SSH connection, "
+                "which this openssh-only profile cannot use",
+                site=self.site_id,
+                cause="openssh_only",
+            )
+        if self.config.interactive_sign_in and not self.signed_in():
+            raise Refusal(
+                RefusalReason.NEEDS_SIGN_IN,
+                f"Sign in to {self.who} before opening a message stream",
+                site=self.site_id,
+                provider="ssh",
+            )
+        try:
+            return await self.held.open_channel(command, wait_ready=wait_ready, timeout_s=timeout_s)
+        except held.SshFailure as exc:
+            refusal = errors.refusal(
+                exc.text,
+                held.FAILED,
+                profile=self.config.ssh_profile,
+                who=self.who,
+                what="opening the message stream",
+                sign_in=self.config.interactive_sign_in,
+                started=False,
+            )
+            if refusal is not None and refusal.reason in (
+                RefusalReason.NEEDS_SIGN_IN,
+                RefusalReason.HOST_KEY_UNVERIFIED,
+                RefusalReason.INTERACTIVE_AUTH_REQUIRED,
+            ):
+                raise refusal from exc
+            raise StreamLinkDownError(
+                f"could not open message stream on {self.who}: {exc.text}",
+                site_id=self.site_id,
+            ) from exc
 
     async def close(self) -> int:
         """Close relay's connections to the site; return how many were up."""

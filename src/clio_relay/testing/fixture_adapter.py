@@ -51,6 +51,7 @@ class FixtureAdapter(BaseAdapter[FixtureConfig]):
     implements: ClassVar[frozenset[Verb]] = frozenset({"describe", "run", "exec", "files"})
     # A package job is simulated like any other, as if JARVIS had accepted it.
     runs_packages: ClassVar[bool] = True
+    exec_is_a_shell: ClassVar[bool] = False  # it answers a few named commands itself
     listed: ClassVar[bool] = False
 
     def __init__(self, config: FixtureConfig, context: AdapterContext) -> None:
@@ -103,10 +104,20 @@ class FixtureAdapter(BaseAdapter[FixtureConfig]):
                 run_s = float(spec.arguments[0])
             except ValueError as exc:
                 raise Refusal(RefusalReason.INVALID_SPEC, "sleep takes seconds") from exc
+        # A package's parameters say what its simulated run does (clio_relay.testing.packages).
+        parameters: dict[str, Any] = {}
+        for step in spec.steps():
+            parameters.update(step.parameters)
+        if "run_s" in parameters:
+            try:
+                run_s = float(str(parameters["run_s"]))
+            except ValueError as exc:
+                raise Refusal(RefusalReason.INVALID_SPEC, "run_s takes seconds") from exc
         record = {
             "operation_id": operation_id,
             "executable": spec.executable,
             "package": ",".join(step.name for step in spec.steps()) or None,
+            "parameters": parameters,
             "arguments": spec.arguments,
             "submitted_at": time.time(),
             "queue_s": self.config.queue_s,
@@ -141,6 +152,12 @@ class FixtureAdapter(BaseAdapter[FixtureConfig]):
         return loaded
 
     def _result(self, job: dict[str, Any], job_dir: Path) -> tuple[int, str]:
+        if job.get("package") and not job["executable"]:
+            parameters: dict[str, Any] = job.get("parameters") or {}
+            exit_code = int(parameters.get("exit_code", 0))
+            if "stdout" in parameters:
+                return exit_code, f"{parameters['stdout']}\n"
+            return exit_code, f"fixture ran package {job['package']}\n"
         executable = str(job["executable"] or f"package {job.get('package')}")
         arguments = [str(item) for item in job["arguments"]]
         if executable == "false":

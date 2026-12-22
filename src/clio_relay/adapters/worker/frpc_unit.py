@@ -51,6 +51,7 @@ def render_frpc_proxy_toml(
         secret_key=_env_template(transport.stcp_secret_env),
         proxy_name=proxies[0][1],
         stun_server=transport.stun_server,
+        use_encryption=True,
     )
     return render_proxy_config(
         config,
