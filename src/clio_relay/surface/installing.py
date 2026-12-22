@@ -722,11 +722,29 @@ def _pins_moved(
 async def _resubmit(service: RelayService, operation_id: str, note: str) -> OperationRecord:
     """Go on once the install is done: the job's card when it waited on it, else the submit."""
     from clio_relay.surface import confirm as confirm_card
+    from clio_relay.surface import queue_switch
+
+    current = service.operation(operation_id)
+    job_charge: Charge | None = None
+    if not current.state.final and current.kind != "install":
+        site = service.site(current.site)
+        job_charge = await service.price_job(site, queue_switch.applied(current, job_of(current)))
 
     with service.operations.locked(operation_id):
         record = service.operation(operation_id)
         if record.state.final:
             return record
+        if record.kind != "install":
+            updated = dict(record.result or {})
+            if job_charge is not None:
+                updated["charge"] = job_charge.model_dump(mode="json")
+            plan_val = updated.get(jarvis_plan.KEY)
+            if isinstance(plan_val, dict) and cast(dict[str, Any], plan_val).get("action") in (
+                "install",
+                "install_check",
+            ):
+                updated.pop(jarvis_plan.KEY, None)
+            record.result = updated
         record.move(OperationState.AWAITING_INPUT, note)
         service.operations.put(operation_id, record)
     return await confirm_card.proceed(service, operation_id)

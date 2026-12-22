@@ -35,9 +35,9 @@ every valid Spack spec form, including virtual edge attributes like ``^[virtuals
 pip unpacks beside the environment it fills, not in the node's own temp)."""
 JARVIS_SOURCE = f"git+https://github.com/grc-iit/jarvis-cd@{JARVIS_PIN}"
 CLIO_JARVIS_URL = "https://github.com/iowarp/clio-jarvis"
-CLIO_JARVIS_REF = "4e646cc46a6741bab4de3692d8e34fb5eb27d116"
-"""The clio-jarvis ref relay registers in a site's root (clio-jarvis ``develop``: exit 0
-without a declared ``done_pattern`` records typed unfinished evidence and incomplete outputs)."""
+CLIO_JARVIS_REF = "c373a93653c6f477c5c94fe6b3d0ac1a91a6214e"
+"""The clio-jarvis ref relay registers in a site's root (clio-jarvis checks branch: slicer3d
+supports offscreen EGL and OSMesa and discovers Mesa prefixes from JARVIS's site catalog)."""
 CLIO_JARVIS = "clio_jarvis"
 SITE_ROOT_DIR = "jarvis"
 """The site's JARVIS state under the CLIO site home: config (pipelines), private and the
@@ -288,6 +288,69 @@ for name, dep in wanted:
     elif have is None and ";" not in dep:
         print(dep)
 '
+relay_check_repo_py='
+import os, re, sys
+root = sys.argv[1]
+ver = ".".join(map(str, sys.version_info[:3]))
+pyproject = os.path.join(root, "pyproject.toml")
+if os.path.isfile(pyproject):
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            tomllib = None
+    if tomllib is not None:
+        with open(pyproject, "rb") as f:
+            req_py = str(tomllib.load(f).get("project", {}).get("requires-python") or "").strip()
+        if req_py:
+            ok = True
+            try:
+                from packaging.specifiers import SpecifierSet
+                ok = SpecifierSet(req_py).contains(ver, prereleases=True)
+            except Exception:
+                pat = r"(>=|==|~=|>|<|<=)\s*([0-9]+(?:\.[0-9]+)*)"
+                for op, target in re.findall(pat, req_py):
+                    want = tuple(int(x) for x in target.split("."))
+                    have = sys.version_info[: len(want)]
+                    bad = (
+                        (op == ">=" and have < want)
+                        or (op == ">" and have <= want)
+                        or (op == "==" and have != want)
+                        or (op == "<=" and have > want)
+                        or (op == "<" and have >= want)
+                        or (op == "~=" and (have < want or have[:1] != want[:1]))
+                    )
+                    if bad:
+                        ok = False
+            if not ok:
+                msg = (
+                    f"pyproject.toml requires-python {req_py!r} does not match "
+                    f"the site\x27s JARVIS Python {ver}"
+                )
+                print(msg, file=sys.stderr)
+                sys.exit(65)
+skip = {"__pycache__", ".git", ".venv", "venv"}
+for cur, dirs, files in os.walk(root):
+    dirs[:] = sorted(d for d in dirs if d not in skip)
+    for name in sorted(files):
+        if not name.endswith(".py"):
+            continue
+        full = os.path.join(cur, name)
+        rel = os.path.relpath(full, root)
+        try:
+            with open(full, "rb") as f:
+                src = f.read()
+            compile(src, rel, "exec")
+        except SyntaxError as exc:
+            loc = f"{rel}:{exc.lineno}" if exc.lineno else rel
+            print(
+                f"{loc}: SyntaxError under the site\x27s JARVIS Python {ver}: {exc.msg}",
+                file=sys.stderr,
+            )
+            sys.exit(65)
+'
 relay_python() {
   if [ -z "$3" ]; then
     base=${2%/bin/jarvis}
@@ -377,13 +440,22 @@ mode=$1 home=$2 want=$3 jarvis=${4:-} path=${5:-} force=${6:-}
 if [ "$got" != "$want" ]; then printf '%s\n' "@@unset" "@@want $want" "@@at $got"; exit 0; fi
 named=$jarvis
 case $jarvis in "") jarvis=$own ;; "~/"*) jarvis="$HOME/${jarvis#??}" ;; esac
+py=$(relay_python "$home" "$jarvis" "$named") || py=
 if [ "$mode" = add ]; then
   case $path in "~/"*) path="$HOME/${path#??}" ;; /*) ;; *) path="$HOME/$path" ;; esac
   path=$(cd "$path" 2>/dev/null && pwd -P) \
     || { printf '%s\n' "no directory $5 on the site" >&2; exit 66; }
+  if [ -n "$py" ]; then
+    "$py" -c "$relay_check_repo_py" "$path" </dev/null || exit $?
+  fi
   JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1 "$jarvis" repo add "$path" $force </dev/null >&2
   repo_paths | grep -qxF -- "$path" \
     || { printf '%s\n' "jarvis did not register $path" >&2; exit 65; }
+fi
+if [ -n "$py" ]; then
+  pyver=$("$py" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' \
+    </dev/null 2>/dev/null) || pyver=
+  [ -z "$pyver" ] || printf '%s\n' "@@python $pyver"
 fi
 listed=$(JARVIS_ROOT="$root" JARVIS_NO_BUILTIN=1 "$jarvis" repo list +json </dev/null) \
   || { echo "jarvis repo list +json failed" >&2; exit 1; }
@@ -417,6 +489,15 @@ package's review digest as ``@@package <name> <digest>``, an ``@@file`` line
 per reviewed file and an ``@@requires`` line per Python requirement its
 repository declares (:data:`REQUIREMENTS_FUNCTIONS`, :func:`parse_packages`).
 """
+
+
+def parse_site_python(text: str) -> str | None:
+    """Return the site's JARVIS Python version ``PACKAGES_SCRIPT`` printed, if any."""
+    for line in text.splitlines():
+        tag, _space, rest = line.partition(" ")
+        if tag == "@@python" and rest.strip():
+            return rest.strip()
+    return None
 
 
 def parse_packages(text: str) -> list[dict[str, Any]] | Unset:

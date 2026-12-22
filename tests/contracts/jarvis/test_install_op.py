@@ -306,3 +306,58 @@ def test_concurrent_observers_of_an_ended_install_job_check_it_once(
         await service.close()
 
     asyncio.run(scenario())
+
+
+def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an install stage finishes, the run's card and spend ask price the run's walltime."""
+    from clio_relay.surface import job_card
+
+    run_spec = JobSpec.model_validate(
+        {
+            "package": {"name": "demo.hello", "version": "1", "sha256": "a" * 64},
+            "attributes": {"duration": 300},
+        }
+    )
+
+    async def run(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> JobHandle:
+        site.calls.append("run")
+        return JobHandle(adapter="fixture", native_id="run-1")
+
+    monkeypatch.setattr(FixtureAdapter, "run", run)
+
+    async def scenario() -> None:
+        add_site(relay_paths, spend="always")
+        service = RelayService(relay_paths)
+        record = await service.start_run("fx", run_spec)
+        # First ask: install approval (1 hour = 1.0 node-hours from site fixture's 01:00:00).
+        install_card = job_card.snapshot(service, record)
+        assert install_card is not None
+        assert install_card["charge"]["walltime_s"] == 3600.0
+        assert install_card["charge"]["node_hours"] == 1.0
+        await _approve(service, record.operation_id)
+
+        # Refresh finishes the install job, re-checks (satisfied), and reaches the run's spend ask.
+        after = await service.refresh(record.operation_id)
+        assert after.state == OperationState.AWAITING_INPUT, after
+        (spend_ask,) = service.outstanding(after)
+        assert spend_ask.kind == "approve"
+        assert "0.08" in ask_text(spend_ask)
+        run_card = job_card.snapshot(service, after)
+        assert run_card is not None
+        assert run_card["charge"]["walltime_s"] == 300.0
+        assert abs(run_card["charge"]["node_hours"] - (300.0 / 3600.0)) < 1e-6
+
+        # Approving the spend ask submits the run and keeps the 5-minute charge.
+        await _approve(service, record.operation_id)
+        submitted = service.operation(record.operation_id)
+        assert submitted.state == OperationState.QUEUED, submitted
+        assert site.calls == ["check", "install", "check", "run"]
+        submitted_card = job_card.snapshot(service, submitted)
+        assert submitted_card is not None
+        assert submitted_card["charge"]["walltime_s"] == 300.0
+        assert abs(submitted_card["charge"]["node_hours"] - (300.0 / 3600.0)) < 1e-6
+        await service.close()
+
+    asyncio.run(scenario())

@@ -54,6 +54,20 @@ case $script in "~/"*) script="$HOME/${script#??}" ;; /*) ;; *) script="$HOME/$s
 [ -f "$script" ] || { printf '%s\n' "no file $given on the site" >&2; exit 66; }
 py=$(relay_python "$home" "$jarvis" "$named") \
   || { printf '%s\n' "the site's JARVIS has no Python relay can find" >&2; exit 69; }
+"$py" -c '
+import sys
+ver = ".".join(map(str, sys.version_info[:3]))
+path, label = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as f:
+        src = f.read()
+    compile(src, label, "exec")
+except SyntaxError as exc:
+    loc = f"{label}:{exc.lineno}" if exc.lineno else label
+    msg = f"{loc}: SyntaxError under the site\x27s JARVIS Python {ver}: {exc.msg}"
+    print(msg, file=sys.stderr)
+    sys.exit(65)
+' "$script" "$given" </dev/null || exit $?
 clone="$root/repos/clio_jarvis"
 [ -f "$clone/clio_jarvis/scaffold.py" ] \
   || { printf '%s\n' "the site's clio-jarvis cannot make a package from a script" >&2; exit 69; }

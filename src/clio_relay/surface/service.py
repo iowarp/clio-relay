@@ -37,6 +37,7 @@ from clio_relay.adapters.base import (
 from clio_relay.adapters.hooks import (
     Ask,
     AskProvider,
+    Charge,
     GuardHook,
     HookContext,
     ServeHook,
@@ -527,9 +528,7 @@ class RelayService:
             raise not_run_here(adapter_name)
         decision = await self.guard.check_run(site, job)
         decision.raise_if_refused()
-        charge = (await self.guard.price(site, job)).with_layout(job)
-        if len(charge.steps) > 1:
-            charge = charge.with_step_ranks(self._step_ranks(site, job))
+        charge = await self.price_job(site, job)
         operation_id = new_id("op")
         spends = kind != "install"  # JARVIS sizes the install job, and its own ask names it
         result: dict[str, Any] = {"charge": charge.model_dump(mode="json")} if spends else {}
@@ -572,6 +571,13 @@ class RelayService:
     def caller(self) -> str:
         """Return the caller of the call being served: the one it names, or this process."""
         return callers.current() or callers.of_process(self.lease.token)
+
+    async def price_job(self, site: SiteEntry, job: JobSpec) -> Charge:
+        """Price ``job`` on ``site`` with its node layout and per-step ranks."""
+        charge = (await self.guard.price(site, job)).with_layout(job)
+        if len(charge.steps) > 1:
+            charge = charge.with_step_ranks(self._step_ranks(site, job))
+        return charge
 
     def operation(self, operation_id: str) -> OperationRecord:
         """Return an operation or refuse with ``operation_not_found``."""
