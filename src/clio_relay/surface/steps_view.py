@@ -40,6 +40,11 @@ def label(spec: JobSpec, titles: Mapping[str, str] | None = None) -> str | None:
     return label
 
 
+def what(spec: JobSpec, titles: Mapping[str, str] | None = None) -> str | None:
+    """What a job runs, as its ask names it: its executable, else its packages."""
+    return spec.executable or label(spec, titles)
+
+
 def record_job(record: OperationRecord) -> JobSpec | None:
     """Return the package job a run or serve record holds, or ``None``."""
     raw = record.spec.get("job") if record.kind == "serve" else record.spec

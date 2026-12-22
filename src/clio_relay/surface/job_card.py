@@ -66,7 +66,7 @@ from clio_relay.jobs import declines, endings
 from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec, PackageRef, ServiceSpec, flow_order, step_id
 from clio_relay.packages import person_name, step_software
-from clio_relay.surface import last_known, submitted_jobs
+from clio_relay.surface import last_known, steps_view, submitted_jobs
 from clio_relay.surface.card_clocks import clock_of, clocks, ended_on, started_on
 from clio_relay.surface.endpoints import service_ready
 from clio_relay.surface.guarding import cost_text
@@ -715,13 +715,20 @@ def _installed_what(item: dict[str, Any], titles: dict[str, str]) -> str:
 
 
 def job_label(service: RelayService, record: OperationRecord, *, check: bool = False) -> str | None:
-    """What an install job is called: "Install" and what it installs.
+    """What the job is called, in the words its ask used.
 
-    Once JARVIS's check has reported, that is the spec of each package it builds
+    A run reads "Run" and what it runs, a service "Serve" and what it serves
+    (:func:`~clio_relay.surface.steps_view.what`), so a host lists the job by the
+    name the person approved. An install reads "Install" and what it installs:
+    once JARVIS's check has reported, that is the spec of each package it builds
     (a Spack spec's root, such as ``lammps@20240829.1``); before, or when the site
     already has every one, the packages the install names. A check job
     (``check``, or a plan whose action is the check) reads "Check" instead.
     """
+    if record.kind in ("run", "serve"):
+        ran = _job(record)
+        what = steps_view.what(ran, _titles(service, record.site, ran)) if ran else None
+        return f"{'Serve' if record.kind == 'serve' else 'Run'} {what}" if what else None
     if record.kind != "install":
         return None
     install = cast(dict[str, Any], (record.result or {}).get("install") or {})

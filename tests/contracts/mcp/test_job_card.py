@@ -154,7 +154,8 @@ def test_the_revision_rises_with_a_change_that_keeps_the_state(relay_paths: Rela
 
 
 def test_a_job_the_scheduler_never_got_is_not_a_site_job(relay_paths: RelayPaths) -> None:
-    """A declined run keeps its declined card, but the site's job list holds only real jobs."""
+    """A declined run keeps its declined card; the site's job list holds only real jobs, named
+    as their asks named them."""
     add_site(relay_paths)
 
     async def scenario() -> None:
@@ -169,6 +170,8 @@ def test_a_job_the_scheduler_never_got_is_not_a_site_job(relay_paths: RelayPaths
         assert card is not None and card["outcome"] == "declined"
         listed = [c["operation_id"] for c in job_card.site_jobs(service, "fx")]
         assert listed == [ran.operation_id]
+        (row,) = job_card.site_jobs(service, "fx")
+        assert row["label"] == "Run hello"
         await service.cancel(ran.operation_id)
         await service.close()
 

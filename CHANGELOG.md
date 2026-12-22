@@ -18,6 +18,9 @@
   `not_submitted` (or `declined`), so a client need not draw it as a failed
   job, and `describe(site=...)` no longer lists it. The call's result still
   carries relay's refusal for the agent.
+- A run's or service's card is named as its ask named it ("Run Porosity"), not
+  left unnamed, so a host's job list no longer falls back to the tool's name
+  ("run").
 
 ## 2.0.9 (2026-12-22)
 
