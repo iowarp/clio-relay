@@ -19,13 +19,14 @@ from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 
 from .conftest import add_site, provider_of
 from .test_identity import write_grant
 
 pytestmark = [pytest.mark.release_platform("posix")]
 
-ECHO = JobSpec(executable="echo", arguments=["hello-relay"])
+ECHO = JobSpec.model_validate(PACKAGE_JOB)
 runner = CliRunner()
 
 

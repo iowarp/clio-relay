@@ -75,9 +75,10 @@ from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.session_api import OWNER_SESSION_ID_HEADER, SESSION_GENERATION_ID_HEADER
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.store import SiteStore
-from clio_relay.surface.server import create_server
+from clio_relay.surface.server import RelayServer, create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 from tests.fixtures.tapis_stub import TapisStub
 from tests.fixtures.tapis_stub.support import CLIENT_ID, USERNAME, seed_host, tapis_config
 
@@ -410,7 +411,11 @@ def test_the_tapis_client_key(
         async def person(message: str, response_type: Any, params: Any, context: Any) -> Any:
             sweep.add("an elicitation", [message, params.model_dump(mode="json", by_alias=True)])
             code = _TACC_CODE.search(message)
-            assert code is not None, message
+            if code is None:
+                # The signed-in run reached the site and asks to set up JARVIS there: not
+                # this test's business, so the person says no.
+                assert "Set up JARVIS" in message, message
+                return ElicitResult(action="decline", content=None)
             assert stub.state.approve(code.group(1), USERNAME)
             return ElicitResult(action="accept", content=None)
 
@@ -418,11 +423,15 @@ def test_the_tapis_client_key(
             async with Client(
                 create_server(canary_home), mode="legacy", elicitation_handler=person
             ) as client:
-                for word in ("first", "second"):
-                    spec = {"executable": "echo", "arguments": [f"tapis-{word}"]}
-                    ran = await client.call_tool("run", {"site": "tp", "spec": spec, "wait_s": 300})
+                for _ in range(2):
+                    ran = await client.call_tool(
+                        "run",
+                        {"site": "tp", "spec": PACKAGE_JOB, "wait_s": 300},
+                        raise_on_error=False,
+                    )
                     sweep.result("run", ran)
-                    assert _structured(ran)["state"] == "completed", ran
+                    # Signed in, the run reached the site, which asks to set up JARVIS.
+                    assert "Set up JARVIS" in json.dumps(ran.structured_content), ran
                 sweep.result("describe", await client.call_tool("describe", {"site": "tp"}))
 
         asyncio.run(scenario())
@@ -473,29 +482,28 @@ async def test_a_cloud_key_typed_for_sky(
             "spend": {"ask": "never"},
         },
     )
-    spec = {"executable": "echo", "arguments": ["sky-canary-run"]}
+    service = RelayService(canary_home)
     try:
-        async with Client(create_server(canary_home), mode="legacy") as client:
-            refused = await client.call_tool(
-                "run", {"site": "cloud", "spec": spec, "wait_s": 0}, raise_on_error=False
-            )
-            sweep.result("run", refused)
-            refusal = _structured(refused)["refusal"]
-            assert refusal["reason"] == "needs_sign_in", refusal
-            (ask,) = refusal["data"]["asks"]
-            assert await asyncio.to_thread(browser.submit, ask["page"], "secret", canary) in (
-                200,
-                303,
-            )
-            ran = await client.call_tool(
-                "run", {"resume": refusal["data"]["operation_id"], "wait_s": 120}
-            )
-            sweep.result("run", ran)
-            assert _structured(ran)["state"] == "completed", ran
-            sweep.result("describe", await client.call_tool("describe", {"site": "cloud"}))
+        async with Client(RelayServer(service).build(), mode="legacy") as client:
+            before = await client.call_tool("describe", {"site": "cloud"})
+            sweep.result("describe", before)
+            assert "skypilot_version" not in _structured(before)["info"]["facts"], before
+            # The person asks to sign in to the site (Compute → Connect) and types the key.
+            site = service.site("cloud")
+            need = await service.adapter_for(site, "describe").sign_in_offer()
+            assert need is not None
+            ask = await service.ask_provider.url(site=site, operation_id=None, need=need)
+            page = service.ask_provider.page_address(ask)
+            assert page is not None, ask
+            assert await asyncio.to_thread(browser.submit, page, "secret", canary) in (200, 303)
+            after = await client.call_tool("describe", {"site": "cloud"})
+            sweep.result("describe", after)
+            # SkyPilot answered: relay gave its process the key, which it does only once stored.
+            facts = _structured(after)["info"]["facts"]
+            assert facts.get("skypilot_version") and "skypilot_error" not in facts, facts
     finally:
         browser.close()
-    # The key reached SkyPilot: without it the adapter refuses with needs_sign_in again.
+        await service.close()
     assert TokenStore(config_dir=canary_home.config_dir).secret(SKY_KEY) == canary
     store = canary_home.config_dir / FILE_NAME
     _designed_store(store, canary, "the keyring's file")
@@ -678,7 +686,7 @@ async def test_an_identity_credential(
             sweep.result("describe", described)
         ran = await client.call_tool(
             "run",
-            {"site": "gl", "spec": {"executable": "echo", "arguments": ["gl"]}, "wait_s": 60},
+            {"site": "gl", "spec": PACKAGE_JOB, "wait_s": 60},
             raise_on_error=False,
         )
         sweep.result("run", ran)

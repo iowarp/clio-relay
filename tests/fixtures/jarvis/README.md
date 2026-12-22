@@ -23,3 +23,11 @@ The fixture sites have no conda. The journey puts a stand-in `conda` (it only
 exits 1) where JARVIS looks for its own Miniforge, so both methods fit and the
 question is asked. JARVIS only checks that the file is executable; the person
 picks pip, and conda never runs.
+
+## relay_e2e
+
+`relay_e2e/relay_e2e/step/pkg.py` is the `relay_e2e.step` package the other e2e
+journeys run (`tests/e2e/_helpers_package.py`): relay runs JARVIS packages, not
+bare commands. It has nothing to install, so it runs on a site with no scheduler
+too, where JARVIS builds nothing outside an allocation. Its parameters copy a file
+in upper case, write the run's process id to a file, print a line, or wait.
