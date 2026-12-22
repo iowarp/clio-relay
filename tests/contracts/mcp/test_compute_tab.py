@@ -28,7 +28,7 @@ from clio_relay.surface.server import create_server
 from clio_relay.surface.settings import RelayPaths
 
 from ..conftest import add_site
-from .a2ui_host import TOOLS, Host, a2ui_client, basic_client, said
+from .a2ui_host import AD, TOOLS, Host, a2ui_client, basic_client, said
 
 
 def test_plain_clients_see_the_tools_and_no_tab(relay_paths: RelayPaths) -> None:
@@ -143,7 +143,7 @@ def test_add_dialog_test_runs_off_lock_shows_busy_status_and_stops_cleanly(
     monkeypatch.setattr(compute_tab, "try_site", slow_try_site)
 
     async def scenario() -> None:
-        async with a2ui_client(relay_paths) as client:
+        async with a2ui_client(relay_paths, {**AD, "clioSchemas": "0.9.12"}) as client:
             host = Host(client)
             await host.open()
             await host.add()
@@ -174,20 +174,20 @@ def test_add_dialog_test_runs_off_lock_shows_busy_status_and_stops_cleanly(
             )
             await asyncio.wait_for(started.wait(), 5)
             await host.open()
-            live = host.component("add-dialog")
-            status = live["status"]
-            assert status["tone"] == "busy"
-            assert "demo" in status["text"]
-            assert status["action"]["label"] == "Stop"
-            stop_event = status["action"]["action"]["event"]
+            # Step 3 shows the test's status and Stop on its step list, not the dialog.
+            live = host.component("add-test-steps")
+            assert live["status"] == "running"
+            assert "demo" in live["title"]
+            assert live["stop"]["label"] == "Stop"
+            stop_event = live["stop"]["action"]["event"]
             assert stop_event["name"] == STOP_TEST
             await asyncio.wait_for(client.call_tool(STOP_TEST, stop_event["context"]), 5)
             await asyncio.wait_for(cancelled.wait(), 5)
             await asyncio.wait_for(test_task, 5)
             await host.open()
-            after = host.component("add-dialog")
-            assert after["status"]["tone"] == "neutral"
-            assert after["status"]["text"] == "Test stopped"
+            after = host.component("add-test-steps")
+            assert after["status"] == "stopped"
+            assert "stop" not in after
 
     asyncio.run(scenario())
 
@@ -294,16 +294,17 @@ def test_another_relay_reads_testing_status_and_stops_test(
             )
             await asyncio.wait_for(started.wait(), 5)
             await reader_host.open()
-            live = reader_host.component("add-dialog")
-            assert live["status"]["tone"] == "busy"
-            stop_event = live["status"]["action"]["action"]["event"]
+            # A client before clio-schemas 0.9.12 gets the step list as text and a Stop button.
+            assert "running" in reader_host.component("add-test-steps-s1")["text"]
+            stop_event = reader_host.component("add-test-steps-stop")["action"]["event"]
             assert stop_event["name"] == STOP_TEST
             await asyncio.wait_for(reader.call_tool(STOP_TEST, stop_event["context"]), 5)
             await asyncio.wait_for(cancelled.wait(), 5)
             await asyncio.wait_for(test_task, 5)
             await reader_host.open()
-            after = reader_host.component("add-dialog")
-            assert after["status"]["tone"] == "neutral"
-            assert after["status"]["text"] == "Test stopped"
+            after = reader_host.component("add-test-steps")
+            assert after["children"][0] == "add-test-steps-t"
+            assert "Stopped testing" in reader_host.component("add-test-steps-t")["text"]
+            assert "add-test-steps-stop" not in after["children"]
 
     asyncio.run(scenario())

@@ -258,6 +258,16 @@ def downgrade_v0911(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             }
                         )
                         child_ids.append(bid)
+            stop = comp.get("stop")
+            if isinstance(stop, dict):
+                s = cast(dict[str, Any], stop)
+                bid = f"{cid}-stop"
+                lbl_id = f"{bid}-l"
+                extra.append({"id": lbl_id, "component": "Text", "text": str(s.get("label", ""))})
+                extra.append(
+                    {"id": bid, "component": "Button", "child": lbl_id, "action": s.get("action")}
+                )
+                child_ids.append(bid)
             out.append({"id": cid, "component": "Column", "children": child_ids})
             continue
         if kind == "clio.markdown.v1":
