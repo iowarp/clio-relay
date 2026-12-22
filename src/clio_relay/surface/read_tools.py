@@ -20,6 +20,7 @@ from clio_relay.jobs.refusals import Refusal
 from clio_relay.run_records import query_run_records
 from clio_relay.surface.elicit import refusal_result
 from clio_relay.surface.files_verb import MAX_INLINE_BYTES, FilesArgs
+from clio_relay.surface.instructions import NO_SITES_YET
 from clio_relay.surface.package_tool import packages as packages_op
 from clio_relay.surface.results import READ, record_result, text
 
@@ -59,6 +60,14 @@ def install(server: FastMCP[Any], relay: RelayServer) -> None:
             described = await relay.service.describe(site)
         except Refusal as refusal:
             return refusal_result(refusal)
+        if site is None and not described.get("sites"):
+            # The listing alone says no site exists, not what the agent can do about it.
+            described = {"next": NO_SITES_YET, **described}
+            content = [
+                mcp_types.TextContent(type="text", text=NO_SITES_YET),
+                mcp_types.TextContent(type="text", text=text(described)),
+            ]
+            return ToolResult(content=content, structured_content=described)
         skill = cast("dict[str, Any] | None", described.get("skill")) if site else None
         guide = skill.get("text") if skill else None
         if not (skill and isinstance(guide, str) and guide):

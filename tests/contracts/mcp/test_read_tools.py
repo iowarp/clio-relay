@@ -14,7 +14,7 @@ from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
 
 from ..conftest import add_site
-from .a2ui_host import basic_client
+from .a2ui_host import basic_client, said
 
 READS = {"describe", "exec_read", "files_read", "packages_read", "runs_read"}
 PAGE_ONLY = {
@@ -143,3 +143,21 @@ def test_files_read_and_describe_packages_only_read(relay_paths: RelayPaths) -> 
 
     asyncio.run(scenario())
     assert RelayService(relay_paths).asks.all() == []
+
+
+def test_a_missing_site_says_who_adds_one(relay_paths: RelayPaths) -> None:
+    """With no site, or a site relay lacks, the agent reads that the person adds it."""
+
+    async def scenario() -> None:
+        async with Client(create_server(relay_paths), mode="legacy") as client:
+            listed = await client.call_tool("describe", {})
+            missing = await client.call_tool("describe", {"site": "nope"}, raise_on_error=False)
+        assert _structured(listed)["sites"] == []
+        for sentence in (said(listed), _structured(listed)["next"]):
+            assert "Compute page" in sentence
+        refusal = _structured(missing)["refusal"]
+        assert refusal["reason"] == "site_not_found"
+        assert "Compute page" in refusal["message"]
+        assert "Compute page" in said(missing)
+
+    asyncio.run(scenario())
