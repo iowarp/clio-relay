@@ -1487,11 +1487,14 @@ def parse_shared_outputs(text: str) -> list[tuple[str, int | None]]:
         if not isinstance(raw, list):
             continue
         parsed: list[tuple[str, int | None]] = []
-        for item in raw:
-            if not isinstance(item, list) or not item or not isinstance(item[0], str):
+        for item in cast(list[object], raw):
+            if not isinstance(item, list):
                 continue
-            size = _int(item[1]) if len(item) > 1 else None
-            parsed.append((item[0], size))
+            entry = cast(list[object], item)
+            if not entry or not isinstance(entry[0], str):
+                continue
+            size = _int(entry[1]) if len(entry) > 1 else None
+            parsed.append((entry[0], size))
         return parsed
     return []
 
