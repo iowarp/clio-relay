@@ -70,6 +70,7 @@ def test_tools_are_the_verbs_and_operations(relay_paths: RelayPaths) -> None:
                     "serve",
                     "packages",
                     "packages_read",
+                    "runs_read",
                     "shutdown",
                     "cancel",
                     "site_clean",
