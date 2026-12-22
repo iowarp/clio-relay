@@ -312,6 +312,8 @@ def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
     relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """After an install stage finishes, the run's card and spend ask price the run's walltime."""
+    from clio_relay import jarvis_plan
+    from clio_relay.guard.reviews import Review
     from clio_relay.surface import job_card
 
     run_spec = JobSpec.model_validate(
@@ -321,15 +323,65 @@ def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
         }
     )
 
+    async def plan_install(
+        self: FixtureAdapter, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {
+            "schema_version": jarvis_plan.PLAN_SCHEMA,
+            "plan_sha256": "1111",
+            "action": "install",
+            "scheduler": "slurm",
+            "partition": "compute",
+            "time": "01:00:00",
+            "time_limit_s": 3600,
+            "nodes": 1,
+            "install_job": {"nodes": 1, "exclusive": True, "time_limit_s": 3600},
+        }
+
+    async def plan_job(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> dict[str, Any]:
+        return {
+            "schema_version": jarvis_plan.PLAN_SCHEMA,
+            "plan_sha256": "2222",
+            "action": "run",
+            "scheduler": "slurm",
+            "partition": "compute",
+            "time": "00:05:00",
+            "time_limit_s": 300,
+            "nodes": 1,
+            "components": [
+                {
+                    "id": "hello",
+                    "package": "demo.hello",
+                    "label": "Hello",
+                    "nodes": 1,
+                    "ranks": 1,
+                    "role": "batch",
+                }
+            ],
+            "couplings": [],
+            "script": {
+                "path": "/x/job.sh",
+                "text": "#!/bin/bash\njarvis ppl run\n",
+                "sha256": "5c",
+            },
+        }
+
     async def run(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> JobHandle:
         site.calls.append("run")
         return JobHandle(adapter="fixture", native_id="run-1")
 
-    monkeypatch.setattr(FixtureAdapter, "run", run)
+    for name, value in {"plan_install": plan_install, "plan_job": plan_job, "run": run}.items():
+        monkeypatch.setattr(FixtureAdapter, name, value)
 
     async def scenario() -> None:
         add_site(relay_paths, spend="always")
         service = RelayService(relay_paths)
+        guard: Any = service.guard
+        guard.reviews.put(
+            Review(
+                site="fx", package="demo.hello", version="1", sha256="a" * 64, answered_by="test"
+            )
+        )
         record = await service.start_run("fx", run_spec)
         # First ask: install approval (1 hour = 1.0 node-hours from site fixture's 01:00:00).
         install_card = job_card.snapshot(service, record)
@@ -347,7 +399,7 @@ def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
         run_card = job_card.snapshot(service, after)
         assert run_card is not None
         assert run_card["charge"]["walltime_s"] == 300.0
-        assert abs(run_card["charge"]["node_hours"] - (300.0 / 3600.0)) < 1e-6
+        assert run_card["charge"]["node_hours"] == round(300.0 / 3600.0, 4)
 
         # Approving the spend ask submits the run and keeps the 5-minute charge.
         await _approve(service, record.operation_id)
@@ -357,7 +409,7 @@ def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
         submitted_card = job_card.snapshot(service, submitted)
         assert submitted_card is not None
         assert submitted_card["charge"]["walltime_s"] == 300.0
-        assert abs(submitted_card["charge"]["node_hours"] - (300.0 / 3600.0)) < 1e-6
+        assert submitted_card["charge"]["node_hours"] == round(300.0 / 3600.0, 4)
         await service.close()
 
     asyncio.run(scenario())
