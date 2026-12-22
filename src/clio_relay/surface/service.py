@@ -85,6 +85,7 @@ from clio_relay.surface import (
     describing,
     exec_plan,
     held_services,
+    install_gate,
     install_op,
     installing,
     interrupted,
@@ -780,6 +781,8 @@ class RelayService:
         if lease is None:  # another call is starting it; it moves the record on
             return self.operation(operation_id)
         with lease:
+            if (held := await install_gate.before_start(self, operation_id)) is not None:
+                return held
             with self.operations.locked(operation_id):
                 record = self.operation(operation_id)
                 if record.state != OperationState.AWAITING_INPUT or not installing.pending(record):
