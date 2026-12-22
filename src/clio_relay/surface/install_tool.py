@@ -67,7 +67,9 @@ def install_tool(relay: RelayServer) -> Tool:
         first a light dependency check (one core, builds nothing) when the login
         node cannot check what is installed, then the build itself (one whole
         node) if software is missing. Each submission is planned, shown, and
-        approved separately. A site not set up gets its JARVIS root first
+        approved separately, with its real nodes and time limit; a job JARVIS has
+        no measured time for is refused install_unsized until attributes.duration
+        sizes it. A site not set up gets its JARVIS root first
         (jarvis-cd and the site's packages), after a yes. The operation completes
         with what is installed; describe(job=...) observes it."""
         spec = None

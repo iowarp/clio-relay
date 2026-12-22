@@ -838,8 +838,9 @@ def submit_command(
 
 INSTALL_WALLTIME_HELP = (
     "The walltime, in seconds, of the one-node job JARVIS builds a package's software in. "
-    "Unset (the default), JARVIS sizes it from its own estimate of the build, within the "
-    "partition's limit. Set it only to override JARVIS, within the site's partition limit"
+    "Unset (the default), JARVIS sizes it from the build time it measured at the site; a "
+    "build it has not measured is not submitted until it is given a duration. Set it only "
+    "to override JARVIS, within the site's partition limit"
 )
 
 INSTALL_PIPELINE_FILE = "relay.install-pipeline.yaml"
@@ -875,7 +876,9 @@ def install_pipeline(
     ``scheduler.install.time`` only when the site sets ``walltime_s`` and the
     pipeline sets none; a check job (``answers`` make it a ``recheck``) builds
     nothing, so then it gets the shorter of ``walltime_s`` and
-    :data:`INSTALL_CHECK_WALLTIME_S`.
+    :data:`INSTALL_CHECK_WALLTIME_S`. A job JARVIS would size to the partition's
+    longest time for want of a measurement is never submitted
+    (:mod:`clio_relay.install_size`).
     """
     found = document.get("scheduler")
     if not isinstance(found, Mapping):
