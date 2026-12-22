@@ -79,6 +79,22 @@ class _RecordingShell:
         raise AssertionError("upload not used by vault")
 
 
+def _site_output(
+    payload: str,
+    *,
+    clio_python: str = "/home/alice/clio-agent/.venv/bin/python",
+    vault_dir: str = "/home/alice/.config/clio/vault",
+) -> str:
+    """Return what the site script prints once it finds CLIO: the framing, then the JSON."""
+    return (
+        "@@VAULT_STATUS ok\n"
+        f"@@VAULT_PYTHON {clio_python}\n"
+        f"@@VAULT_DIR {vault_dir}\n"
+        "@@VAULT_JSON\n"
+        f"{payload}\n"
+    )
+
+
 class _StubVaultConfig(BaseModel):
     pass
 
@@ -133,7 +149,7 @@ def _register_stub_vault_site(
 
 def test_vault_where_clio_not_installed() -> None:
     shell = _RecordingShell(
-        [(0, "__CLIO_VAULT_STATUS__ clio_not_installed\n", "")],
+        [(0, "@@VAULT_STATUS clio_not_installed\n", "")],
     )
     result = asyncio.run(run_site_vault(shell, "where", site_id="polaris", title="Polaris"))
     assert result == {
@@ -150,7 +166,14 @@ def test_vault_where_clio_not_installed() -> None:
 
 def test_vault_where_clio_outdated() -> None:
     shell = _RecordingShell(
-        [(0, "__CLIO_VAULT_STATUS__ clio_outdated /home/alice/clio-agent/.venv/bin/python\n", "")],
+        [
+            (
+                0,
+                "@@VAULT_STATUS clio_outdated\n"
+                "@@VAULT_PYTHON /home/alice/clio-agent/.venv/bin/python\n",
+                "",
+            )
+        ],
     )
     result = asyncio.run(run_site_vault(shell, "where", site_id="polaris", title="Polaris"))
     assert result == {
@@ -173,10 +196,10 @@ def test_vault_where_supported_persists_site_entry_fields(relay_paths: RelayPath
             "vault_dir": "/home/alice/.config/clio/vault",
         }
     )
-    stdout = (
-        "__CLIO_VAULT_META__ /home/alice/clio-agent/.venv/bin/python\t"
-        "/home/alice/.config/clio/vault\n"
-        f"{where_json}\n"
+    stdout = _site_output(
+        where_json,
+        clio_python="/home/alice/clio-agent/.venv/bin/python",
+        vault_dir="/home/alice/.config/clio/vault",
     )
     shell = _RecordingShell([(0, stdout, "")])
     _register_stub_vault_site(relay_paths, shell, site_id="polaris")
@@ -211,7 +234,7 @@ def test_vault_receive_unlinks_handoff_and_keeps_secret_off_argv_and_logs(
     handoff.write_bytes(bundle_bytes)
 
     report = {"delegation_id": "del-123", "entries_received": 1, "entries_rejected": 0}
-    shell = _RecordingShell([(0, json.dumps(report) + "\n", "")])
+    shell = _RecordingShell([(0, _site_output(json.dumps(report)), "")])
     _register_stub_vault_site(relay_paths, shell, site_id="polaris")
 
     service = RelayService(relay_paths)
@@ -248,7 +271,7 @@ def test_vault_receive_unsupported_schema_refuses_as_clio_outdated() -> None:
 
 def test_vault_release_and_list() -> None:
     release_shell = _RecordingShell(
-        [(0, json.dumps({"delegation_id": "del-42", "entries_released": 2}) + "\n", "")],
+        [(0, _site_output(json.dumps({"delegation_id": "del-42", "entries_released": 2})), "")],
     )
     released = asyncio.run(
         run_site_vault(
@@ -265,7 +288,9 @@ def test_vault_release_and_list() -> None:
         [
             (
                 0,
-                json.dumps({"entries": [{"delegation_id": "del-42", "provider": "alcf"}]}) + "\n",
+                _site_output(
+                    json.dumps({"entries": [{"delegation_id": "del-42", "provider": "alcf"}]})
+                ),
                 "",
             )
         ],

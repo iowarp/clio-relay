@@ -57,6 +57,7 @@ from clio_relay.surface.a2ui.saved import SAVED_ENV, saved_file
 from clio_relay.surface.server import RelayServer, create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 
 ROOT = Path(__file__).resolve().parents[3]
 CONSUMERS = ROOT / "tests" / "contracts" / "consumers"
@@ -421,19 +422,19 @@ COMPUTE_JOB = (
 
 @pytest.mark.release_platform("posix")
 def test_the_job_card_carries_what_compute_reads(tmp_path: Path) -> None:
-    """A real local run, through MCP's tasks/get, read by compute.py's own code."""
+    """A package run, through MCP's tasks/get, read by compute.py's own code."""
     paths = _paths(tmp_path)
     _add(
         paths,
         {
             "id": "here",
-            "adapter": "local",
-            "config": {"scheduler": "none"},
+            "adapter": "fixture",
+            "config": {"queue_s": 0.1, "run_s": 0.2},
             "policy": "open",
             "spend": {"ask": "never"},
         },
     )
-    spec = {"executable": sys.executable, "arguments": ["-c", "print('hello-relay')"]}
+    spec = PACKAGE_JOB
     names = consumer(AGENT, COMPUTE, *COMPUTE_JOB)
     key = str(names["JOB_META_KEY"])
     assert key == job_card.JOB_META
@@ -627,7 +628,7 @@ def test_shutdown_answers_what_relay_quit_reads(tmp_path: Path) -> None:
     async def scenario() -> tuple[str, Any]:
         service = RelayService(paths)
         try:
-            spec = JobSpec.model_validate({"executable": "sleep", "arguments": ["300"]})
+            spec = JobSpec.model_validate(PACKAGE_JOB)
             record = await service.start_run("fx", spec)
             held = paths.state_dir / "serve" / "connect" / record.operation_id
             held.mkdir(parents=True)

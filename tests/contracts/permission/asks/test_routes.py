@@ -14,6 +14,7 @@ from clio_relay.jobs.records import OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB
 
 from .conftest import add_site, hidden_fields, provider_of
 
@@ -37,7 +38,7 @@ async def test_page_on_relays_origin(
     server: FastMCP[None] = FastMCP("relay-test")
     provider.mount(server)
     assert read_base(relay_paths.state_dir) == PUBLIC
-    record = await service.start_run("fx", JobSpec(executable="echo", arguments=["hi"]))
+    record = await service.start_run("fx", JobSpec.model_validate(PACKAGE_JOB))
     (ask,) = service.outstanding(record)
     url = provider.page_address(ask)
     assert url is not None and url.startswith(f"{PUBLIC}/relay/asks/{ask.ask_id}?t=")
@@ -78,7 +79,7 @@ async def test_no_public_address_keeps_the_page_on_loopback(relay_paths: RelayPa
     provider = provider_of(service)
     server: FastMCP[None] = FastMCP("relay-test")
     provider.mount(server)
-    record = await service.start_run("fx", JobSpec(executable="echo"))
+    record = await service.start_run("fx", JobSpec.model_validate(PACKAGE_JOB))
     (ask,) = service.outstanding(record)
     url = provider.page_address(ask)
     assert url is not None and url.startswith("http://127.0.0.1:")
