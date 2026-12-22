@@ -13,7 +13,7 @@ side allows is a job, and a job is a package run.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from clio_relay.guard.config import SiteGuard
 from clio_relay.guard.submission import PACKAGE_ROUTE
@@ -92,7 +92,8 @@ def said(shown_result: dict[str, Any]) -> str:
     exceeded = shown_result.get("over_allowance")
     if not isinstance(exceeded, dict):
         return ""
-    limits = shown_result.get("login_allowance") or {}
+    allowance = shown_result.get("login_allowance")
+    limits = cast("dict[str, Any]", allowance) if isinstance(allowance, dict) else {}
     return (
         f"\n[login allowance: {limits.get('memory_mb')} MB, {limits.get('cpu_seconds')} "
         f"processor seconds] {exceeded['observed']}. {exceeded['meaning']} {exceeded['how']}"

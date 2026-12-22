@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -99,7 +100,7 @@ async def test_exec_runs_under_the_login_allowance_where_exec_is_a_shell(
     seen: list[list[str]] = []
     plain = FixtureAdapter.exec
 
-    async def recording(self: FixtureAdapter, command: list[str], **kwargs: object) -> object:
+    async def recording(self: FixtureAdapter, command: list[str], **kwargs: Any) -> object:
         seen.append(command)
         return await plain(self, command[-2:] if command[:2] == ["sh", "-c"] else command, **kwargs)
 

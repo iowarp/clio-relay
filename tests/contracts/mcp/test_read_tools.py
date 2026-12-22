@@ -16,7 +16,7 @@ from clio_relay.surface.settings import RelayPaths
 from ..conftest import add_site
 from .a2ui_host import basic_client
 
-READS = {"describe", "exec_read", "files_read", "packages_read"}
+READS = {"describe", "exec_read", "files_read", "packages_read", "runs_read"}
 PAGE_ONLY = {
     surfaces.OPEN_ADD,
     surfaces.EDIT_SITE,

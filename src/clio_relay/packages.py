@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, Field
 
 from clio_relay import jarvis_submit
-from clio_relay.jarvis_site import Unset, parse_packages, refuse_builtin
+from clio_relay.jarvis_site import Unset, parse_packages, parse_site_python, refuse_builtin
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.jobs.spec import COUPLING_KINDS, Coupling, JobSpec, PackageRef, step_ids
 
@@ -468,6 +468,11 @@ class PackageCatalog:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self._python_versions: dict[str, str] = {}
+
+    def python_version(self, site: str) -> str | None:
+        """Return the JARVIS Python version last reported for ``site``, if known."""
+        return self._python_versions.get(site)
 
     def _path(self, site: str) -> Path:
         return self.root / f"{site}.json"
@@ -509,7 +514,11 @@ class PackageCatalog:
         self, site: str, adapter: BaseAdapter[Any], *, add: str = "", force: bool = False
     ) -> list[PackageEntry] | Unset:
         """List the site's root again through the adapter; :class:`Unset` when not at the pin."""
-        listed = parse_packages(await adapter.site_packages(add, force=force))
+        raw = await adapter.site_packages(add, force=force)
+        pyver = parse_site_python(raw)
+        if pyver is not None:
+            self._python_versions[site] = pyver
+        listed = parse_packages(raw)
         return listed if isinstance(listed, Unset) else self.store(site, listed)
 
     async def at_pin(

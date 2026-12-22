@@ -37,6 +37,7 @@ from clio_relay.adapters.base import (
 from clio_relay.adapters.hooks import (
     Ask,
     AskProvider,
+    Charge,
     GuardHook,
     HookContext,
     ServeHook,
@@ -73,6 +74,7 @@ from clio_relay.packages import (
     with_contract_couplings,
     with_contract_resources,
 )
+from clio_relay.run_records import RunRecordSettingsStore, RunRecordStore, capture_finished_run
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.routing import Route, Routed, route, routes
 from clio_relay.sites.store import SiteStore
@@ -168,6 +170,9 @@ class RelayService:
             paths.operations_dir, OperationRecord
         )
         self.asks: RecordStore[Ask] = RecordStore(paths.asks_dir, Ask)
+        self.instance_id = new_id("relay")
+        self.run_record_settings = RunRecordSettingsStore(paths.run_records_file)
+        self.run_records = RunRecordStore(paths.run_records_dir)
         self.lease = ServeLease(paths.operations_dir / ".serves", __version__, new_id("serve"))
         settings: dict[str, Any] = {
             "grant_files": {key: str(value) for key, value in paths.grant_files.items()},
@@ -527,9 +532,7 @@ class RelayService:
             raise not_run_here(adapter_name)
         decision = await self.guard.check_run(site, job)
         decision.raise_if_refused()
-        charge = (await self.guard.price(site, job)).with_layout(job)
-        if len(charge.steps) > 1:
-            charge = charge.with_step_ranks(self._step_ranks(site, job))
+        charge = await self.price_job(site, job)
         operation_id = new_id("op")
         spends = kind != "install"  # JARVIS sizes the install job, and its own ask names it
         result: dict[str, Any] = {"charge": charge.model_dump(mode="json")} if spends else {}
@@ -572,6 +575,13 @@ class RelayService:
     def caller(self) -> str:
         """Return the caller of the call being served: the one it names, or this process."""
         return callers.current() or callers.of_process(self.lease.token)
+
+    async def price_job(self, site: SiteEntry, job: JobSpec) -> Charge:
+        """Price ``job`` on ``site`` with its node layout and per-step ranks."""
+        charge = (await self.guard.price(site, job)).with_layout(job)
+        if len(charge.steps) > 1:
+            charge = charge.with_step_ranks(self._step_ranks(site, job))
+        return charge
 
     def operation(self, operation_id: str) -> OperationRecord:
         """Return an operation or refuse with ``operation_not_found``."""
@@ -1176,7 +1186,14 @@ class RelayService:
             if logs:
                 # An install job's logs, kept before the run, stay beside the run's own.
                 result["logs"] = {**(result.get("logs") or {}), **logs}
-            kept = ("issues", "site_facts", "service_error", "components", "outcomes")
+            kept = (
+                "issues",
+                "site_facts",
+                "service_error",
+                "components",
+                "outcomes",
+                "phase_timings",
+            )
             for key in (*kept, "started_at", "ended_at", "bound_ended_at"):
                 result.pop(key, None)
                 if getattr(status, key):
@@ -1191,7 +1208,21 @@ class RelayService:
                 )
             record.result = result
             self.operations.put(operation_id, record)
+            input_sizes: dict[str, int] = {}
+            just_finalized = (
+                record.state.final and record.handle is not None and record.kind in ("run", "serve")
+            )
+            if just_finalized:
+                for digest in record.input_digests:
+                    key = digest.lower()
+                    with contextlib.suppress(Exception):
+                        blob = self.content.path_for(key)
+                        if blob.is_file():
+                            input_sizes[key] = blob.stat().st_size
             drop_transient(self.content, self.operations, record)
+        if just_finalized:
+            await capture_finished_run(self, record, adapter, input_sizes=input_sizes)
+            record = self.operation(operation_id)
         return record
 
     async def cancel(self, operation_id: str) -> OperationRecord:
@@ -1258,6 +1289,7 @@ class RelayService:
             status = await adapter.end(record.handle)
         else:
             return record
+        status = await with_package_progress(adapter, record, status)
         return await self._apply(operation_id, adapter, status)
 
     def _request_end(self, operation_id: str, why: str) -> None:

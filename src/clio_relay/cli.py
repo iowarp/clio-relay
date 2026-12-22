@@ -18,6 +18,7 @@ from clio_relay import catalog
 from clio_relay.adapters import registry
 from clio_relay.adapters.worker.cli import worker_app
 from clio_relay.cli_asks import app as asks_app
+from clio_relay.cli_records import records_app
 from clio_relay.jobs.refusals import Refusal, RefusalReason
 from clio_relay.sites.models import SiteEntry
 from clio_relay.sites.routing import routes
@@ -35,6 +36,7 @@ app.add_typer(vault_app, name="vault")
 
 app.add_typer(asks_app, name="asks")
 app.add_typer(worker_app, name="worker")
+app.add_typer(records_app, name="records")
 
 
 def _paths() -> RelayPaths:
