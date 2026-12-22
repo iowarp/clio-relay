@@ -181,11 +181,13 @@ only those run, nothing is asked.
 Each job also travels as one typed snapshot under `io.iowarp.clio-relay/job`: its
 site, scheduler, phase (`planned`, `submitted`, `queued`, `running`, `ended`),
 outcome, partition, account, wall time, and its components with their node
-counts and state. A host can draw it as the job's card. An install job's
-`label` names what it installs: "Install" and, once JARVIS's check reports,
-the spec of each package it builds (a Spack spec's root, such as
-`lammps@20240829.1`), else the packages the install names. Other jobs' `label`
-is null, and a host titles them from their components. Relay sends the whole
+counts and state. A host can draw it as the job's card. Its `label` is the
+job's name in the words its ask used: a run's "Run" and what it runs, a
+service's "Serve" and what it serves (the executable, else the packages by their
+contract titles). An install job's `label` names what it installs: "Install"
+and, once JARVIS's check reports, the spec of each package it builds (a Spack
+spec's root, such as `lammps@20240829.1`), else the packages the install names.
+Relay sends the whole
 snapshot each time, and `revision` rises with each change, so a host keeps the
 newest one per `operation_id`. The text of every message stays as it is, so a
 host that ignores the snapshot loses nothing.
@@ -289,6 +291,13 @@ names the clock of each time the card has (`started_at`, `ended_at`,
 says it in words, and `host` names a compute node. `health.clock` does the same
 for the health's `since`, and relay's own request times in a sentence read "on
 this computer's clock".
+
+An operation that ended before the scheduler got any job of it (relay refused
+it, the person declined it, or its submit failed) is not a job. Its card's
+`outcome` is `not_submitted` (`declined` when the person declined), with no
+`job_id` and no `jobs`, and `describe(site=...)` does not list it, so a host
+draws no failed job and no job row for it. The call's result says why, in
+relay's own words.
 
 An operation can submit several scheduler jobs: JARVIS's check job, then a
 build job, then its own run or service. The card's `job_id` names the one it

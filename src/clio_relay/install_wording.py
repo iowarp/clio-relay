@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from clio_relay.adapters.charge import Charge
+from clio_relay.install_size import sizing_text
 from clio_relay.jarvis_report import (
     applied_decisions,
     build_facts,
@@ -18,7 +19,7 @@ from clio_relay.jarvis_report import (
     install_summary,
     site_copy_facts,
 )
-from clio_relay.surface.guarding import cost_text
+from clio_relay.surface.guarding import cost_text, node_hours_text
 
 
 def install_message(
@@ -121,11 +122,12 @@ def check_message(
     """Return the approval question for submitting a JARVIS dependency check job."""
     job = _plan_job_phrase(plan, walltime, kind="a dependency check job", charge=charge)
     after = f"before {package} runs" if run else f"for {package} (nothing runs after it)"
+    sized = sizing_text(plan, site=site)
     return (
         f"JARVIS has no recorded software check for {package} on {site} yet. "
         f"It runs {job} {after} that builds nothing; if software is missing, the build "
         f"follows as its own job on one whole node with its own approval ask. "
-        f"Submit the dependency check job on {site}?"
+        f"{sized + ' ' if sized else ''}Submit the dependency check job on {site}?"
     )
 
 
@@ -198,32 +200,41 @@ def _install_message(
         parts.append(reuse.strip())
     job = _plan_job_phrase(plan, walltime, charge=charge)
     parts.append(_where_built(report, site=site, job=job, last=last))
-    raw_install_job = plan.get("install_job") if plan else None
-    install_job: Mapping[str, Any] = (
-        cast(Mapping[str, Any], raw_install_job) if isinstance(raw_install_job, Mapping) else {}
-    )
-    raw_estimate = install_job.get("time_estimate")
-    estimate: Mapping[str, Any] = (
-        cast(Mapping[str, Any], raw_estimate) if isinstance(raw_estimate, Mapping) else {}
-    )
-    unmeasured = estimate.get("measured") is False or any(
-        item.get("measured") is False for item in found
-    )
-    if _build_choice(report) != "login_limited" and unmeasured:
-        if plan and isinstance(plan.get("time"), str) and estimate.get("source") != "partition_max":
-            parts.append(
-                f"The build time estimate on {site} is unknown, so the job uses the "
-                f"requested {plan['time']} time limit; each job keeps what it built, "
-                "so installing again builds only the rest."
-            )
-        else:
-            parts.append(
-                f"JARVIS has not timed every part of this build on {site}, so its job asks for "
-                "the partition's longest time; the build may take more than one job, and each "
-                "job keeps what it built, so installing again builds only the rest."
-            )
+    sized = sizing_text(plan, site=site)
+    if _build_choice(report) != "login_limited" and sized:
+        parts.append(sized)
     parts.append(f"Install the software {package} needs on {site}?")
     return " ".join(parts)
+
+
+def resized_build(
+    *,
+    site: str,
+    package: str,
+    run: bool,
+    plan: Mapping[str, Any] | None,
+    charge: Charge | None,
+    approved: float | None,
+) -> tuple[str, str, str, str]:
+    """Return the question, title, Approve and Decline for a build JARVIS planned anew.
+
+    After the person's answers JARVIS plans the build job again; when it now
+    holds more than the person approved, the new job is asked for itself.
+    """
+    job = _plan_job_phrase(plan, None, charge=charge)
+    before = f", more than the {node_hours_text(approved)} approved before" if approved else ""
+    sized = sizing_text(plan, site=site)
+    then = f", then {package} runs." if run else "; nothing runs after it."
+    stops = f" and {package} does not run." if run else "."
+    cost = cost_text(charge) if charge is not None else None
+    using = f" ({cost})" if cost else ""
+    return (
+        f"With the answers given, JARVIS plans the build for {package} on {site} as "
+        f"{job}{before}.{' ' + sized if sized else ''} Submit the build job on {site}?",
+        f"Build for {package} on {site}",
+        f"JARVIS submits the build job on {site}{using}{then}",
+        f"No job is submitted on {site}{stops}",
+    )
 
 
 def _no_site_copy(report: Mapping[str, Any]) -> list[str]:

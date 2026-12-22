@@ -424,8 +424,13 @@ async def with_package_progress(
         logger.debug("reading the package records of %s: %s", record.operation_id, exc)
         return status
     taken = {output.name for output in status.outputs}
+    taken_paths = {output.path for output in status.outputs}
     published = artifact_outputs(artifacts, execution)
-    added = [output for output in published if output.name not in taken]
+    added = [
+        output
+        for output in published
+        if output.name not in taken and output.path not in taken_paths
+    ]
     measured = await measure_view_frames(files, [*status.outputs, *added], previous=record.outputs)
     by_name = {item.name: item for item in measured}
     update: dict[str, Any] = {"outputs": measured}

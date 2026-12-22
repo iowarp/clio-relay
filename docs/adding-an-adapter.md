@@ -154,6 +154,7 @@ fits:
 | `submit_failed` | The facility rejected a job, or submitting it failed |
 | `login_limit` | A call relay ran on a login node was killed by the limits relay keeps there (its memory cap). Call again |
 | `install_failed` | Setting up, checking or building the job's software failed, in an install job or on the host that checked it (often the login host, with no job submitted) |
+| `install_unsized` | JARVIS has no measured time for the build or check job, so it would hold the partition's longest time; nothing was submitted or asked. Install with `attributes.duration` |
 
 Put what helps in the refusal's data: `Refusal(reason, message, url=...)`.
 Anything else that goes wrong is a bug, and relay reports it as one.

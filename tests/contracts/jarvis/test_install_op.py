@@ -413,3 +413,166 @@ def test_a_run_after_an_install_stage_prices_the_run_not_the_install(
         await service.close()
 
     asyncio.run(scenario())
+
+
+def _install_plan(source: str, seconds: int) -> dict[str, Any]:
+    """Return a JARVIS install plan for one whole node, sized the way ``source`` says."""
+    from clio_relay import jarvis_plan
+
+    estimate: dict[str, Any] = {"source": source}
+    if source == "partition_max_time":
+        estimate |= {
+            "partition_limit": {"max_time": "2-00:00:00", "max_time_s": 172800},
+            "estimate": {
+                "packages": [
+                    {
+                        "pkg_id": "demo.hello",
+                        "method": "pip",
+                        "seconds": None,
+                        "basis": "unmeasured: demo.hello (pip) was never installed at this site",
+                    }
+                ]
+            },
+        }
+    return {
+        "schema_version": jarvis_plan.PLAN_SCHEMA,
+        "plan_sha256": f"plan-{source}",
+        "action": "install",
+        "scheduler": "slurm",
+        "partition": "compute",
+        "time_limit_s": seconds,
+        "nodes": 1,
+        "install_job": {
+            "nodes": 1,
+            "exclusive": True,
+            "time_limit_s": seconds,
+            "time_estimate": estimate,
+        },
+    }
+
+
+def _plan_as(monkeypatch: pytest.MonkeyPatch, plans: list[dict[str, Any]]) -> None:
+    """Make JARVIS plan each install or check job as the next of ``plans`` (the last repeats)."""
+
+    async def plan_install(
+        self: FixtureAdapter, spec: JobSpec, *, operation_id: str, answers: dict[str, Any]
+    ) -> dict[str, Any]:
+        return plans.pop(0) if len(plans) > 1 else plans[0]
+
+    monkeypatch.setattr(FixtureAdapter, "plan_install", plan_install)
+
+
+def test_a_build_jarvis_cannot_size_is_stated_not_asked_or_submitted(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build planned at the partition's longest time is no size: relay says so and stops."""
+    _plan_as(monkeypatch, [_install_plan("partition_max_time", 172800)])
+
+    async def scenario() -> None:
+        add_site(relay_paths)
+        service = RelayService(relay_paths)
+        record = await install_op.start(service, "fx", SPEC)
+        done = service.operation(record.operation_id)
+        assert done.state == OperationState.FAILED, done
+        assert service.outstanding(done) == []
+        error = done.error or {}
+        assert error["reason"] == RefusalReason.INSTALL_UNSIZED.value
+        data = error["data"]
+        assert data["size"] == "unknown"
+        assert data["job"]["would_take_s"] == 172800
+        assert data["job"]["would_take_node_hours"] == 48.0
+        assert data["unmeasured"][0]["package"] == "demo.hello"
+        assert "attributes.duration" in error["message"]
+        assert site.calls == ["check"]
+        from clio_relay.surface import job_card
+
+        card = job_card.snapshot(service, done)
+        assert card is not None and card["outcome"] == job_card.NOT_SUBMITTED
+        assert job_card.site_jobs(service, "fx") == []
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_build_sized_by_its_duration_is_asked_with_its_real_size(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plan_as(monkeypatch, [_install_plan("explicit", 1200)])
+    sized = JobSpec.model_validate(
+        {
+            "package": {"name": "demo.hello", "version": "1", "sha256": "a" * 64},
+            "attributes": {"duration": 1200},
+        }
+    )
+
+    async def scenario() -> None:
+        from clio_relay.surface import job_card
+
+        add_site(relay_paths)
+        service = RelayService(relay_paths)
+        record = await install_op.start(service, "fx", sized)
+        asked = service.operation(record.operation_id)
+        (ask,) = service.outstanding(asked)
+        assert "duration the agent gave" in ask_text(ask)
+        card = job_card.snapshot(service, asked)
+        assert card is not None
+        assert card["charge"]["walltime_s"] == 1200.0
+        assert card["charge"]["node_hours"] == round(1200 / 3600, 4)
+        await _approve(service, record.operation_id)
+        assert site.calls == ["check", "install"]
+        await service.close()
+
+    asyncio.run(scenario())
+
+
+def _with_choice(report: dict[str, Any]) -> dict[str, Any]:
+    root = "/opt/site/spack"
+    issue = {
+        "issue_id": "spack-1",
+        "kind": "spack_missing",
+        "subject": "spack",
+        "scope": "site",
+        "package": "*",
+        "answerable": True,
+        "question": "Which Spack should JARVIS use on this site?",
+        "candidates": [{"id": root, "root": root, "constraint": root, "version": "0.23.1"}],
+    }
+    return {**report, "issues": [issue]}
+
+
+@pytest.mark.parametrize("source", ["partition_max_time", "jarvis_estimate"])
+def test_the_job_an_answer_replans_is_shown_before_it_starts(
+    relay_paths: RelayPaths, site: _Site, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """After the person answers JARVIS, the job JARVIS plans with that answer is not started
+    unseen: one of no size is stated, a sized one is asked with its node-hours first."""
+    from clio_relay.surface.install_share import CHOICE_FIELD
+
+    async def install_check(self: FixtureAdapter, spec: JobSpec, *, operation_id: str) -> Any:
+        site.calls.append("check")
+        raise jarvis_report.install_needed(_with_choice(_report(False)), site="fx", walltime=None)
+
+    monkeypatch.setattr(FixtureAdapter, "install_check", install_check)
+    _plan_as(monkeypatch, [_install_plan(source, 7200)])
+
+    async def scenario() -> None:
+        add_site(relay_paths, spend="always")
+        service = RelayService(relay_paths)
+        record = await install_op.start(service, "fx", SPEC)
+        (choice,) = service.outstanding(service.operation(record.operation_id))
+        assert choice.kind == "choose"
+        service.answer(choice.ask_id, "accept", {CHOICE_FIELD: "/opt/site/spack"}, by="test")
+        held = await service.advance(record.operation_id)
+        assert "install" not in site.calls
+        if source == "partition_max_time":
+            assert held.state == OperationState.FAILED, held
+            assert (held.error or {})["reason"] == RefusalReason.INSTALL_UNSIZED.value
+            return
+        (approval,) = service.outstanding(held)
+        assert approval.kind == "approve"
+        assert approval.binding["charge"]["node_hours"] == 2.0
+        await _approve(service, record.operation_id)
+        assert site.calls[-1] == "install"
+        await service.close()
+
+    asyncio.run(scenario())

@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+## 2.0.10 (2026-12-22)
+
+### Fixed
+
+- A finished run's outputs are found where JARVIS writes them, under the
+  execution's `shared/` folder, as well as in `artifacts/`. `status` lists
+  them, so a run's checks see its settings and results instead of reporting no
+  outputs.
+- A build or check job JARVIS has no measured time for is no longer planned at
+  the partition's longest time and put to the person. Relay submits nothing and
+  settles the operation `install_unsized`, naming what is unmeasured and what
+  the job would hold, so the agent sizes it with `attributes.duration` (a
+  projection times a margin) or asks the person. A sized job's approval says how
+  it was sized.
+- A check or build job JARVIS plans again after the person answers its questions
+  is shown before it starts: relay plans it with those answers and asks again
+  when it holds more node-hours than were approved.
+- An operation that ends before the scheduler got any job of it (refused,
+  declined or failed at submit) is not a job. Its card's outcome is
+  `not_submitted` (or `declined`), so a client need not draw it as a failed
+  job, and `describe(site=...)` no longer lists it. The call's result still
+  carries relay's refusal for the agent.
+- A run's or service's card is named as its ask named it ("Run Porosity"), not
+  left unnamed, so a host's job list no longer falls back to the tool's name
+  ("run").
+
 ## 2.0.9 (2026-12-22)
 
 ### Changed
@@ -134,7 +162,7 @@
   where the whole files are, and JARVIS's record of the failure comes last,
   labelled as JARVIS's. The card's `end.output` holds the same windows.
 - A cancel reply, a job describe and a step wait no longer repeat what was
-  done to a held service at submit ("Ended the service … as this job was
+  done to a held service at submit ("Ended the service â€¦ as this job was
   submitted"); only the submit reply says that.
 - A package job's views come from its artifact stream as well as its step
   lines, so a package that names views only in its artifacts (Wing's

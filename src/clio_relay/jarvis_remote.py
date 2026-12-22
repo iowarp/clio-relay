@@ -208,6 +208,7 @@ def status_script(
     pipeline: str | None = None,
     *,
     states: str | None = None,
+    execution_dir: str | None = None,
 ) -> str:
     """One poll of a job JARVIS submitted: ``jarvis execution get``, and its artifacts.
 
@@ -221,7 +222,11 @@ def status_script(
     root = job_root(job_dir)
     get = jarvis_submit.execution_shell("get", execution_id, pipeline=pipeline)
     artifacts = jarvis_submit.execution_shell("artifacts", execution_id, pipeline=pipeline)
-    execution = q(jarvis_submit.execution_dir(root, execution_id, pipeline=pipeline))
+    raw_execution = execution_dir or jarvis_submit.execution_dir(
+        root, execution_id, pipeline=pipeline
+    )
+    execution = q(raw_execution)
+    shared_scan = jarvis_submit.shared_outputs_shell(raw_execution)
     return (
         f"J={q(job_dir)}\n"
         + ENTER_JOB
@@ -236,6 +241,7 @@ def status_script(
         + 'if [ "$rc" -eq 0 ] && printf \'%s\\n\' "$out" | tail -n 1 | grep -qF '
         + "'\"terminal\":true'; then\n"
         + f'  echo "@@artifacts"; {artifacts} 2>/dev/null </dev/null; echo\n'
+        + f'  echo "@@shared_outputs"; {shared_scan}; echo\n'
         + "fi\n"
         + "exit 0\n"
     )
@@ -399,7 +405,16 @@ async def status(
     )
     states = None if handle.data.get("install") else f"{execution}/{jarvis_plan.STATES_FILE}"
     sections = parse_sections(
-        await run(status_script(job_dir, execution_id, pipeline, states=states), "status")
+        await run(
+            status_script(
+                job_dir,
+                execution_id,
+                pipeline,
+                states=states,
+                execution_dir=execution,
+            ),
+            "status",
+        )
     )
     if "nodir" in sections:
         return _lost(job_dir, site), sections
@@ -420,8 +435,13 @@ async def status(
     snapshot = jarvis_submit.parse_document(
         "\n".join(sections.get("artifacts", [])), jarvis_submit.ARTIFACTS_SCHEMA
     )
-    if snapshot is not None:
-        found.outputs = jarvis_submit.artifact_outputs(snapshot, execution=execution)
+    published = (
+        jarvis_submit.artifact_outputs(snapshot, execution=execution)
+        if snapshot is not None
+        else []
+    )
+    shared = jarvis_submit.parse_shared_outputs("\n".join(sections.get("shared_outputs", [])))
+    found.outputs = jarvis_submit.merge_discovered_outputs(published, shared, execution=execution)
     return found, sections
 
 

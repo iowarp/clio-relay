@@ -55,6 +55,11 @@ JARVIS's record says the software is all there.
 
 The state lives in ``record.result["install"]``.
 
+A check or build job JARVIS cannot size (:mod:`clio_relay.install_size`) is
+neither asked nor submitted: the operation fails ``install_unsized``. One JARVIS
+plans again after an answer is planned before it starts and asked again when it
+holds more than was approved (:mod:`clio_relay.surface.install_gate`).
+
 JARVIS replays the answers it records (which Spack, where checks and builds
 run, a site copy and the like) on a later install while they are still among
 its candidates, and asks again, with the earlier answer, when they no longer
@@ -80,6 +85,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from clio_relay import (
     install_failures,
+    install_size,
     install_wording,
     jarvis_plan,
     jarvis_report,
@@ -121,6 +127,9 @@ SOFTWARE_KIND = "jarvis_install"
 BUILD_KEY = "build"
 """In an install approval's binding: JARVIS's keys of the software it approves building."""
 OFFERS_KEY = "offers"
+ON_LOGIN_KEY = "on_login"
+"""In the install state: JARVIS's report placed this round's checks and builds on the
+login host (``login_limited``), so they are no scheduler job."""
 MAX_ROUNDS = 8
 """How many install rounds (check jobs, questions, installs) one operation may go through
 before relay stops asking."""
@@ -229,6 +238,7 @@ async def ask_install(
                 jarvis_report.still_missing(report, repeated, site=site.title),
             )
         state["missing_keys"] = missing_keys
+        state[ON_LOGIN_KEY] = _build_on_login(report)
         if installed:
             state["installed"] = installed
         names = jarvis_submit.package_names(job_of(record).steps())
@@ -246,54 +256,28 @@ async def ask_install(
                 )
             state["recheck"] = True
             plan = await _plan_install(service, site, record, state, report, recheck=True)
-            charge = await _install_charge(service, site, plan, job_of(record))
+            charge = await install_charge(service, site, plan, job_of(record))
+            if plan is not None and not state[ON_LOGIN_KEY] and install_size.unsized(plan):
+                return service.finish(
+                    operation_id,
+                    OperationState.FAILED,
+                    unsized(site, record, plan, charge, check=True),
+                )
             if plan is not None:
                 state["plan"] = plan
             if charge is not None:
                 state["charge"] = charge.model_dump(mode="json")
             if site.spend.needs_approval(charge.node_hours if charge is not None else None):
-                package = _what(job_of(record))
-                runs = record.kind != "install"
-                if plan is not None or charge is not None:
-                    extra_result: dict[str, Any] = {**(record.result or {})}
-                    if plan is not None:
-                        extra_result[jarvis_plan.KEY] = plan
-                    if charge is not None:
-                        extra_result["charge"] = charge.model_dump(mode="json")
-                    record = record.model_copy(
-                        update={
-                            "state": OperationState.AWAITING_INPUT,
-                            "result": extra_result,
-                        }
-                    )
-                card = job_card.snapshot(service, record) if plan is not None else None
-                title, yes, no = install_wording.check_meanings(
-                    site=site.title, package=package, run=runs, charge=charge
+                return await ask_check(
+                    service,
+                    operation_id,
+                    site,
+                    state,
+                    plan,
+                    charge,
+                    note=refusal.message,
+                    walltime=cast(str | None, refusal.data.get("install_walltime")),
                 )
-                check_binding: dict[str, Any] = {**binding, "kind": SOFTWARE_KIND, "recheck": True}
-                if charge is not None:
-                    check_binding["charge"] = charge.model_dump(mode="json")
-                approval = await provider.approve(
-                    site=site,
-                    operation_id=operation_id,
-                    message=install_wording.check_message(
-                        site=site.title,
-                        package=package,
-                        walltime=cast(str | None, refusal.data.get("install_walltime")),
-                        run=runs,
-                        plan=plan,
-                        charge=charge,
-                    ),
-                    binding=check_binding,
-                    title=title,
-                    yes=yes,
-                    no=no,
-                    plain=False,
-                )
-                if card is not None:
-                    approval.meta = {**(approval.meta or {}), job_card.JOB_META: card}
-                service.asks.put(approval.ask_id, approval)
-                return _hold(service, operation_id, state, [approval], refusal.message)
             # No spend approval needed (login-host check or site never asks).
             _hold(service, operation_id, state, [], refusal.message)
             return await service.advance(operation_id)
@@ -311,7 +295,13 @@ async def ask_install(
             package = _what(job_of(record))
             runs = record.kind != "install"
             plan = await _plan_install(service, site, record, state, report)
-            charge = await _install_charge(service, site, plan, job_of(record))
+            charge = await install_charge(service, site, plan, job_of(record))
+            if plan is not None and install_size.unsized(plan):
+                return service.finish(
+                    operation_id,
+                    OperationState.FAILED,
+                    unsized(site, record, plan, charge, check=False),
+                )
             if plan is not None:
                 state["plan"] = plan
             if charge is not None:
@@ -482,6 +472,157 @@ def _hold(
     return record
 
 
+hold = _hold
+"""Hold the operation on ``asks`` with ``state`` as its install state."""
+
+
+def unsized(
+    site: SiteEntry,
+    record: OperationRecord,
+    plan: dict[str, Any],
+    charge: Charge | None,
+    *,
+    check: bool,
+) -> Refusal:
+    """Return the fact that JARVIS gave the operation's planned build or check job no size."""
+    return install_size.unsized_refusal(
+        plan,
+        charge,
+        site_id=site.id,
+        site=site.title,
+        package=_what(job_of(record)),
+        check=check,
+        run=record.kind != "install",
+    )
+
+
+async def ask_check(
+    service: RelayService,
+    operation_id: str,
+    site: SiteEntry,
+    state: dict[str, Any],
+    plan: dict[str, Any] | None,
+    charge: Charge | None,
+    *,
+    note: str,
+    walltime: str | None = None,
+) -> OperationRecord:
+    """Ask the person to approve JARVIS's dependency check job, shown with its real shape."""
+    record = service.operation(operation_id)
+    package = _what(job_of(record))
+    runs = record.kind != "install"
+    if plan is not None or charge is not None:
+        shown: dict[str, Any] = {**(record.result or {})}
+        if plan is not None:
+            shown[jarvis_plan.KEY] = plan
+        if charge is not None:
+            shown["charge"] = charge.model_dump(mode="json")
+        record = record.model_copy(update={"state": OperationState.AWAITING_INPUT, "result": shown})
+    card = job_card.snapshot(service, record) if plan is not None else None
+    title, yes, no = install_wording.check_meanings(
+        site=site.title, package=package, run=runs, charge=charge
+    )
+    binding: dict[str, Any] = {
+        "site": site.id,
+        "spec_digest": record.spec_digest,
+        "kind": SOFTWARE_KIND,
+        "recheck": True,
+    }
+    if charge is not None:
+        binding["charge"] = charge.model_dump(mode="json")
+    approval = await service.ask_provider.approve(
+        site=site,
+        operation_id=operation_id,
+        message=install_wording.check_message(
+            site=site.title, package=package, walltime=walltime, run=runs, plan=plan, charge=charge
+        ),
+        binding=binding,
+        title=title,
+        yes=yes,
+        no=no,
+        plain=False,
+    )
+    if card is not None:
+        approval.meta = {**(approval.meta or {}), job_card.JOB_META: card}
+    service.asks.put(approval.ask_id, approval)
+    return _hold(service, operation_id, state, [approval], note)
+
+
+def approved_hours(
+    service: RelayService, record: OperationRecord, state: dict[str, Any], *, check: bool
+) -> float | None:
+    """Return the most node-hours the person approved for this round's check or build job.
+
+    Only accepted approvals of the operation's job count: a check approval for a
+    check job, and for a build one whose binding names everything JARVIS now
+    finds missing. None when no such approval carries a charge.
+    """
+    missing = state.get("missing_keys")
+    listed = cast(list[object], missing) if isinstance(missing, list) else []
+    wanted = {str(key) for key in listed}
+    most: float | None = None
+    for ask in service.operation_asks(record):
+        if (
+            ask.kind != "approve"
+            or ask.state != "accepted"
+            or ask.binding.get("kind") != SOFTWARE_KIND
+            or ask.binding_digest != canonical_digest(ask.binding)
+            or not approval_covers(ask.binding, record)
+        ):
+            continue
+        if check != bool(ask.binding.get("recheck")):
+            continue
+        build = ask.binding.get(BUILD_KEY)
+        if not check and not (
+            isinstance(build, list) and wanted <= {str(key) for key in cast(list[object], build)}
+        ):
+            continue
+        charge = ask.binding.get("charge")
+        hours = cast(dict[str, Any], charge).get("node_hours") if isinstance(charge, dict) else None
+        if isinstance(hours, int | float) and not isinstance(hours, bool):
+            most = float(hours) if most is None else max(most, float(hours))
+    return most
+
+
+def start_answers(
+    service: RelayService, record: OperationRecord, state: dict[str, Any], *, recheck: bool
+) -> dict[str, Any]:
+    """Return the answers the operation's next install or check job is planned and sent with."""
+    answers: dict[str, Any] = {
+        **install_failures.setting_answers(job_of(record)),
+        **choice_answers(service, record, _offers(state)),
+    }
+    if record.kind == "install":
+        answers[jarvis_submit.KEEP_TIME] = True
+    if recheck:
+        answers[jarvis_submit.RECHECK] = True
+    return answers
+
+
+def binds(answers: dict[str, Any]) -> bool:
+    """Say whether a job sent with ``answers`` is submitted exactly as its approved plan.
+
+    Answers to JARVIS's own questions can change what JARVIS plans at submit,
+    so only answers relay alone sets keep the plan the person saw.
+    """
+    return all(key in jarvis_submit.RELAY_ANSWERS for key in answers)
+
+
+async def plan_job(
+    service: RelayService, site: SiteEntry, record: OperationRecord, answers: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Plan the install or check job JARVIS would submit with ``answers``, submitting nothing."""
+    try:
+        adapter = service.adapter_named(site, record.adapter)
+        job = await service.guard.prepare(
+            site, job_of(record), adapter=adapter, service=record.kind == "serve"
+        )
+        return await adapter.plan_install(job, operation_id=record.operation_id, answers=answers)
+    except Refusal:
+        logger.debug("planning the install of %s refused", record.operation_id, exc_info=True)
+        return None
+
+
 def _build_on_login(report: dict[str, Any]) -> bool:
     """Return whether JARVIS routes a build to the login host (same rule as ``route()``)."""
     placement = report.get("placement")
@@ -496,7 +637,7 @@ def _build_on_login(report: dict[str, Any]) -> bool:
     return not (isinstance(limits, dict) and cast(dict[str, Any], limits).get("defer"))
 
 
-async def _install_charge(
+async def install_charge(
     service: RelayService,
     site: SiteEntry,
     plan: dict[str, Any] | None,
@@ -546,23 +687,8 @@ async def _plan_install(
     """Plan the install or check job before asking approval, so the card shows its real shape."""
     if not recheck and _build_on_login(report):
         return None
-    try:
-        adapter = service.adapter_named(site, record.adapter)
-        job = await service.guard.prepare(
-            site, job_of(record), adapter=adapter, service=record.kind == "serve"
-        )
-        answers: dict[str, Any] = {
-            **install_failures.setting_answers(job_of(record)),
-            **choice_answers(service, record, _offers(state)),
-        }
-        if record.kind == "install":
-            answers[jarvis_submit.KEEP_TIME] = True
-        if recheck:
-            answers[jarvis_submit.RECHECK] = True
-        return await adapter.plan_install(job, operation_id=record.operation_id, answers=answers)
-    except Refusal:
-        logger.debug("planning the install of %s refused", record.operation_id, exc_info=True)
-        return None
+    answers = start_answers(service, record, state, recheck=recheck)
+    return await plan_job(service, site, record, answers)
 
 
 def _update(service: RelayService, operation_id: str, **changes: Any) -> OperationRecord:
@@ -597,18 +723,9 @@ async def start_install(
         job = await service.guard.prepare(
             site, job_of(record), adapter=adapter, service=record.kind == "serve"
         )
-        answers: dict[str, Any] = {
-            **install_failures.setting_answers(job_of(record)),
-            **choice_answers(service, record, _offers(state)),
-        }
-        if record.kind == "install":
-            answers[jarvis_submit.KEEP_TIME] = True
-        if state.get("recheck"):
-            answers[jarvis_submit.RECHECK] = True
+        answers = start_answers(service, record, state, recheck=bool(state.get("recheck")))
         approved_plan = state.get("plan")
-        if isinstance(approved_plan, dict) and not any(
-            key not in jarvis_submit.RELAY_ANSWERS for key in answers
-        ):
+        if isinstance(approved_plan, dict) and binds(answers):
             job = jarvis_plan.bound(job, cast(dict[str, Any], approved_plan))
         handle = await adapter.install(job, operation_id=operation_id, answers=answers)
         if ran_here(handle):

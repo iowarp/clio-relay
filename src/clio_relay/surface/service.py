@@ -85,6 +85,7 @@ from clio_relay.surface import (
     describing,
     exec_plan,
     held_services,
+    install_gate,
     install_op,
     installing,
     interrupted,
@@ -438,7 +439,7 @@ class RelayService:
         """Check, price and record a run, ask what must be asked, and submit if nothing must."""
         site = self.site(site_id)
         spec = await self.prepared_run(site, spec)
-        what = spec.executable or steps_view.label(spec, self.packages.titles(site.id)) or "a job"
+        what = steps_view.what(spec, self.packages.titles(site.id)) or "a job"
         digest, dumped = spec.digest(), spec.model_dump(mode="json")
         return await self.open_operation(
             site, "run", spec, dumped, digest, f"Run {what}", task=task, confirm=confirm
@@ -492,11 +493,7 @@ class RelayService:
             )
         spec = await self.prepared_serve(site, spec)
         ports = ", ".join(port.name for port in spec.ports)
-        what = (
-            spec.job.executable
-            or steps_view.label(spec.job, self.packages.titles(site.id))
-            or "a service"
-        )
+        what = steps_view.what(spec.job, self.packages.titles(site.id)) or "a service"
         return await self.open_operation(
             site,
             "serve",
@@ -780,6 +777,8 @@ class RelayService:
         if lease is None:  # another call is starting it; it moves the record on
             return self.operation(operation_id)
         with lease:
+            if (held := await install_gate.before_start(self, operation_id)) is not None:
+                return held
             with self.operations.locked(operation_id):
                 record = self.operation(operation_id)
                 if record.state != OperationState.AWAITING_INPUT or not installing.pending(record):
