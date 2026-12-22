@@ -31,3 +31,9 @@ journeys run (`tests/e2e/_helpers_package.py`): relay runs JARVIS packages, not
 bare commands. It has nothing to install, so it runs on a site with no scheduler
 too, where JARVIS builds nothing outside an allocation. Its parameters copy a file
 in upper case, write the run's process id to a file, print a line, or wait.
+
+`relay_e2e/relay_e2e/web/pkg.py` is the `relay_e2e.web` service the serve and
+worker link journeys run. It also installs nothing. Its `start` serves a page
+answering a `token` on the `port` parameter, and starts the page again on the
+same port if it exits, until `stop`. Its `progress.py` reports the port as the
+service's `web` endpoint once the page is up.

@@ -3,9 +3,10 @@
 Relay runs a JARVIS package on a site, never a bare command. A journey does what a
 person does the first time: it asks relay to set up JARVIS on the site and says yes,
 copies a small JARVIS repository there with ``files`` (``tests/fixtures/jarvis/relay_e2e``)
-and adds it with ``packages(op="add")``. Its one package, :data:`STEP`, has nothing to
-install, so it runs on any site, scheduler or not. Each parameter says what one run
+and adds it with ``packages(op="add")``. Its packages have nothing to install, so they
+run on any site, scheduler or not. Each parameter of :data:`STEP` says what one run
 does: copy a file in upper case, leave its process id in a file, print a line, or wait.
+:data:`WEB` is a service: a page that answers a token, on the port relay forwards.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from tests.e2e._helpers_local_ssh import FINAL, Called, Seen, answer, tool
 
 STEP = "relay_e2e.step"
 """The package a journey runs, as ``<repo>.<package>``."""
+WEB = "relay_e2e.web"
+"""The package a journey serves: a page that answers its ``token`` on the port ``web``."""
 
 REPOSITORY = Path(__file__).resolve().parents[1] / "fixtures" / "jarvis" / "relay_e2e"
 """The JARVIS repository :data:`STEP` is in, as a person keeps it on their machine."""
@@ -40,6 +43,17 @@ def step_spec(duration: int = 600, **parameters: Any) -> dict[str, Any]:
     return {
         "package": {"name": STEP, "parameters": dict(parameters)},
         "attributes": {"duration": duration},
+    }
+
+
+def web_spec(token: str, duration: int = 1800) -> dict[str, Any]:
+    """A service of :data:`WEB` answering ``token`` on the port relay names ``web``."""
+    return {
+        "job": {
+            "package": {"name": WEB, "parameters": {"token": token}},
+            "attributes": {"duration": duration},
+        },
+        "ports": [{"name": "web", "protocol": "tcp"}],
     }
 
 
@@ -132,11 +146,11 @@ async def add_step(client: Any, site: str, seen: Seen, *, remote_dir: str) -> No
     added = await tool(client, "packages", {"op": "add", "site": site, "path": repo}, seen)
     assert added.refusal is None, added
     listed = cast(list[dict[str, Any]], added.data["packages"])
-    assert STEP in [str(item.get("name")) for item in listed], added
+    assert {STEP, WEB} <= {str(item.get("name")) for item in listed}, added
 
 
 async def make_step(client: Any, site: str, seen: Seen, *, remote_dir: str) -> None:
-    """Set up JARVIS on ``site`` and add :data:`REPOSITORY` there, so :data:`STEP` runs.
+    """Set up JARVIS on ``site`` and add :data:`REPOSITORY`: :data:`STEP` and :data:`WEB`.
 
     ``remote_dir`` is an absolute directory on the site the repository is copied to.
     """
