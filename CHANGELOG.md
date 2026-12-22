@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.0.9 (2026-12-22)
+
+### Changed
+
+- Work on a site is a JARVIS package run. Relay refuses sbatch scripts and bare
+  executables with a sentence saying so. `packages new` adds a package to an
+  existing repository, and `force` replaces only that package.
+- Relay installs clio-jarvis `14b4cc2b`: Gray-Scott prints its completion line,
+  multi-node runs flush through NFS, the VTK OSMesa context is probed, and the
+  scaffold runs a script in the installed environment.
+- A site reports its `python_version`, and an added package is compile-checked
+  against it.
+- A job's charge is priced again after its install stage.
+- `describe` and `site_not_found` say a person adds sites on the Compute page.
+- The `exec` text result says when a command ended past the login-node allowance.
+- Credentials live in the CLIO vault. Tokens are stored securely under
+  `<key>@<service>` keyring names, sign-in states are one set across
+  providers, ALCF Sophia uses its own token identity, and the Argonne
+  host-grant identity is retired. A site's `vault` verb manages its secrets,
+  and a worker's frp link is encrypted.
+- The Compute page is redesigned for clio-schemas 0.9.12. Its choice picker
+  follows the workspace ChoiceOption shape, Test runs off the lock and can be
+  stopped, a Worker site can be saved, and its text is localized.
+
+### Added
+
+- Run-records memory: the `runs_read` tool reads past runs, with a switch to
+  turn it off.
+- `files fetch` stages remote Globus, HTTPS and NDP data directly onto a site.
+- An issuer message stream carries framed request, response and push messages
+  over active relay links.
+
+### Fixed
+
+- A worker site starts again: `clio-relay worker site-serve` no longer fails at
+  import on a cycle between the site shell and the vault.
+- A client older than clio-schemas 0.9.12 can still stop a running Compute test:
+  the fallback step list keeps its Stop button.
+- The Compute choice picker fits the workspace kernel's ChoiceOption shape, so
+  the page is no longer refused by A2UI validation.
+
 ## 2.0.8 (2026-12-13)
 
 ### Changed
