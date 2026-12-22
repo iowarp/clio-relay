@@ -585,15 +585,20 @@
                 "type": "object",
                 "properties": {
                   "label": {
-                    "description": "The text to display for this option.",
-                    "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "The text to display for this option."
                   },
                   "description": {
-                    "description": "Subtext shown under the option label in the dropdown.",
-                    "$ref": "https://a2ui.org/specification/v0_9/common_types.json#/$defs/DynamicString"
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Subtext shown under the option label in the dropdown."
                   },
                   "value": {
                     "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
                     "description": "The stable value associated with this option."
                   }
                 },
