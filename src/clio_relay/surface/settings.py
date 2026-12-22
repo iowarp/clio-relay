@@ -63,9 +63,19 @@ class RelayPaths:
         return self.config_dir / "sites.yaml"
 
     @property
+    def run_records_file(self) -> Path:
+        """Return the path of ``run-records.yaml``."""
+        return self.config_dir / "run-records.yaml"
+
+    @property
     def operations_dir(self) -> Path:
         """Return where operation records live."""
         return self.state_dir / "operations"
+
+    @property
+    def run_records_dir(self) -> Path:
+        """Return where local run-record files live."""
+        return self.state_dir / "run_records"
 
     @property
     def asks_dir(self) -> Path:

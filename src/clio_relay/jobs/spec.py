@@ -462,6 +462,14 @@ class JobSpec(_Spec):
             "yes to the run covers that end, so cancel asks nothing more"
         ),
     )
+    remember: bool = Field(
+        default=True,
+        description=(
+            "Record this run's typed evidence (spec, resources, timings, rate, outcome and "
+            "site profile) when it finishes so future runs can size from it or skip pilots. "
+            "Set false to opt this run out of recording."
+        ),
+    )
 
     @field_validator("environment")
     @classmethod
@@ -503,13 +511,16 @@ class JobSpec(_Spec):
 
     def dump(self) -> dict[str, Any]:
         """Return the JSON form. Empty ``packages``, ``couplings``, ``sizing`` and
-        ``install_settings``, and ``pilot`` false, are left out, so older digests hold."""
+        ``install_settings``, ``pilot`` false, and ``remember`` true are left out, so
+        older digests hold."""
         data = self.model_dump(mode="json")
         for key in ("packages", "couplings", "install_settings", "pilot"):
             if not data.get(key):
                 data.pop(key, None)
         if data.get("sizing") is None:
             data.pop("sizing", None)
+        if data.get("remember") is True:
+            data.pop("remember", None)
         return data
 
     def digest(self) -> str:

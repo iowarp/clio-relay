@@ -157,6 +157,7 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
     statuses = await asyncio.gather(*(site_status(service, entry) for entry in entries))
     config_dir = service.paths.config_dir
     known = await asyncio.to_thread(skills, config_dir)
+    run_records_cfg = service.run_record_settings.effective()
     return {
         "sites": [
             {
@@ -172,6 +173,7 @@ async def relay_report(service: RelayService) -> dict[str, Any]:
         ],
         "adapters": registry.names(),
         "verbs": list(VERBS),
+        "run_records": run_records_cfg.model_dump(mode="json"),
         "credential_location": _credential_location(service),
     }
 
