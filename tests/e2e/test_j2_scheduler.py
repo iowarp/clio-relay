@@ -34,6 +34,7 @@ from tests.e2e._helpers_local_ssh import (
     until_final,
     until_state,
 )
+from tests.e2e._helpers_package import make_step, run_step, step_spec
 from tests.e2e.conftest import RelayHome, fixtures_env, relay_session
 
 SITES = [
@@ -41,9 +42,6 @@ SITES = [
     pytest.param("fx-slurm", "slurm", "slurm", id="slurm"),
     pytest.param("fx-pbs", "pbs", "pbs", id="pbs"),
 ]
-
-_UPPER = 'tr a-z A-Z < "$1" > "$2" && echo "wrote $(wc -c < "$2") bytes"'
-_LONG = 'echo $$ > "$1"; echo started; exec sleep 600'
 
 
 def _fixtures(name: str) -> dict[str, str]:
@@ -67,6 +65,13 @@ async def _site_home(client: Any, site: str, remote_dir: str, seen: Seen) -> str
     home = str(shown.data["stdout"]).strip()
     assert home.startswith("/"), shown
     return f"{home}/{remote_dir}"
+
+
+def _outside(where: str, remote_dir: str) -> str:
+    """The journey's files on the site: a job's inputs and outputs live outside relay's own
+    directory, so beside it, under the site home."""
+    site_home = where.removesuffix(remote_dir).rstrip("/")
+    return f"{site_home}/clio-relay-e2e-out/{where.rsplit('/', 1)[-1]}"
 
 
 async def _scheduler_says(client: Any, site: str, scheduler: str, job_id: str, seen: Seen) -> str:
@@ -108,6 +113,7 @@ async def test_fixture_site_journey(
         described = await tool(client, "describe", {"site": name}, seen)
         assert described.refusal is None, described
         where = await _site_home(client, name, remote_dir, seen)
+        files = _outside(where, remote_dir)
         try:
             # A file goes in.
             upload = await tool(
@@ -117,7 +123,7 @@ async def test_fixture_site_journey(
                     "site": name,
                     "op": "upload",
                     "local_path": str(source),
-                    "path": f"{where}/input.txt",
+                    "path": f"{files}/input.txt",
                 },
                 seen,
             )
@@ -125,15 +131,10 @@ async def test_fixture_site_journey(
             assert upload.data["size"] == len(source.read_bytes()), upload
             assert upload.data["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
 
-            # A job reads it and writes a file.
-            spec = {
-                "executable": "/bin/sh",
-                "arguments": ["-c", _UPPER, "sh", f"{where}/input.txt", f"{where}/result.txt"],
-                "attributes": {"duration": 600},
-            }
-            submitted = await tool(client, "run", {"site": name, "spec": spec, "wait_s": 1}, seen)
-            assert submitted.refusal is None, submitted
-            operation_id = str(submitted.data["operation_id"])
+            # The person's step, a package around their script, reads it and writes a file.
+            await make_step(client, name, seen, remote_dir=where)
+            spec = step_spec(source=f"{files}/input.txt", target=f"{files}/result.txt")
+            operation_id = await run_step(client, name, spec, seen)
             view = await until_final(client, operation_id, seen)
             shown = card(view)
             assert view["state"] == "completed", view
@@ -144,7 +145,7 @@ async def test_fixture_site_journey(
             assert shown["job_id"] == view["native_id"], (shown, view)
             if scheduler != "none":
                 assert scheduler in str(shown.get("scheduler")).lower(), shown
-            assert stdout_text(view).strip() == f"wrote {len(payload)} bytes", view["result"]
+            assert f"wrote {len(payload)} bytes" in stdout_text(view).splitlines(), view["result"]
 
             # The file it wrote comes back.
             back = tmp_path / "result.txt"
@@ -154,7 +155,7 @@ async def test_fixture_site_journey(
                 {
                     "site": name,
                     "op": "download",
-                    "path": f"{where}/result.txt",
+                    "path": f"{files}/result.txt",
                     "local_path": str(back),
                 },
                 seen,
@@ -168,24 +169,16 @@ async def test_fixture_site_journey(
             ran = await tool(
                 client,
                 "exec",
-                {"site": name, "command": ["sh", "-c", f'cat "{where}/result.txt"']},
+                {"site": name, "command": ["sh", "-c", f'cat "{files}/result.txt"']},
                 seen,
             )
             assert ran.data.get("exit_code") == 0, ran
             assert ran.data["stdout"] == payload.upper(), ran
 
             # A long job: site_clean leaves it alone, and cancel stops it.
-            marker = f"{where}/long.pid"
-            long_spec = {
-                "executable": "/bin/sh",
-                "arguments": ["-c", _LONG, "sh", marker],
-                "attributes": {"duration": 900},
-            }
-            started = await tool(
-                client, "run", {"site": name, "spec": long_spec, "wait_s": 1}, seen
-            )
-            assert started.refusal is None, started
-            long_id = str(started.data["operation_id"])
+            marker = f"{files}/long.pid"
+            long_spec = step_spec(duration=900, marker=marker, sleep_s=600)
+            long_id = await run_step(client, name, long_spec, seen)
             running = await until_state(client, long_id, ("running",), seen)
             job_id = str(card(running)["job_id"])
 
@@ -197,7 +190,7 @@ async def test_fixture_site_journey(
             still = await tool(client, "describe", {"job": long_id}, seen)
             assert still.data["state"] == "running", still
             listed = await tool(
-                client, "files_read", {"site": name, "op": "list", "path": where}, seen
+                client, "files_read", {"site": name, "op": "list", "path": files}, seen
             )
             assert "long.pid" in json.dumps(listed.data), listed
 
@@ -241,7 +234,7 @@ async def test_fixture_site_journey(
                 else:
                     assert "job_state = F" in said, said
         finally:
-            await tool(client, "exec", {"site": name, "command": ["rm", "-rf", where]}, seen)
+            await tool(client, "exec", {"site": name, "command": ["rm", "-rf", where, files]}, seen)
 
 
 @pytest.mark.asyncio
@@ -253,16 +246,12 @@ async def test_slurm_relay_restart_adopts_job(tmp_path: Path) -> None:
     remote_dir = run_dir()
     home.add_site("slurm", "ssh", ssh_config(fx, "fx-slurm", remote_dir, scheduler="slurm"))
     seen = Seen()
-    spec = {
-        "executable": "/bin/sh",
-        "arguments": ["-c", "sleep 25; echo outlived relay"],
-        "attributes": {"duration": 600},
-    }
+    spec = step_spec(say="outlived relay", sleep_s=25)
 
     async with relay_session(home) as client:
-        submitted = await tool(client, "run", {"site": "slurm", "spec": spec, "wait_s": 0}, seen)
-        assert submitted.refusal is None, submitted
-        operation_id = str(submitted.data["operation_id"])
+        where = await _site_home(client, "slurm", remote_dir, seen)
+        await make_step(client, "slurm", seen, remote_dir=where)
+        operation_id = await run_step(client, "slurm", spec, seen)
         running = await until_state(client, operation_id, ("queued", "running"), seen)
         job_id = str(card(running)["job_id"])
         assert job_id, running
@@ -276,6 +265,5 @@ async def test_slurm_relay_restart_adopts_job(tmp_path: Path) -> None:
         assert shown["operation_id"] == operation_id, shown
         assert shown["job_id"] == job_id, shown
         assert shown["phase"] == "ended" and shown["outcome"] == "succeeded", shown
-        assert stdout_text(view).strip() == "outlived relay", view["result"]
-        where = await _site_home(client, "slurm", remote_dir, seen)
+        assert "outlived relay" in stdout_text(view), view["result"]
         await tool(client, "exec", {"site": "slurm", "command": ["rm", "-rf", where]}, seen)

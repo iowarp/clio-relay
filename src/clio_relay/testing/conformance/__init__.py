@@ -379,12 +379,16 @@ class AdapterConformance:
 
     @pytest.mark.asyncio
     async def test_open_and_guarded(self, target: ConformanceTarget) -> None:
-        """The guard sits in front of the adapter: an open site runs what the agent
-        asks; a guarded one refuses commands and anything but read-only exec."""
+        """The guard sits in front of the adapter: run takes a JARVIS package on any
+        site, never a bare command; an open site execs what the agent asks and a
+        guarded one only read-only exec."""
         from clio_relay.adapters.hooks import Ask, HookContext
         from clio_relay.guard import Guard
+        from clio_relay.guard.submission import run_refusal
         from clio_relay.jobs.records import RecordStore
+        from clio_relay.jobs.spec import JobSpec
         from clio_relay.sites.models import SiteEntry
+        from clio_relay.testing.packages import PACKAGE_JOB
 
         state = target.state_dir / "guard-state"
         guard = Guard(HookContext(state_dir=state, asks=RecordStore(state / "asks", Ask)))
@@ -396,9 +400,19 @@ class AdapterConformance:
             )
 
         opened, guarded = site("open"), site("guarded")
-        assert (await guard.check_run(opened, target.ok_job)).allowed
+        bare = await guard.check_run(opened, target.ok_job)
+        assert not bare.allowed
+        assert bare.reason == RefusalReason.POLICY_REFUSED
+        assert bare.message == run_refusal(opened.title, target.ok_job.executable)[0]
+        package = JobSpec.model_validate(PACKAGE_JOB)
+        assert (await guard.check_run(opened, package)).allowed
+        if adapter.runs_packages:
+            assert await guard.prepare(opened, package, adapter=adapter) == package
+        else:
+            with pytest.raises(Refusal) as elsewhere:
+                await guard.prepare(opened, package, adapter=adapter)
+            assert elsewhere.value.reason == RefusalReason.ADAPTER_UNAVAILABLE
         assert (await guard.check_exec(opened, ["rm", "-rf", "x"])).allowed
-        assert await guard.prepare(opened, target.ok_job, adapter=adapter) == target.ok_job
         refused = await guard.check_run(guarded, target.ok_job)
         assert not refused.allowed
         assert refused.reason == RefusalReason.POLICY_REFUSED

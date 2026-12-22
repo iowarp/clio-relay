@@ -28,6 +28,8 @@ import httpx
 import pytest
 from fastmcp import Client
 
+from tests.e2e._helpers_local_ssh import Seen
+from tests.e2e._helpers_package import STEP, make_step, web_spec
 from tests.e2e.conftest import RelayHome, call, relay_session
 
 FINAL_STATES = ("completed", "failed", "cancelled")
@@ -37,22 +39,6 @@ FIXTURE_PREFIX = "clio-relay-rework-fx"
 VISITOR_MODULE = "clio_relay.frp_visitor"
 FORWARDER_MODULE = "clio_relay.adapters.ssh.forwarder"
 
-SERVICE_SCRIPT = """
-import http.server, os, sys
-token = sys.argv[1].encode()
-class Page(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(token)))
-        self.end_headers()
-        self.wfile.write(token)
-    def log_message(self, *args):
-        pass
-port = int(os.environ["CLIO_RELAY_PORT_WEB"])
-http.server.ThreadingHTTPServer(("127.0.0.1", port), Page).serve_forever()
-"""
-"""A page that answers its own token; the token in its argv lets ``pgrep -f`` find it."""
-
 
 def new_token(tag: str) -> str:
     """Return a name no other run of the journey shares."""
@@ -60,17 +46,22 @@ def new_token(tag: str) -> str:
 
 
 def service_spec(token: str) -> dict[str, Any]:
-    """A tiny HTTP service on the port relay names ``web``; it answers ``token``."""
-    return {
-        "job": {
-            "executable": "/usr/bin/env",
-            "arguments": ["python3", "-c", SERVICE_SCRIPT, token],
-        },
-        "ports": [{"name": "web", "protocol": "tcp"}],
-    }
+    """The journeys' page, a JARVIS package, on the port relay names ``web``; it answers
+    ``token``, and the token in its command line lets ``pgrep -f`` find it."""
+    return web_spec(token)
 
 
-# --- results ------------------------------------------------------------------------
+async def add_packages(client: Client[Any], site: str, remote_dir: str) -> str:
+    """Set up JARVIS on ``site`` and add the journeys' packages, as a person does first.
+
+    ``remote_dir`` is the journey's directory on the site, under the login's home;
+    returns it as an absolute path.
+    """
+    home = await call(client, "exec", {"site": site, "command": ["sh", "-c", "echo $HOME"]})
+    where = str(home.get("stdout") or "").strip()
+    assert where.startswith("/") and home.get("exit_code") == 0, home
+    await make_step(client, site, Seen(), remote_dir=f"{where}/{remote_dir}")
+    return f"{where}/{remote_dir}"
 
 
 def refusal(shown: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -236,23 +227,63 @@ async def settle(client: Client[Any], started: dict[str, Any]) -> dict[str, Any]
     return started
 
 
+SIGN_IN_RUN: dict[str, Any] = {
+    "package": {
+        "name": STEP,
+        "version": "0",
+        "sha256": "0" * 64,
+        "parameters": {"say": "signed in"},
+    },
+    "attributes": {"duration": 60},
+}
+"""The run that brings the sign-in page: a package pinned as a person pins one.
+
+A run asks for the person's sign-in on its page. One whose package is pinned asks
+before relay lists the site's packages, which needs the sign-in first; it is
+cancelled once the person has signed in, since it only led to the page. When relay
+already knows the site's packages it names the pin to use instead.
+"""
+
+
 async def sign_in(client: Client[Any], site: str) -> None:
-    """Sign in to ``site`` through a small run's ask pages, unless relay already reaches it."""
+    """Sign in to ``site`` on the page a run asks on, unless relay already reaches it."""
+    look = {"site": site, "command": ["hostname"]}
     # exec_read needs no directory on the site, which a fresh run directory lacks.
-    probe = await call(client, "exec_read", {"site": site, "command": ["hostname"]})
+    probe = await call(client, "exec_read", look)
     if reason(probe) != "needs_sign_in":
         accepted(probe, "the first look at the site")
         return
-    spec = {"executable": "/bin/sh", "arguments": ["-c", "echo signed-in"]}
-    started = await settle(client, await call(client, "run", {"site": site, "spec": spec}))
-    accepted(started, "the sign-in run")
+    started = await call(client, "run", {"site": site, "spec": SIGN_IN_RUN, "wait_s": 1})
+    refusal = cast(dict[str, Any], started.get("refusal") or {})
+    data = cast(dict[str, Any], refusal.get("data") or {})
+    candidates = cast(list[dict[str, Any]], data.get("candidates") or [])
+    if reason(started) == "invalid_spec" and candidates:
+        # Relay remembers the site's packages from an earlier session: pin the one it names.
+        pinned = {**SIGN_IN_RUN["package"], **candidates[0]}
+        spec = {**SIGN_IN_RUN, "package": pinned}
+        started = await call(client, "run", {"site": site, "spec": spec, "wait_s": 1})
     operation = operation_of(started)
-    assert operation is not None, started
-    await wait_state(client, operation, FINAL_STATES)
-    accepted(
-        await call(client, "exec_read", {"site": site, "command": ["hostname"]}),
-        "a look after the sign-in",
-    )
+    assert operation is not None and reason(started) == "needs_sign_in", started
+    pages: list[str] = []
+    try:
+        for _ in range(6):
+            asks = [ask for ask in asks_of(started) if ask.get("kind") == "url"]
+            if not asks:
+                break
+            await answer(asks)
+            pages += [await asyncio.to_thread(_page, str(ask["page"])) for ask in asks]
+            probe = await call(client, "exec_read", look)
+            if reason(probe) != "needs_sign_in":
+                break
+            started = await call(client, "run", {"resume": operation, "wait_s": 5})
+    finally:
+        with contextlib.suppress(Exception):
+            await call(client, "run", {"cancel": operation})
+    probe = await call(client, "exec_read", look)
+    if reason(probe) == "needs_sign_in":
+        shown = "\n---\n".join(re.sub(r"<[^>]+>", " ", page)[-1500:] for page in pages)
+        pytest.fail(f"still not signed in to {site}: {probe}\nits sign-in pages:\n{shown}")
+    accepted(probe, "a look after the sign-in")
 
 
 async def serve_ready(

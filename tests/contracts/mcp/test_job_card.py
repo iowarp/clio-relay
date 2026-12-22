@@ -19,11 +19,12 @@ from clio_relay.surface import job_card
 from clio_relay.surface.server import RelayServer, create_server
 from clio_relay.surface.service import RelayService
 from clio_relay.surface.settings import RelayPaths
+from clio_relay.testing.packages import PACKAGE_JOB, package_job
 
 from ..conftest import add_site
 
-ECHO: dict[str, Any] = {"executable": "echo", "arguments": ["hello-relay"]}
-LONG: dict[str, Any] = {"executable": "sleep", "arguments": ["300"]}
+ECHO: dict[str, Any] = PACKAGE_JOB
+LONG: dict[str, Any] = package_job(run_s=300)
 
 
 class Person:
