@@ -153,6 +153,28 @@ def test_the_revision_rises_with_a_change_that_keeps_the_state(relay_paths: Rela
     asyncio.run(scenario())
 
 
+def test_a_job_the_scheduler_never_got_is_not_a_site_job(relay_paths: RelayPaths) -> None:
+    """A declined run keeps its declined card, but the site's job list holds only real jobs."""
+    add_site(relay_paths)
+
+    async def scenario() -> None:
+        service = RelayService(relay_paths)
+        ran = await service.start_run("fx", JobSpec.model_validate(PACKAGE_JOB))
+        held = await service.start_run("fx", JobSpec.model_validate(PACKAGE_JOB), confirm=True)
+        (ask,) = service.outstanding(held)
+        service.answer(ask.ask_id, "decline", {"action": "decline"}, by="test")
+        declined = await service.advance(held.operation_id)
+        assert declined.state.final
+        card = job_card.snapshot(service, declined)
+        assert card is not None and card["outcome"] == "declined"
+        listed = [c["operation_id"] for c in job_card.site_jobs(service, "fx")]
+        assert listed == [ran.operation_id]
+        await service.cancel(ran.operation_id)
+        await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_every_change_to_a_job_announces_its_resource(relay_paths: RelayPaths) -> None:
     """The job's end reaches ``relay://jobs/{op}`` whoever observed it, not only the watcher."""
     add_site(relay_paths, config={"queue_s": 0.2, "run_s": 0.2})

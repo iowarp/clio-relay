@@ -484,6 +484,11 @@ def test_a_build_jarvis_cannot_size_is_stated_not_asked_or_submitted(
         assert data["unmeasured"][0]["package"] == "demo.hello"
         assert "attributes.duration" in error["message"]
         assert site.calls == ["check"]
+        from clio_relay.surface import job_card
+
+        card = job_card.snapshot(service, done)
+        assert card is not None and card["outcome"] == job_card.NOT_SUBMITTED
+        assert job_card.site_jobs(service, "fx") == []
         await service.close()
 
     asyncio.run(scenario())

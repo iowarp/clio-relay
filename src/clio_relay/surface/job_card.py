@@ -22,6 +22,12 @@ so a host keeps the newest one per ``operation_id``. It rides as optional data:
   answer, a cancel. A ``serve`` task's last status carries the card as it was
   then; the job's end, outcome and ``ended_at`` arrive on the resource.
 
+An operation that ended before the scheduler got any job of it (relay refused
+it, the person declined it, or its submit failed) is not a job: its card's
+outcome is ``not_submitted`` (``declined`` when the person declined), with no
+``job_id`` and no ``jobs``, and ``describe(site=...)`` leaves it out. Why it
+ended is in the call's result, in relay's own words.
+
 The text of each message stays the same, so a host that ignores the snapshot
 loses nothing. ``checkpoint`` and ``health`` are typed so a host can wake on a
 change without reading prose: ``checkpoint`` counts the outputs JARVIS recorded
@@ -80,6 +86,8 @@ LISTED_ENDED = 20
 """How many ended jobs of a site ``describe(site=...)`` lists, newest first."""
 JOB_URI = "relay://jobs/{operation_id}"
 """A resource holding one job's newest card; relay announces it updated on each change."""
+NOT_SUBMITTED = "not_submitted"
+"""The outcome of an operation that ended before the scheduler got any job of it."""
 
 
 def job_uri(operation_id: str) -> str:
@@ -114,6 +122,26 @@ def _phase(record: OperationRecord) -> str:
         OperationState.QUEUED: "queued",
         OperationState.RUNNING: "running",
     }.get(record.state, "ended")
+
+
+def never_submitted(record: OperationRecord) -> bool:
+    """Say whether the operation ended before the scheduler got any job of it.
+
+    Such an operation is not a job: relay refused it, the person declined it, or
+    its submit failed, and its call's result says which. Its card's outcome is
+    :data:`NOT_SUBMITTED` (or ``declined``), and a site's job list leaves it out.
+    """
+    return record.state.final and not record.jobs and _job_id(record) is None
+
+
+def _job_id(record: OperationRecord) -> str | None:
+    if record.handle is not None:
+        return record.handle.native_id
+    install = _install_handle_dict(record)
+    if install and install.get("native_id"):
+        return str(install["native_id"])
+    queue = cast(dict[str, Any], (record.result or {}).get("queue") or {})
+    return str(queue["native_id"]) if queue.get("native_id") else None
 
 
 def _outcome(record: OperationRecord) -> str | None:
@@ -165,6 +193,7 @@ def _state(record: OperationRecord, outcome: str | None, *, service: bool) -> st
         "succeeded": "done",
         "failed": "failed",
         "time_limit": "time_limit",
+        NOT_SUBMITTED: "planned",
     }.get(outcome or "", "cancelled")
 
 
@@ -849,9 +878,12 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
     job = _job(record)
     charge = _charge(record)
     phase = _phase(record)
-    outcome = _outcome(record)
-    state = _state(record, outcome, service=record.kind == "serve")
     queue = cast(dict[str, Any], (record.result or {}).get("queue") or {})
+    job_id = _job_id(record)
+    outcome = _outcome(record)
+    if outcome != "declined" and never_submitted(record):
+        outcome = NOT_SUBMITTED
+    state = _state(record, outcome, service=record.kind == "serve")
     began, began_on = started_on(record)
     ended, ended_clock = ended_on(record)
     bound = (record.result or {}).get("bound_ended_at") if record.kind == "serve" else None
@@ -871,16 +903,6 @@ def snapshot(service: RelayService, record: OperationRecord) -> dict[str, Any] |
         else _components(record, job, charge, state, titles)
     )
     software = _attach_software(components, software_by_pkg)
-    install_h = _install_handle_dict(record)
-    job_id = (
-        record.handle.native_id
-        if record.handle
-        else (
-            str(install_h["native_id"])
-            if install_h and install_h.get("native_id")
-            else (str(queue["native_id"]) if queue.get("native_id") else None)
-        )
-    )
     ordered = _in_flow_order(components, couplings)
     nodes, cores, exclusive = _shape(plan, job, charge, ordered)
     card: dict[str, Any] = {
@@ -1059,13 +1081,18 @@ def _command_component(
 
 
 def site_jobs(service: RelayService, site_id: str) -> list[dict[str, Any]]:
-    """Return the site's open jobs and its latest ended ones, newest first."""
+    """Return the site's open jobs and its latest ended ones, newest first.
+
+    An operation that ended before the scheduler got any job of it is not a job,
+    so it is not listed.
+    """
     records = sorted(
         (r for r in service.operations.all() if r.site == site_id),
         key=lambda r: r.created_at,
         reverse=True,
     )
+    ended = [r for r in records if r.state.final and not never_submitted(r)]
     shown = [r for r in records if not r.state.final]
-    shown += [r for r in records if r.state.final][:LISTED_ENDED]
+    shown += ended[:LISTED_ENDED]
     shown.sort(key=lambda r: r.created_at, reverse=True)
     return [card for r in shown if (card := snapshot(service, r)) is not None]

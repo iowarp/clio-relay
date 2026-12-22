@@ -290,6 +290,13 @@ says it in words, and `host` names a compute node. `health.clock` does the same
 for the health's `since`, and relay's own request times in a sentence read "on
 this computer's clock".
 
+An operation that ended before the scheduler got any job of it (relay refused
+it, the person declined it, or its submit failed) is not a job. Its card's
+`outcome` is `not_submitted` (`declined` when the person declined), with no
+`job_id` and no `jobs`, and `describe(site=...)` does not list it, so a host
+draws no failed job and no job row for it. The call's result says why, in
+relay's own words.
+
 An operation can submit several scheduler jobs: JARVIS's check job, then a
 build job, then its own run or service. The card's `job_id` names the one it
 follows now, and `jobs` lists every one it submitted, oldest first, so a check
