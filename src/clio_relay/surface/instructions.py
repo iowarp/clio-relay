@@ -68,6 +68,9 @@ NO_SITES = (
     "No compute sites are configured yet: the person adds one on the Compute page, "
     "and relay names it here."
 )
+ADD_SITE = "Relay's tools cannot add a site; ask the person to add it on the Compute page."
+"""What an agent does about a site relay does not have, said where it learns it is missing."""
+NO_SITES_YET = f"No compute sites are configured yet. {ADD_SITE}"
 MAX_LISTED = 12
 SUMMARY_CHARS = 100
 REFRESH_S = 5.0

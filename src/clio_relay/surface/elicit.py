@@ -27,8 +27,9 @@ from clio_relay.adapters.hooks import (
     ask_detail,
     short_ask,
 )
-from clio_relay.jobs.refusals import Refusal, declined_outcome
+from clio_relay.jobs.refusals import Refusal, RefusalReason, declined_outcome
 from clio_relay.site.graph import SIZED_KEY
+from clio_relay.surface.instructions import ADD_SITE
 
 if TYPE_CHECKING:
     from clio_relay.surface.service import RelayService
@@ -69,11 +70,15 @@ def refusal_result(refusal: Refusal) -> ToolResult:
             structured_content={DECLINED_KEY: outcome},
             is_error=False,
         )
+    wire = refusal.to_dict()
+    if refusal.reason is RefusalReason.SITE_NOT_FOUND:
+        # Relay's own tools cannot fix this one; the agent reads who can.
+        wire["message"] = f"{refusal.message}. {ADD_SITE}"
     return ToolResult(
         content=[
-            mcp_types.TextContent(type="text", text=f"{refusal.reason.value}: {refusal.message}")
+            mcp_types.TextContent(type="text", text=f"{refusal.reason.value}: {wire['message']}")
         ],
-        structured_content={"refusal": refusal.to_dict()},
+        structured_content={"refusal": wire},
         is_error=True,
     )
 
