@@ -767,8 +767,15 @@ class LocalAdapter(BaseAdapter[LocalConfig]):
         snapshot = jarvis_submit.parse_document(
             await self._execution(handle, "artifacts"), jarvis_submit.ARTIFACTS_SCHEMA
         )
-        if snapshot is not None:
-            status.outputs = jarvis_submit.artifact_outputs(snapshot, execution=execution)
+        published = (
+            jarvis_submit.artifact_outputs(snapshot, execution=execution)
+            if snapshot is not None
+            else []
+        )
+        shared = await asyncio.to_thread(jarvis_submit.scan_local_shared_outputs, Path(execution))
+        status.outputs = jarvis_submit.merge_discovered_outputs(
+            published, shared, execution=execution
+        )
         await asyncio.to_thread(self._drop_transient, handle)
         return status
 

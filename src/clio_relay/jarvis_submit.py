@@ -48,11 +48,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import posixpath
 import re
 import shlex
+import stat
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import yaml
@@ -1377,6 +1381,179 @@ def artifact_outputs(snapshot: Mapping[str, Any], *, execution: str) -> list[Out
         if output is not None and output.name not in outputs:
             outputs[output.name] = output
     return sorted(outputs.values(), key=lambda output: output.name)
+
+
+SHARED_OUTPUT_MAX_DEPTH = 4
+SHARED_OUTPUT_MAX_FILES = 256
+_SHARED_OUTPUT_SKIP_TOP = frozenset({"temp"})
+_SHARED_OUTPUT_SCAN_PY = (
+    "import collections, json, os, stat, sys\n"
+    "root = os.path.join(sys.argv[1], 'shared')\n"
+    "max_depth, max_files = int(sys.argv[2]), int(sys.argv[3])\n"
+    "out = []\n"
+    "if os.path.isdir(root):\n"
+    "    q = collections.deque([(root, '', 0)])\n"
+    "    while q and len(out) < max_files:\n"
+    "        dp, rel_dir, depth = q.popleft()\n"
+    "        try:\n"
+    "            names = sorted(os.listdir(dp))\n"
+    "        except OSError:\n"
+    "            continue\n"
+    "        dirs = []\n"
+    "        for name in names:\n"
+    "            if name.startswith('.') or (depth == 0 and name == 'temp'):\n"
+    "                continue\n"
+    "            full = os.path.join(dp, name)\n"
+    "            rel = name if not rel_dir else rel_dir + '/' + name\n"
+    "            try:\n"
+    "                st = os.stat(full)\n"
+    "            except OSError:\n"
+    "                continue\n"
+    "            if stat.S_ISDIR(st.st_mode):\n"
+    "                if depth + 1 < max_depth:\n"
+    "                    dirs.append((full, rel, depth + 1))\n"
+    "            elif stat.S_ISREG(st.st_mode) and not name.endswith('.lock'):\n"
+    "                out.append([rel, st.st_size])\n"
+    "                if len(out) >= max_files:\n"
+    "                    break\n"
+    "        q.extend(dirs)\n"
+    "print(json.dumps(out))\n"
+)
+
+
+def shared_outputs_shell(execution: str) -> str:
+    """POSIX shell snippet that lists regular files written under ``<execution>/shared``."""
+    quoted_exec = shlex.quote(execution)
+    quoted_shared = shlex.quote(posixpath.join(execution, "shared"))
+    quoted_py = shlex.quote(_SHARED_OUTPUT_SCAN_PY)
+    return (
+        f"fresh {quoted_shared}; "
+        'py=$(dirname "$jarvis")/python; '
+        '[ -x "$py" ] || py=$(command -v python3 2>/dev/null '
+        "|| command -v python 2>/dev/null || true); "
+        f'if [ -n "$py" ] && [ -d {quoted_shared} ]; then '
+        f'"$py" -c {quoted_py} {quoted_exec} {SHARED_OUTPUT_MAX_DEPTH} {SHARED_OUTPUT_MAX_FILES} '
+        "2>/dev/null </dev/null; fi"
+    )
+
+
+def scan_local_shared_outputs(execution: Path) -> list[tuple[str, int | None]]:
+    """Breadth-first scan of regular files under ``execution / 'shared'``."""
+    root = execution / "shared"
+    if not root.is_dir():
+        return []
+    found: list[tuple[str, int | None]] = []
+    queue: deque[tuple[Path, str, int]] = deque([(root, "", 0)])
+    while queue and len(found) < SHARED_OUTPUT_MAX_FILES:
+        dirpath, rel_dir, depth = queue.popleft()
+        try:
+            names = sorted(os.listdir(dirpath))
+        except OSError:
+            continue
+        subdirs: list[tuple[Path, str, int]] = []
+        for name in names:
+            if name.startswith(".") or (depth == 0 and name in _SHARED_OUTPUT_SKIP_TOP):
+                continue
+            full = dirpath / name
+            rel = name if not rel_dir else f"{rel_dir}/{name}"
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if depth + 1 < SHARED_OUTPUT_MAX_DEPTH:
+                    subdirs.append((full, rel, depth + 1))
+            elif stat.S_ISREG(st.st_mode) and not name.endswith(".lock"):
+                found.append((rel, int(st.st_size)))
+                if len(found) >= SHARED_OUTPUT_MAX_FILES:
+                    break
+        queue.extend(subdirs)
+    return found
+
+
+def parse_shared_outputs(text: str) -> list[tuple[str, int | None]]:
+    """Parse the JSON ``[[relpath, size], ...]`` payload emitted by :func:`shared_outputs_shell`."""
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith("["):
+            continue
+        try:
+            raw = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(raw, list):
+            continue
+        parsed: list[tuple[str, int | None]] = []
+        for item in raw:
+            if not isinstance(item, list) or not item or not isinstance(item[0], str):
+                continue
+            size = _int(item[1]) if len(item) > 1 else None
+            parsed.append((item[0], size))
+        return parsed
+    return []
+
+
+def _clean_shared_relpath(raw: str) -> str | None:
+    rel = raw.replace("\\", "/").strip("/")
+    if not rel:
+        return None
+    parts = rel.split("/")
+    if parts[0] in _SHARED_OUTPUT_SKIP_TOP:
+        return None
+    if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+        return None
+    if parts[-1].endswith(".lock"):
+        return None
+    return "/".join(parts)
+
+
+def merge_discovered_outputs(
+    published: Sequence[OutputRef],
+    shared_entries: Sequence[tuple[str, int | None]],
+    *,
+    execution: str,
+) -> list[OutputRef]:
+    """Merge explicit JARVIS artifacts with files written under ``<execution>/shared``.
+
+    Explicit JARVIS artifacts always win (preserving their view descriptors and
+    provenance metadata). Files written directly into per-step ``shared/`` dirs
+    by packages that do not emit ``jarvis.artifact.v1`` lines are surfaced with
+    their real paths and sizes so finished-run discovery finds them automatically.
+    """
+    existing = list(published)
+    taken_paths = {output.path for output in existing}
+    taken_names = {output.name for output in existing}
+    pending: list[tuple[str, str, int | None]] = []
+    seen_paths: set[str] = set()
+    for raw_rel, size in shared_entries:
+        if len(pending) >= SHARED_OUTPUT_MAX_FILES:
+            break
+        rel = _clean_shared_relpath(raw_rel)
+        if rel is None:
+            continue
+        path = posixpath.join(execution, "shared", rel)
+        if path in taken_paths or path in seen_paths:
+            continue
+        seen_paths.add(path)
+        pending.append((rel, path, size))
+
+    base_counts: dict[str, int] = {}
+    for rel, _path, _size in pending:
+        base = posixpath.basename(rel)
+        base_counts[base] = base_counts.get(base, 0) + 1
+
+    discovered: list[OutputRef] = []
+    for rel, path, size in pending:
+        base = posixpath.basename(rel)
+        name = base if base_counts.get(base, 0) == 1 and base not in taken_names else rel
+        taken_names.add(name)
+        metadata: dict[str, Any] = {"source": "shared_dir"}
+        if base == "clio-run-result.json":
+            metadata["role"] = "run-result"
+        elif base == "run.log":
+            metadata["role"] = "log"
+        discovered.append(OutputRef(name=name, path=path, size=size, metadata=metadata))
+    return sorted([*existing, *discovered], key=lambda output: output.name)
 
 
 # Refusals
