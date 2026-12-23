@@ -31,6 +31,7 @@ PAGE_ONLY = {
     surfaces.VIEW_SKILL,
     surfaces.VIEW_GRAPH,
     surfaces.STEP_NEXT,
+    surfaces.TOGGLE_SECTION,
 }
 REPLACES = {
     surfaces.SAVE_SITE,
