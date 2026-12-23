@@ -591,7 +591,7 @@ class TabActions(DialogActions):
             write_json_atomic(probes_file(self.service.paths), current)
 
         await asyncio.to_thread(record)
-        info = getattr(result, "info", None)
+        info = result.info
         if result.state == "ready" and info is not None:
             now_iso = datetime.now(UTC).isoformat()
             snapshot = snapshot_from_info(

@@ -61,6 +61,8 @@ class ProbeResult(BaseModel):
     state: ProbeState
     detail: str | None = None
     at: datetime = Field(default_factory=utc_now)
+    info: SiteInfo | None = Field(default=None, exclude=True)
+    """What the site said about itself, for the caller to save; never written."""
 
 
 def sites_for(
@@ -157,8 +159,10 @@ async def probe_site(
     paths: RelayPaths,
 ) -> ProbeResult:
     """Probe one site, trying its connection once."""
-    state, detail, _info = await try_site(entry, paths, once=True)
-    return ProbeResult(site=entry.id, identity=identity, origin=origin, state=state, detail=detail)
+    state, detail, info = await try_site(entry, paths, once=True)
+    return ProbeResult(
+        site=entry.id, identity=identity, origin=origin, state=state, detail=detail, info=info
+    )
 
 
 def probes_file(paths: RelayPaths) -> Path:

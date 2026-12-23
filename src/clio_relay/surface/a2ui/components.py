@@ -170,10 +170,15 @@ class Tree:
         """Add a ``clio.fact-groups.v1`` component."""
         return self.add(component_id, FACT_GROUPS, groups=groups, **props)
 
-    def fact(self, component_id: str, label: str, value: str) -> str:
-        """Add a caption and its value side by side, with no separator between them."""
+    def fact(
+        self, component_id: str, label: str, value: str, *, description: str | None = None
+    ) -> str:
+        """Add a caption and its value side by side, with no separator between them.
+
+        ``description`` is the value's hover tooltip, as on :meth:`text`.
+        """
         caption = self.text(f"{component_id}-k", label, "caption")
-        body = self.text(f"{component_id}-v", value)
+        body = self.text(f"{component_id}-v", value, description=description)
         return self.row(component_id, [caption, body], justify="spaceBetween", align="start")
 
 

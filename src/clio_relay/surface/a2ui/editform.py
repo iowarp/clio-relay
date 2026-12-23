@@ -15,8 +15,10 @@ from clio_relay.surface.a2ui.site_details import (
     ALLOC_OTHER,
     allocation_picker_items,
     allocation_term,
+    last_tested_tooltip,
     protocol_readiness,
     saved_sign_in_summary,
+    sign_in_tested_at,
 )
 from clio_relay.surface.a2ui.surfaces import (
     CANCEL,
@@ -159,6 +161,9 @@ def _edit_dialog_form(
         if view is not None
         else _("Not tested yet")
     )
+    sign_in_tooltip = (
+        last_tested_tooltip(sign_in_tested_at(site, view.facts)) if view is not None else None
+    )
     tabs: list[dict[str, Any]] = []
     for name in _edit_order(site, forms, pending):
         adapter_form = forms.get(name)
@@ -183,7 +188,12 @@ def _edit_dialog_form(
                 [
                     tree.fact(f"{tab_base}-needs", _("Needs"), readiness["needs"]),
                     tree.fact(f"{tab_base}-found", _("Found"), readiness["found"]),
-                    tree.fact(f"{tab_base}-signin", _("Sign-in"), tab_sign_in),
+                    tree.fact(
+                        f"{tab_base}-signin",
+                        _("Sign-in"),
+                        tab_sign_in,
+                        description=sign_in_tooltip if name == site.adapter else None,
+                    ),
                 ],
             ),
         )
@@ -399,7 +409,14 @@ def edit_form(
             snapshot=view.facts,
             identity_state=view.identity,
         )
-        children.append(tree.fact(f"{base}-saved-signin", _("Sign-in"), summary))
+        children.append(
+            tree.fact(
+                f"{base}-saved-signin",
+                _("Sign-in"),
+                summary,
+                description=last_tested_tooltip(sign_in_tested_at(site, view.facts)),
+            )
+        )
     children += form_error(tree, base, errors)
     children += field_rows(
         tree, f"{base}-s", EDIT_FIELDS, f"{path}/site", errors, "site.", path, rich

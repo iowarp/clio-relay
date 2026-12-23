@@ -138,6 +138,22 @@ def format_exact_time(value: str | None) -> str | None:
     return f"{day}, {clock}" if clock else day
 
 
+def last_tested_tooltip(value: str | None) -> str | None:
+    """Return the exact time behind a relative "tested ..." text, as its tooltip."""
+    exact = format_exact_time(value)
+    return _("Last tested {date}", date=exact) if exact else None
+
+
+def sign_in_tested_at(site: SiteEntry, snapshot: dict[str, Any] | None) -> str | None:
+    """Return when Test last checked how ``site`` signs in, as the saved ISO timestamp."""
+    if site.adapter != "ssh":
+        return None
+    snap = snapshot or {}
+    if site.config.get("interactive_sign_in"):
+        return str(snap.get("interactive_sign_in_at") or snap.get("tested_at") or "") or None
+    return str(snap.get("tested_at") or "") or None
+
+
 def allocation_term(scheduler: str | None) -> str:
     """Return the scheduler-specific plain name for an allocation."""
     key = (scheduler or "").strip().lower()
@@ -166,7 +182,7 @@ def allocation_picker_items(
 ) -> tuple[list[dict[str, Any]], str]:
     """Return unified Allocation picker items and helper line for Save, Edit, and Details."""
     term = allocation_term(scheduler)
-    date_text = format_short_date(tested_at)
+    when = format_relative_time(tested_at)
     seen: list[str] = []
     for item in accounts:
         cleaned = item.strip()
@@ -174,8 +190,8 @@ def allocation_picker_items(
             seen.append(cleaned)
     items: list[dict[str, Any]] = []
     found_sub = (
-        _("{term} found by Test on {date}", term=term, date=date_text)
-        if date_text
+        _("{term} found by Test {when}", term=term, when=when)
+        if when
         else _("{term} found by Test", term=term)
     )
     for account in seen:
@@ -203,8 +219,8 @@ def allocation_picker_items(
             "subtitle": _("Type a {term} manually", term=inline_term),
         }
     )
-    if seen and date_text:
-        help_text = _("Found by Test on {date}", date=date_text)
+    if seen and when:
+        help_text = _("Found by Test {when}", when=when)
     elif seen:
         help_text = _("Found by Test")
     else:
@@ -385,7 +401,7 @@ def resource_graph_groups(view: SiteView, snapshot: dict[str, Any] | None) -> di
     snap = snapshot or {}
     facts = as_dict(snap.get("facts"))
     rg = as_dict(facts.get("resource_graph"))
-    date_text = format_short_date(str(snap.get("tested_at") or ""))
+    date_text = format_relative_time(str(snap.get("tested_at") or ""))
     scheduler_raw = str(snap.get("scheduler") or "") or None
     sched_label = scheduler_name(scheduler_raw)
     raw_parts = snap.get("partitions")
@@ -708,6 +724,16 @@ def resource_graph_groups(view: SiteView, snapshot: dict[str, Any] | None) -> di
                 "sourceTone": "warning",
             }
         )
+
+    tested_tip = last_tested_tooltip(str(snap.get("tested_at") or ""))
+    if tested_tip and date_text:
+        dated_sources = {
+            _source_with_date(prefix, date_text)
+            for prefix in (_("Checked on the login node"), _("Asked the scheduler"))
+        }
+        for fact in (*sched_facts, *hw_facts, *io_facts, *access_facts):
+            if fact.get("source") in dated_sources:
+                fact["sourceDescription"] = tested_tip
 
     meta = (
         _("Showing saved facts from {date}", date=date_text)
@@ -1083,11 +1109,9 @@ def saved_sign_in_summary(
     snap = snapshot or {}
     if site.adapter == "ssh":
         interactive = bool(site.config.get("interactive_sign_in"))
-        found_date = format_short_date(
-            str(snap.get("interactive_sign_in_at") or snap.get("tested_at") or "")
-        )
+        found_when = format_relative_time(sign_in_tested_at(site, snap))
         if interactive:
-            when_note = _(" (found by Test on {date})", date=found_date) if found_date else ""
+            when_note = _(" (found by Test {when})", when=found_when) if found_when else ""
             if held_signed_in:
                 return _(
                     "Needs a second factor{when_note}. Signed in, connection held in memory. "
@@ -1099,18 +1123,18 @@ def saved_sign_in_summary(
                 "Test signs you in once and keeps that connection.",
                 when_note=when_note,
             )
-        tested = format_short_date(str(snap.get("tested_at") or ""))
+        tested = format_relative_time(str(snap.get("tested_at") or ""))
         key_note = display_key_path(
             str(snap.get("ssh_key_used") or site.config.get("identity_file") or "")
         )
         if tested and key_note:
             return _(
-                "SSH key authentication with {key} (tested {date}).",
+                "SSH key authentication with {key} (tested {when}).",
                 key=key_note,
-                date=tested,
+                when=tested,
             )
         if tested:
-            return _("Unattended SSH key authentication (tested {date}).", date=tested)
+            return _("Unattended SSH key authentication (tested {when}).", when=tested)
         return _("SSH key authentication (not tested yet).")
 
     if identity_state:
