@@ -11,9 +11,11 @@ from clio_relay.surface.a2ui.forms import FORM_ERROR, Form, valid_map
 from clio_relay.surface.a2ui.i18n import _
 from clio_relay.surface.a2ui.site_details import (
     allocation_term,
-    format_short_date,
+    format_relative_time,
+    last_tested_tooltip,
     resource_graph_groups,
     saved_sign_in_summary,
+    sign_in_tested_at,
     site_skill_summary,
     site_skill_view,
 )
@@ -214,7 +216,9 @@ def site_inspector(
     name = site_label(site)
     snap = as_dict(view.facts)
     scheduler = cast(str | None, snap.get("scheduler"))
-    tested_date = format_short_date(cast(str | None, snap.get("tested_at")))
+    tested_at = cast(str | None, snap.get("tested_at"))
+    tested_when = format_relative_time(tested_at)
+    tested_tooltip = last_tested_tooltip(tested_at)
     account = site.defaults.account or str(site.config.get("account") or "").strip()
     proto_list = list(dict.fromkeys(protocols or [site.adapter, *site.alternatives]))
     proto_summary = ", ".join(protocol_label(p) for p in proto_list)
@@ -224,6 +228,7 @@ def site_inspector(
         snapshot=view.facts,
         identity_state=view.identity,
     )
+    sign_in_tooltip = last_tested_tooltip(sign_in_tested_at(site, view.facts))
 
     # Top bar: site name, protocol badge, status pill, and icon-only Test/Edit/Remove/Close.
     status_key = effective_status_key(view)
@@ -317,7 +322,12 @@ def site_inspector(
             "insp-status-banner-col",
             [
                 tree.text("insp-banner-title", banner_title, "h5"),
-                tree.text("insp-banner-body", banner_body, "body"),
+                tree.text(
+                    "insp-banner-body",
+                    banner_body,
+                    "body",
+                    description=sign_in_tooltip if banner_body == sign_in_text else None,
+                ),
             ],
         ),
     )
@@ -340,7 +350,7 @@ def site_inspector(
     conn_rows: list[str] = [
         conn_head,
         tree.fact("insp-protocol", _("Connection protocol"), proto_summary),
-        tree.fact("insp-signin-fact", _("Sign-in"), sign_in_text),
+        tree.fact("insp-signin-fact", _("Sign-in"), sign_in_text, description=sign_in_tooltip),
     ]
     if site.address:
         conn_rows.append(tree.fact("insp-address", _("Address"), site.address))
@@ -355,9 +365,18 @@ def site_inspector(
     if site_queues:
         conn_rows.append(tree.fact("insp-queues", _("Queues"), ", ".join(site_queues)))
     alloc_value = account or _("None, choose per job")
-    if account and tested_date:
-        alloc_value = _("{account} (Test, {date})", account=account, date=tested_date)
-    conn_rows.append(tree.fact("insp-allocation", _(allocation_term(scheduler)), alloc_value))
+    alloc_tooltip = None
+    if account and tested_when:
+        alloc_value = _("{account} (Test, {when})", account=account, when=tested_when)
+        alloc_tooltip = tested_tooltip
+    conn_rows.append(
+        tree.fact(
+            "insp-allocation",
+            _(allocation_term(scheduler)),
+            alloc_value,
+            description=alloc_tooltip,
+        )
+    )
     conn_rows.append(tree.fact("insp-security", _("Security"), security_name(site.policy)))
     conn_rows.append(tree.fact("insp-spend", _("Spending"), spend_text(site.spend.ask)))
 
@@ -390,14 +409,14 @@ def site_inspector(
     )
 
     queues = [str(q) for q in cast(list[Any], snap.get("queues") or []) if q]
-    if tested_date and queues:
+    if tested_when and queues:
         graph_summary = _(
-            "{n} queues, checked {date}",
+            "{n} queues, checked {when}",
             n=len(queues),
-            date=tested_date,
+            when=tested_when,
         )
-    elif tested_date:
-        graph_summary = _("Saved facts from {date}", date=tested_date)
+    elif tested_when:
+        graph_summary = _("Facts saved {when}", when=tested_when)
     else:
         graph_summary = _("Not measured yet")
     graph_card = tree.card(
@@ -409,7 +428,12 @@ def site_inspector(
                     "insp-graph-info",
                     [
                         tree.text("insp-graph-label", _("Resource graph"), "h5"),
-                        tree.text("insp-graph-sub", graph_summary, "caption"),
+                        tree.text(
+                            "insp-graph-sub",
+                            graph_summary,
+                            "caption",
+                            description=tested_tooltip,
+                        ),
                     ],
                     weight=1,
                 ),
