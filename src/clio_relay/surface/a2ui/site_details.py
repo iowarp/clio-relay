@@ -725,6 +725,16 @@ def resource_graph_groups(view: SiteView, snapshot: dict[str, Any] | None) -> di
             }
         )
 
+    tested_tip = last_tested_tooltip(str(snap.get("tested_at") or ""))
+    if tested_tip and date_text:
+        dated_sources = {
+            _source_with_date(prefix, date_text)
+            for prefix in (_("Checked on the login node"), _("Asked the scheduler"))
+        }
+        for fact in (*sched_facts, *hw_facts, *io_facts, *access_facts):
+            if fact.get("source") in dated_sources:
+                fact["sourceDescription"] = tested_tip
+
     meta = (
         _("Showing saved facts from {date}", date=date_text)
         if date_text
