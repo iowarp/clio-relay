@@ -18,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event, markdown_plain
+from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event
 from clio_relay.surface.a2ui.dialog import (
     ADD,
     DialogInputs,
@@ -104,49 +104,47 @@ def _status_note(view: SiteView, status_key: str) -> str:
     return _(_STATUS.get(status_key, _STATUS["checking"])[2])
 
 
-def _site_facts(tree: Tree, cid: str, merged: MergedSite, details: dict[str, Any]) -> list[str]:
+def _site_facts(tree: Tree, cid: str, merged: MergedSite) -> list[str]:
     """Return a site's connection facts as quiet, spaced captions that explain themselves.
 
-    Each fact is a plain word or two; hovering it says what it is. Queues are left
-    to the site's details.
+    Each fact is plain text, a word or two; its accessibility description is the
+    tooltip that says what it is. Queues are left to the site's details.
     """
     view = merged.primary
     site = view.site
     snap = as_dict(view.facts)
     facts: list[str] = []
     if site.address:
-        facts.append(
-            tree.fact_button(f"{cid}-address", markdown_plain(site.address), _("Address"), details)
-        )
+        facts.append(tree.text(f"{cid}-address", site.address, "caption", description=_("Address")))
     elif site.adapter == "ssh" and site.config.get("ssh_profile"):
         facts.append(
-            tree.fact_button(
+            tree.text(
                 f"{cid}-address",
-                markdown_plain(str(site.config["ssh_profile"])),
-                _("SSH host"),
-                details,
+                str(site.config["ssh_profile"]),
+                "caption",
+                description=_("SSH host"),
             )
         )
     for idx, proto in enumerate(dict.fromkeys(merged.protocols)):
         meaning = PROTOCOLS.get(proto, ("", ""))[1]
         facts.append(
-            tree.fact_button(
+            tree.text(
                 f"{cid}-proto-{idx}",
                 protocol_label(proto),
-                _(meaning) if meaning else protocol_label(proto),
-                details,
+                "caption",
+                description=_(meaning) if meaning else protocol_label(proto),
             )
         )
     if sched := scheduler_name(cast(str | None, snap.get("scheduler"))):
         queued = any(snap.get("queues") or [])
         facts.append(
-            tree.fact_button(
+            tree.text(
                 f"{cid}-scheduler",
                 sched,
-                _("Job scheduler. Its queues are listed in the site's details.")
+                "caption",
+                description=_("Job scheduler. Its queues are listed in the site's details.")
                 if queued
                 else _("Job scheduler"),
-                details,
             )
         )
     tested_raw = cast(str | None, snap.get("tested_at")) or (
@@ -154,11 +152,11 @@ def _site_facts(tree: Tree, cid: str, merged: MergedSite, details: dict[str, Any
     )
     if when := format_relative_time(tested_raw):
         facts.append(
-            tree.fact_button(
+            tree.text(
                 f"{cid}-tested",
                 _("tested {when}", when=when),
-                _("Last tested {date}", date=format_exact_time(tested_raw) or when),
-                details,
+                "caption",
+                description=_("Last tested {date}", date=format_exact_time(tested_raw) or when),
             )
         )
     return facts
@@ -178,30 +176,22 @@ def _site_card(
     status_key = effective_status_key(view)
     status_label, status_icon, _meaning = _STATUS.get(status_key, _STATUS["checking"])
 
-    name = tree.fact_button(
-        f"{cid}-name",
-        f"**{markdown_plain(site_label(site))}**",
-        _("View site details"),
-        details,
-        variant="body",
-    )
-    status = tree.add(
+    name = tree.text(f"{cid}-name", site_label(site), "h3")
+    status = tree.row(
         f"{cid}-status",
-        "Button",
-        child=tree.row(
-            f"{cid}-status-row",
-            [
-                tree.add(f"{cid}-status-icon", "Icon", name=status_icon),
-                tree.text(f"{cid}-status-text", _(status_label), "caption"),
-            ],
-            align="center",
-        ),
-        action=details,
-        variant="borderless",
-        tooltip=_status_note(view, status_key),
+        [
+            tree.icon(f"{cid}-status-icon", status_icon),
+            tree.text(
+                f"{cid}-status-text",
+                _(status_label),
+                "caption",
+                description=_status_note(view, status_key),
+            ),
+        ],
+        align="center",
     )
     left_rows: list[str] = [tree.row(f"{cid}-head", [name, status], align="center")]
-    if facts := _site_facts(tree, cid, merged, details):
+    if facts := _site_facts(tree, cid, merged):
         left_rows.append(tree.row(f"{cid}-facts", facts, align="center"))
     error = state.errors.get(site.id, {}).get(FORM_ERROR)
     if error and not state.dialog.startswith(EDIT_DIALOG):
@@ -283,15 +273,15 @@ def _ssh_hosts_section(
 ) -> list[str]:
     """Return the computers found in the person's SSH settings, all shown or all hidden.
 
-    The heading carries the count and a Show or Hide button; hidden, nothing else
-    of the section stays on the page.
+    The heading carries the count, led by a chevron that shows or hides the section;
+    hidden, nothing else of the section stays on the page.
     """
     folded = SSH_HOSTS_SECTION in state.folded
     count = len(visible) + len(hidden)
     heading = tree.column(
         "ssh-config-head-copy",
         [
-            tree.text("ssh-config-title", f"**{_('Found on this computer')}**"),
+            tree.text("ssh-config-title", _("Found on this computer"), "h3"),
             tree.text(
                 "ssh-config-count",
                 _("1 computer, from your SSH settings")
@@ -302,18 +292,15 @@ def _ssh_hosts_section(
         ],
         weight=1,
     )
-    toggle = tree.button(
+    toggle = tree.icon_button(
         "ssh-config-toggle",
-        _("Show") if folded else _("Hide"),
-        event(TOGGLE_SECTION, {"token": tokens.mint(TOGGLE_SECTION, SSH_HOSTS_SECTION)}),
-        variant="borderless",
-        tooltip=_("Show the computers found in your SSH settings")
+        "chevronRight" if folded else "chevronDown",
+        _("Show the computers found in your SSH settings")
         if folded
         else _("Hide the computers found in your SSH settings"),
+        event(TOGGLE_SECTION, {"token": tokens.mint(TOGGLE_SECTION, SSH_HOSTS_SECTION)}),
     )
-    children = [
-        tree.row("ssh-config-head", [heading, toggle], align="center", justify="spaceBetween")
-    ]
+    children = [tree.row("ssh-config-head", [toggle, heading], align="center")]
     if not folded:
         children.append(
             tree.add(
@@ -368,7 +355,7 @@ def endpoints_surface(
     head_copy = tree.column(
         "page-head-copy",
         [
-            tree.text("page-title", _("Connected sites"), "h4"),
+            tree.text("page-title", _("Connected sites"), "h2"),
             tree.text(
                 "page-lead",
                 _("Clusters and computers where agents can stage packages and run jobs."),

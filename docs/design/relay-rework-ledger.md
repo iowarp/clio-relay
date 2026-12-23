@@ -3636,3 +3636,12 @@ No tests run locally; ruff and pyright only.
   - The actions are labelled: Sign in or Fix configuration, Test, Edit, Details, and a Remove icon with its tooltip.
   - The hosts section has one heading, "Found on this computer", with "{n} computers, from your SSH settings" beneath and a Show or Hide button. Hidden, only the heading stays (`TabState.folded`, toggled by `compute_toggle_section` on `@ssh-hosts`); shown, the table follows with no group header. With no `rowActionLabel` CLIO draws its sortable table (click a column header; an arrow shows the direction), and clicking a row sets the host up. The Protocol column is dropped, since every row is SSH. The Add dialog's Saved tab is unchanged.
 - No tests run locally; ruff and pyright only. The marketplace copy of `instructions.md` follows at the next repin.
+
+### D27: Facts explain themselves as text; the renderer gains tooltips, headings and chevrons
+
+- Coordinator, after D26: don't work around the renderer's gaps; fix them in gact-tui's A2UI renderer, following A2UI's own spec rather than inventing props.
+- A2UI v0.9 gives every component `accessibility.label` and `accessibility.description` (`common_types.json`, `ComponentCommon`); it has no common visual tooltip. The basic catalog's Text variants are h1 to h5, caption and body. The foundation catalog names its disclosure icons `chevronDown`, `chevronUp`, `chevronLeft` and `chevronRight`.
+- gact-tui: Text, Icon and Button show `accessibility.description` in the shared hover tooltip. A Text's h1 to h5 is a real heading on the app's type scale. The icon set has all four chevrons.
+- Relay: this supersedes D26's borderless buttons. A site's facts are caption Texts with an `accessibility.description`; nothing on the row but the actions is clickable, and Details stays its own labelled action. The site name is an h3 under the page's h2, and the status is an icon beside a caption whose description says what it means. The hosts section's heading is an h3 led by a chevron icon button (right when hidden, down when shown), named by its tooltip. The compute catalog's Icon enum gains the chevrons; `Tree.fact_button` and `markdown_plain` are gone, since headings and captions are plain text.
+- Keyboard: a described Text or Icon is not focusable; screen readers get the description as `aria-description`. The actions stay focusable with their tooltips.
+- No tests run locally; ruff and pyright for relay, lint and typecheck for gact-tui. gact-tui merges with a clio-agent pin bump after the live proof.

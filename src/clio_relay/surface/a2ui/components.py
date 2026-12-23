@@ -42,13 +42,6 @@ FACT_GROUPS = "clio.fact-groups.v1"
 
 Component = dict[str, Any]
 
-_MARKDOWN_SPECIALS = str.maketrans({char: "\\" + char for char in "\\`*_[]<>"})
-
-
-def markdown_plain(value: str) -> str:
-    """Return ``value`` escaped so a Text's Markdown shows it as typed (a site name, a host)."""
-    return value.translate(_MARKDOWN_SPECIALS)
-
 
 class Tree:
     """Collects one surface's components. Ids are unique within the tree."""
@@ -70,8 +63,38 @@ class Tree:
         )
         return component_id
 
-    def text(self, component_id: str, text: str | dict[str, Any], variant: str = "body") -> str:
-        return self.add(component_id, "Text", text=text, variant=variant)
+    def text(
+        self,
+        component_id: str,
+        text: str | dict[str, Any],
+        variant: str = "body",
+        *,
+        description: str | None = None,
+    ) -> str:
+        """Add a Text. ``description`` is A2UI's ``accessibility.description``: CLIO shows
+        it as the text's hover tooltip, so a fact can explain itself without being a button.
+        """
+        return self.add(
+            component_id,
+            "Text",
+            text=text,
+            variant=variant,
+            accessibility={"description": description} if description else None,
+        )
+
+    def icon(
+        self,
+        component_id: str,
+        name: str,
+        *,
+        label: str | None = None,
+        description: str | None = None,
+    ) -> str:
+        """Add an Icon; ``label`` names it alone, ``description`` is its hover tooltip."""
+        accessibility = {
+            key: value for key, value in (("label", label), ("description", description)) if value
+        }
+        return self.add(component_id, "Icon", name=name, accessibility=accessibility or None)
 
     def column(self, component_id: str, children: list[str], **props: Any) -> str:
         return self.add(component_id, "Column", children=children, **props)
@@ -103,29 +126,6 @@ class Tree:
             action=action,
             variant=variant,
             tone=tone,
-            tooltip=tooltip,
-        )
-
-    def fact_button(
-        self,
-        component_id: str,
-        text: str,
-        tooltip: str,
-        action: dict[str, Any],
-        variant: str = "caption",
-    ) -> str:
-        """Add a quiet text the person can hover for ``tooltip`` and click for ``action``.
-
-        Only a Button carries a tooltip, so a fact that explains itself is a borderless one.
-        ``text`` is Markdown: pass names and hosts through :func:`markdown_plain`.
-        """
-        label_id = self.text(f"{component_id}-label", text, variant)
-        return self.add(
-            component_id,
-            "Button",
-            child=label_id,
-            action=action,
-            variant="borderless",
             tooltip=tooltip,
         )
 

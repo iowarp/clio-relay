@@ -347,7 +347,7 @@
         },
         {
           "type": "object",
-          "description": "A Basic catalog icon, used inside buttons.",
+          "description": "A Basic catalog icon. Give it accessibility.label when it stands alone, and accessibility.description for a hover tooltip.",
           "properties": {
             "component": {
               "const": "Icon"
@@ -371,6 +371,10 @@
                     "cancel",
                     "check",
                     "checkCircle",
+                    "chevronDown",
+                    "chevronLeft",
+                    "chevronRight",
+                    "chevronUp",
                     "close",
                     "cloud",
                     "computer",

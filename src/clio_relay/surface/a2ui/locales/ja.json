@@ -698,8 +698,6 @@
   "Found on this computer": "このコンピューターで検出",
   "1 computer, from your SSH settings": "SSH 設定から 1 台のコンピューター",
   "{n} computers, from your SSH settings": "SSH 設定から {n} 台のコンピューター",
-  "Show": "表示",
-  "Hide": "非表示",
   "Show the computers found in your SSH settings": "SSH 設定で見つかったコンピューターを表示",
   "Hide the computers found in your SSH settings": "SSH 設定で見つかったコンピューターを非表示",
   "Click a computer to set it up as a site.": "コンピューターをクリックすると、サイトとして設定できます。"

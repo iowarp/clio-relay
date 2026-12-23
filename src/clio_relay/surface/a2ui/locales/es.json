@@ -698,8 +698,6 @@
   "Found on this computer": "Encontrados en este equipo",
   "1 computer, from your SSH settings": "1 equipo, de tu configuración SSH",
   "{n} computers, from your SSH settings": "{n} equipos, de tu configuración SSH",
-  "Show": "Mostrar",
-  "Hide": "Ocultar",
   "Show the computers found in your SSH settings": "Mostrar los equipos encontrados en tu configuración SSH",
   "Hide the computers found in your SSH settings": "Ocultar los equipos encontrados en tu configuración SSH",
   "Click a computer to set it up as a site.": "Haz clic en un equipo para configurarlo como sitio."

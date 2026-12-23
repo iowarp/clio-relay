@@ -698,8 +698,6 @@
   "Found on this computer": "Βρέθηκαν σε αυτόν τον υπολογιστή",
   "1 computer, from your SSH settings": "1 υπολογιστής, από τις ρυθμίσεις SSH σας",
   "{n} computers, from your SSH settings": "{n} υπολογιστές, από τις ρυθμίσεις SSH σας",
-  "Show": "Εμφάνιση",
-  "Hide": "Απόκρυψη",
   "Show the computers found in your SSH settings": "Εμφάνιση των υπολογιστών που βρέθηκαν στις ρυθμίσεις SSH σας",
   "Hide the computers found in your SSH settings": "Απόκρυψη των υπολογιστών που βρέθηκαν στις ρυθμίσεις SSH σας",
   "Click a computer to set it up as a site.": "Κάντε κλικ σε έναν υπολογιστή για να τον ρυθμίσετε ως τοποθεσία."
