@@ -33,6 +33,7 @@ TITLES = {
     surfaces.VIEW_GRAPH: "View a site's resource graph",
     surfaces.STEP_NEXT: "Advance to the next step in the add-site dialog",
     surfaces.TEST_ANSWER: "Submit an inline sign-in answer during site test",
+    surfaces.TOGGLE_SECTION: "Show or hide a section of the Compute page",
 }
 
 
@@ -83,4 +84,5 @@ ANNOTATIONS = {
     surfaces.VIEW_GRAPH: PAGE_ONLY,
     surfaces.STEP_NEXT: PAGE_ONLY,
     surfaces.TEST_ANSWER: ADDS,
+    surfaces.TOGGLE_SECTION: PAGE_ONLY,
 }

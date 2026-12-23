@@ -1,11 +1,13 @@
 """The Compute page, for a client that renders relay's catalog (RL32).
 
 Shows connected sites as compact card rows (one row per computer, merging
-protocols that reach the same host) with uniform icon-only Test, Edit, Remove
-and Details buttons. Clicking a site opens its Site details in a right-side
+protocols that reach the same host). A row leads with the site's name; its
+connection facts follow as quiet captions that explain themselves on hover, and
+its actions are labelled. Clicking a site opens its Site details in a right-side
 inspector beside the list, with separate Site skill and Resource graph rows
-opening dedicated pop-ups. Below the list, hosts from ``~/.ssh/config`` not yet
-added appear with a Set up action.
+opening dedicated pop-ups. Below the list, the computers found in the person's
+SSH settings and not yet added sit in a sortable table, under one heading that
+shows or hides the whole section.
 
 A client that renders only the Basic catalog gets the cards of
 :mod:`clio_relay.surface.a2ui.cards` instead.
@@ -16,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event
+from clio_relay.surface.a2ui.components import PICKER, Tree, bound, event, markdown_plain
 from clio_relay.surface.a2ui.dialog import (
     ADD,
     DialogInputs,
@@ -28,10 +30,11 @@ from clio_relay.surface.a2ui.dialog import (
 from clio_relay.surface.a2ui.dialog_saved import ssh_config_picker
 from clio_relay.surface.a2ui.forms import FORM_ERROR, Form
 from clio_relay.surface.a2ui.i18n import _
-from clio_relay.surface.a2ui.newsite import SAVED_HOST
+from clio_relay.surface.a2ui.newsite import SAVED_HOST, SavedItem
 from clio_relay.surface.a2ui.site_details import (
     MergedSite,
-    format_short_date,
+    format_exact_time,
+    format_relative_time,
     hidden_hosts_note,
     merge_host_views,
     split_ssh_hosts,
@@ -57,10 +60,13 @@ from clio_relay.surface.a2ui.surfaces import (
     HOST_SIGN_IN,
     OPEN_DIALOG,
     PROBE_SITE,
+    PROTOCOLS,
     REMOVE_DIALOG,
     REMOVE_SITE,
     SIGN_IN_DIALOG,
     SKILL_DIALOG,
+    SSH_HOSTS_SECTION,
+    TOGGLE_SECTION,
     VIEW_SITE,
     SiteView,
     TabState,
@@ -76,61 +82,86 @@ from clio_relay.surface.a2ui.surfaces import (
 from clio_relay.surface.a2ui.tokens import ActionTokens
 from clio_relay.surface.a2ui.values import as_dict
 
-# Names from clio-workspace/v1's Icon enum.
-_PROTOCOL_ICON = {
-    "ssh": "terminal",
-    "worker": "memory",
-    "tapis": "hub",
-    "globus": "public",
-    "iri": "dns",
-    "sky": "cloud",
-    "local": "computer",
-}
+# Each status: its words, its icon from clio-workspace/v1's Icon enum, and what it means.
 _STATUS = {
-    "ready": ("Ready", "check"),
-    "not_tested": ("Not tested", "info"),
-    "needs_sign_in": ("Sign-in needed", "warning"),
-    "unavailable": ("Unavailable", "error"),
-    "reconnecting": ("Reconnecting", "refresh"),
-    "checking": ("Checking", "refresh"),
+    "ready": ("Ready", "check", "The last test reached this site."),
+    "not_tested": ("Not tested", "info", "Not tested yet. Test it to check the connection."),
+    "needs_sign_in": ("Sign-in needed", "warning", "Sign in to use this site."),
+    "unavailable": ("Unavailable", "error", "The last test could not reach this site."),
+    "reconnecting": ("Reconnecting", "refresh", "Relay is reconnecting to this site."),
+    "checking": ("Checking", "refresh", "Relay is checking this site."),
 }
 
 
-def _site_summary_line(merged: MergedSite) -> str:
-    """Return one concise summary line for a site card: address, scheduler/queues, tested date."""
+def _status_note(view: SiteView, status_key: str) -> str:
+    """Return what the site's status means, from its own detail when it has one."""
+    if note := last_known_note(view):
+        return note
+    if status_key == "needs_sign_in" and view.status.get("provider"):
+        return _("Needs your {provider} sign-in", provider=str(view.status["provider"]))
+    if status_key != "ready" and view.status.get("detail"):
+        return str(view.status["detail"])
+    return _(_STATUS.get(status_key, _STATUS["checking"])[2])
+
+
+def _site_facts(tree: Tree, cid: str, merged: MergedSite, details: dict[str, Any]) -> list[str]:
+    """Return a site's connection facts as quiet, spaced captions that explain themselves.
+
+    Each fact is a plain word or two; hovering it says what it is. Queues are left
+    to the site's details.
+    """
     view = merged.primary
     site = view.site
     snap = as_dict(view.facts)
-    parts: list[str] = []
+    facts: list[str] = []
     if site.address:
-        parts.append(site.address)
+        facts.append(
+            tree.fact_button(f"{cid}-address", markdown_plain(site.address), _("Address"), details)
+        )
     elif site.adapter == "ssh" and site.config.get("ssh_profile"):
-        parts.append(str(site.config["ssh_profile"]))
-    sched = scheduler_name(cast(str | None, snap.get("scheduler")))
-    queues = [str(q) for q in cast(list[Any], snap.get("queues") or []) if q]
-    if sched and queues:
-        if len(queues) <= 3:
-            parts.append(f"{sched} ({', '.join(queues)})")
-        else:
-            parts.append(_("{sched} ({n} queues)", sched=sched, n=len(queues)))
-    elif sched:
-        parts.append(sched)
-    elif queues:
-        parts.append(_("{n} queues", n=len(queues)))
-    state_key = str(view.status.get("state") or "")
-    if note := last_known_note(view):
-        parts.append(note)
-    elif state_key == "needs_sign_in" and view.status.get("provider"):
-        parts.append(_("Needs your {provider} sign-in", provider=str(view.status["provider"])))
-    elif state_key != "ready" and view.status.get("detail"):
-        parts.append(str(view.status["detail"]))
+        facts.append(
+            tree.fact_button(
+                f"{cid}-address",
+                markdown_plain(str(site.config["ssh_profile"])),
+                _("SSH host"),
+                details,
+            )
+        )
+    for idx, proto in enumerate(dict.fromkeys(merged.protocols)):
+        meaning = PROTOCOLS.get(proto, ("", ""))[1]
+        facts.append(
+            tree.fact_button(
+                f"{cid}-proto-{idx}",
+                protocol_label(proto),
+                _(meaning) if meaning else protocol_label(proto),
+                details,
+            )
+        )
+    if sched := scheduler_name(cast(str | None, snap.get("scheduler"))):
+        queued = any(snap.get("queues") or [])
+        facts.append(
+            tree.fact_button(
+                f"{cid}-scheduler",
+                sched,
+                _("Job scheduler. Its queues are listed in the site's details.")
+                if queued
+                else _("Job scheduler"),
+                details,
+            )
+        )
     tested_raw = cast(str | None, snap.get("tested_at")) or (
         cast(str | None, view.probe.get("at")) if view.probe else None
     )
-    tested_date = format_short_date(tested_raw)
-    if tested_date:
-        parts.append(_("tested {date}", date=tested_date))
-    return ", ".join(parts)
+    if when := format_relative_time(tested_raw):
+        facts.append(
+            tree.fact_button(
+                f"{cid}-tested",
+                _("tested {when}", when=when),
+                _("Last tested {date}", date=format_exact_time(tested_raw) or when),
+                details,
+            )
+        )
+    return facts
 
 
 def _site_card(
@@ -139,27 +170,39 @@ def _site_card(
     state: TabState,
     tokens: ActionTokens,
 ) -> str:
-    """Render one computer as a v5 site card row with uniform icon-only actions."""
+    """Render one computer as a card: its name first, then quiet facts, then labelled actions."""
     view = merged.primary
     site = view.site
     cid = f"site-card-{site.id}"
+    details = event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)})
     status_key = effective_status_key(view)
-    status_label, status_icon = _STATUS.get(status_key, ("Checking", "refresh"))
+    status_label, status_icon, _meaning = _STATUS.get(status_key, _STATUS["checking"])
 
-    title_items: list[str] = [tree.text(f"{cid}-name", site_label(site), "h5")]
-    for idx, proto in enumerate(dict.fromkeys(merged.protocols)):
-        title_items.append(
-            tree.icon_label(
-                f"{cid}-proto-{idx}",
-                _PROTOCOL_ICON.get(proto, "hub"),
-                protocol_label(proto),
-            )
-        )
-    title_items.append(tree.icon_label(f"{cid}-status", status_icon, _(status_label)))
-    left_rows: list[str] = [tree.row(f"{cid}-head", title_items, align="center")]
-    summary = _site_summary_line(merged)
-    if summary:
-        left_rows.append(tree.text(f"{cid}-summary", summary, "caption"))
+    name = tree.fact_button(
+        f"{cid}-name",
+        f"**{markdown_plain(site_label(site))}**",
+        _("View site details"),
+        details,
+        variant="body",
+    )
+    status = tree.add(
+        f"{cid}-status",
+        "Button",
+        child=tree.row(
+            f"{cid}-status-row",
+            [
+                tree.add(f"{cid}-status-icon", "Icon", name=status_icon),
+                tree.text(f"{cid}-status-text", _(status_label), "caption"),
+            ],
+            align="center",
+        ),
+        action=details,
+        variant="borderless",
+        tooltip=_status_note(view, status_key),
+    )
+    left_rows: list[str] = [tree.row(f"{cid}-head", [name, status], align="center")]
+    if facts := _site_facts(tree, cid, merged, details):
+        left_rows.append(tree.row(f"{cid}-facts", facts, align="center"))
     error = state.errors.get(site.id, {}).get(FORM_ERROR)
     if error and not state.dialog.startswith(EDIT_DIALOG):
         left_rows.append(tree.text(f"{cid}-error", error, "caption"))
@@ -168,11 +211,11 @@ def _site_card(
     actions: list[str] = []
     if is_config_error(view):
         actions.append(
-            tree.icon_button(
+            tree.button(
                 f"{cid}-fix",
-                "settings",
                 _("Fix configuration"),
                 event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                variant="default",
                 tooltip=_("Fix configuration"),
             )
         )
@@ -183,32 +226,35 @@ def _site_card(
             else event(CONNECT_SITE, {"token": tokens.mint(CONNECT_SITE, site.id)})
         )
         actions.append(
-            tree.icon_button(
-                f"{cid}-signin",
-                "key",
-                _("Sign in"),
-                sign_action,
-                tooltip=_("Sign in"),
+            tree.button(
+                f"{cid}-signin", _("Sign in"), sign_action, variant="default", tooltip=_("Sign in")
             )
         )
     actions.extend(
         [
-            tree.icon_button(
+            tree.button(
                 f"{cid}-test",
-                "play",
-                _("Test connection"),
+                _("Test"),
                 event(
                     PROBE_SITE,
                     {"token": tokens.mint(PROBE_SITE, site.id)} | reach_declaration(site.id),
                 ),
+                variant="borderless",
                 tooltip=_("Test connection"),
             ),
-            tree.icon_button(
+            tree.button(
                 f"{cid}-edit",
-                "edit",
-                _("Edit site"),
+                _("Edit"),
                 event(EDIT_SITE, {"token": tokens.mint(EDIT_SITE, site.id)}),
+                variant="borderless",
                 tooltip=_("Edit site"),
+            ),
+            tree.button(
+                f"{cid}-view",
+                _("Details"),
+                details,
+                variant="borderless",
+                tooltip=_("View site details"),
             ),
             tree.icon_button(
                 f"{cid}-remove",
@@ -218,13 +264,6 @@ def _site_card(
                 tooltip=_("Remove site"),
                 tone="destructive",
             ),
-            tree.icon_button(
-                f"{cid}-view",
-                "arrowForward",
-                _("View site details"),
-                event(VIEW_SITE, {"token": tokens.mint(VIEW_SITE, site.id)}),
-                tooltip=_("View site details"),
-            ),
         ]
     )
     right = tree.row(f"{cid}-actions", actions, align="center")
@@ -232,6 +271,68 @@ def _site_card(
         cid,
         tree.row(f"{cid}-row", [left, right], justify="spaceBetween", align="center"),
     )
+
+
+def _ssh_hosts_section(
+    tree: Tree,
+    state: TabState,
+    tokens: ActionTokens,
+    found: DialogInputs,
+    visible: list[SavedItem],
+    hidden: list[str],
+) -> list[str]:
+    """Return the computers found in the person's SSH settings, all shown or all hidden.
+
+    The heading carries the count and a Show or Hide button; hidden, nothing else
+    of the section stays on the page.
+    """
+    folded = SSH_HOSTS_SECTION in state.folded
+    count = len(visible) + len(hidden)
+    heading = tree.column(
+        "ssh-config-head-copy",
+        [
+            tree.text("ssh-config-title", f"**{_('Found on this computer')}**"),
+            tree.text(
+                "ssh-config-count",
+                _("1 computer, from your SSH settings")
+                if count == 1
+                else _("{n} computers, from your SSH settings", n=count),
+                "caption",
+            ),
+        ],
+        weight=1,
+    )
+    toggle = tree.button(
+        "ssh-config-toggle",
+        _("Show") if folded else _("Hide"),
+        event(TOGGLE_SECTION, {"token": tokens.mint(TOGGLE_SECTION, SSH_HOSTS_SECTION)}),
+        variant="borderless",
+        tooltip=_("Show the computers found in your SSH settings")
+        if folded
+        else _("Hide the computers found in your SSH settings"),
+    )
+    children = [
+        tree.row("ssh-config-head", [heading, toggle], align="center", justify="spaceBetween")
+    ]
+    if not folded:
+        children.append(
+            tree.add(
+                "ssh-config-hosts",
+                PICKER,
+                label=_("Click a computer to set it up as a site."),
+                value=bound("/sshConfig"),
+                onPick=event(
+                    OPEN_DIALOG,
+                    {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT), "value": bound("/sshConfig")},
+                ),
+                **ssh_config_picker(
+                    visible,
+                    rich=found.rich,
+                    hidden_note=hidden_hosts_note(hidden),
+                ),
+            )
+        )
+    return children
 
 
 def _open_view(views: list[SiteView], state: TabState, prefix: str) -> SiteView | None:
@@ -287,7 +388,7 @@ def endpoints_surface(
                 "endpoints-empty",
                 tree.text(
                     "endpoints-empty-text",
-                    _("No sites yet. Add a site or set up a host from ~/.ssh/config below."),
+                    _("No sites yet. Add a site, or set up one of the computers listed below."),
                     "caption",
                 ),
             )
@@ -303,22 +404,8 @@ def endpoints_surface(
     visible_ssh, hidden_ssh = split_ssh_hosts(raw_ssh_config)
     if visible_ssh or hidden_ssh:
         list_children.append(tree.divider("ssh-config-divider"))
-        list_children.append(
-            tree.add(
-                "ssh-config-hosts",
-                PICKER,
-                label=_("From ~/.ssh/config"),
-                value=bound("/sshConfig"),
-                onPick=event(
-                    OPEN_DIALOG,
-                    {"token": tokens.mint(OPEN_DIALOG, ADD_SUBJECT), "value": bound("/sshConfig")},
-                ),
-                **ssh_config_picker(
-                    visible_ssh,
-                    rich=found.rich,
-                    hidden_note=hidden_hosts_note(hidden_ssh),
-                ),
-            )
+        list_children.extend(
+            _ssh_hosts_section(tree, state, tokens, found, visible_ssh, hidden_ssh)
         )
         data["sshConfig"] = ""
 

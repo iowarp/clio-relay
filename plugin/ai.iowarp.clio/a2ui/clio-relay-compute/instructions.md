@@ -5,19 +5,25 @@ part of the Basic catalog it uses (`Text`, `Row`, `Column`, `Card`, `Tabs`,
 `Divider`, `Button`, `Icon`, `TextField`, `CheckBox` and `ChoicePicker`, each
 as CLIO draws it) and six of CLIO's own components:
 
-- `clio.choice-table.v1`, the sites list. One row per computer (merging entries
-  that reach the same host across protocols), with column headers (Site,
-  Protocol, Security, Spending, Status), inline pickers, and equal-size icon
-  row actions with tooltips (`rowActionsStyle: "icons"`). Removing a site opens
-  a confirmation pop-up dialog rather than an inline row.
+- `clio.choice-table.v1`, a table of choices with column headers, inline
+  pickers and row actions. The sites list itself is drawn with Basic
+  components: one card per computer (merging entries that reach the same host
+  across protocols), its name first, then its connection facts as quiet
+  captions that explain themselves on hover (address, protocols, scheduler and
+  "tested 1 hour ago", with the exact time in the tooltip), then labelled Test,
+  Edit and Details actions and a Remove icon with a tooltip. Removing a site
+  opens a confirmation pop-up dialog rather than an inline row.
 - `clio.dialog.v1`, a dialog frame. Used for Add site (4-step wizard: Computer,
   Connection protocol, Test, Save), Edit site (saved state only, real protocol
   switching), Remove confirmation (`alert: true`, destructive confirm), Site
   details, Site skill pop-up, Resource graph pop-up, and Sign in.
 - `clio.picker.v1`, a searchable list, a compact select (with option subtexts
   and checkmarks), or a sortable table. Used for the collapsed Facility catalog
-  on Add site step 1, the unified Allocation picker, and `From ~/.ssh/config`
-  hosts below the connected sites list.
+  on Add site step 1, the unified Allocation picker, and the "Found on this
+  computer" section below the connected sites list: the computers in the
+  person's SSH settings that are not sites yet, in a table sorted by clicking
+  a column header, under one heading whose Show or Hide button shows or hides
+  the whole section.
 - `clio.step-list.v1`, ordered numbered steps for a live connection test, with
   inline host-key trust and authentication prompts (verbatim SSH prompt with
   answer box, or browser sign-in button) and an icon-only Stop button.

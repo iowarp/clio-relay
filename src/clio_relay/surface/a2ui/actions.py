@@ -63,6 +63,7 @@ from clio_relay.surface.a2ui.surfaces import (
     SIGN_IN_PATH,
     SITES_SURFACE,
     SKILL_DIALOG,
+    SSH_HOSTS_SECTION,
     TabState,
     defaults_state,
     protocol_name,
@@ -140,6 +141,7 @@ class TabActions(DialogActions):
             surfaces.VIEW_SKILL: self.view_skill,
             surfaces.VIEW_GRAPH: self.view_graph,
             surfaces.UNDO: self.undo,
+            surfaces.TOGGLE_SECTION: self.toggle_section,
         }
 
     def _reaching(self) -> dict[str, Callable[[str, dict[str, Any]], Awaitable[Handler]]]:
@@ -480,6 +482,16 @@ class TabActions(DialogActions):
             if callable(cancel_sign_in):
                 await cancel_sign_in(ask_id)
         return Outcome(ok=True)
+
+    async def toggle_section(self, section: str, _values: dict[str, Any]) -> Outcome:
+        """Fold a page section away whole, or open it again."""
+        if section != SSH_HOSTS_SECTION:
+            return Outcome(ok=False)
+        if section in self.state.folded:
+            self.state.folded.discard(section)
+        else:
+            self.state.folded.add(section)
+        return Outcome(ok=True, resend={SITES_SURFACE: ("/sshConfig",)})
 
     async def view_site(self, site_id: str, _values: dict[str, Any]) -> Outcome:
         if self._site(site_id) is None:
