@@ -57,6 +57,7 @@ VIEW_SKILL = "compute_view_skill"
 VIEW_GRAPH = "compute_view_graph"
 STEP_NEXT = "compute_step_next"
 TEST_ANSWER = "compute_test_answer"
+TOGGLE_SECTION = "compute_toggle_section"
 ACTIONS = (
     OPEN_ADD,
     ADD_SITE,
@@ -84,6 +85,7 @@ ACTIONS = (
     VIEW_GRAPH,
     STEP_NEXT,
     TEST_ANSWER,
+    TOGGLE_SECTION,
 )
 REACHES = "compute_reaches"
 """The page's read-only tool that says where a button's test or probe connects."""
@@ -103,6 +105,8 @@ ADD_SUBJECT = "@add"
 DEFAULTS_SUBJECT = "@defaults"
 UNDO_SUBJECT = "@undo"
 DIALOG_SUBJECT = "@dialog"
+SSH_HOSTS_SECTION = "@ssh-hosts"
+"""The page's section of computers found in the person's SSH settings; it can be folded."""
 
 # The page's dialogs: which one is open is TabState.dialog.
 ADD_DIALOG = "add"
@@ -340,6 +344,8 @@ class TabState:
     """What the last toast's Undo reverses: an added id, or a removed entry."""
     removed: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     """Endpoints the person removed, newest first: ``{"entry": ..., "at": ...}``."""
+    folded: set[str] = field(default_factory=set[str])
+    """Page sections the person folded away, such as :data:`SSH_HOSTS_SECTION`."""
 
     def default(self, column: str) -> str:
         """Return the protocol, security or spend setting a new endpoint starts with."""
@@ -362,6 +368,7 @@ class TabState:
             "add": _scrub_add_secrets(self.add),
             "undo": self.undo,
             "removed": self.removed,
+            "folded": sorted(self.folded),
         }
 
     @classmethod
@@ -407,6 +414,7 @@ class TabState:
             ][:REMOVED_KEPT]
             if isinstance(raw.get("removed"), list)
             else [],
+            folded=names("folded"),
         )
 
     def forget(self, site_id: str) -> None:

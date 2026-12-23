@@ -47,21 +47,29 @@ _MONTHS_BY_LOCALE: dict[str, tuple[str, ...]] = {
 _DEFAULT_KEY_NAMES = ("id_ed25519", "id_ecdsa", "id_rsa", "id_dsa")
 
 
-def format_short_date(value: str | None) -> str | None:
-    """Format an ISO date or timestamp in the active locale (e.g. ``Dec 18``, ``18 Δεκ``)."""
+def _parse_moment(value: str | None) -> tuple[datetime, bool] | None:
+    """Read an ISO date or timestamp; the flag says whether it carries a time of day."""
     if not value:
         return None
     text = value.strip()
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        if len(text) >= 10:
-            try:
-                moment = datetime.fromisoformat(text[:10])
-            except ValueError:
-                return None
-        else:
+        if len(text) < 10:
             return None
+        try:
+            return datetime.fromisoformat(text[:10]), False
+        except ValueError:
+            return None
+    return moment, len(text) > 10
+
+
+def format_short_date(value: str | None) -> str | None:
+    """Format an ISO date or timestamp in the active locale (e.g. ``Dec 18``, ``18 Δεκ``)."""
+    parsed = _parse_moment(value)
+    if parsed is None:
+        return None
+    moment = parsed[0]
     lang = current_locale()
     if lang == "ja":
         return f"{moment.month}月{moment.day}日"
@@ -70,6 +78,64 @@ def format_short_date(value: str | None) -> str | None:
     if lang in ("es", "el"):
         return f"{moment.day} {month}"
     return f"{month} {moment.day}"
+
+
+def format_relative_time(value: str | None, now: datetime | None = None) -> str | None:
+    """Say how long ago an ISO date or timestamp was, in the active locale ("1 hour ago").
+
+    A bare date counts in days. Anything a month old or more reads as its short date.
+    """
+    parsed = _parse_moment(value)
+    if parsed is None:
+        return None
+    moment, has_time = parsed
+    current = now or datetime.now(UTC)
+    if not has_time:
+        days = (current.date() - moment.date()).days
+    else:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        seconds = max(0, int((current - moment).total_seconds()))
+        if seconds < 60:
+            return _("just now")
+        if seconds < 3600:
+            minutes = seconds // 60
+            return _("1 minute ago") if minutes == 1 else _("{n} minutes ago", n=minutes)
+        if seconds < 86400:
+            hours = seconds // 3600
+            return _("1 hour ago") if hours == 1 else _("{n} hours ago", n=hours)
+        days = seconds // 86400
+    if days <= 0:
+        return _("today")
+    if days == 1:
+        return _("yesterday")
+    if days < 30:
+        return _("{n} days ago", n=days)
+    return format_short_date(value)
+
+
+def format_exact_time(value: str | None) -> str | None:
+    """Format an ISO date or timestamp in full, in this computer's time zone and the locale."""
+    parsed = _parse_moment(value)
+    if parsed is None:
+        return None
+    moment, has_time = parsed
+    if has_time:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        moment = moment.astimezone()
+    clock = f"{moment.hour:02d}:{moment.minute:02d}" if has_time else ""
+    lang = current_locale()
+    if lang == "ja":
+        day = f"{moment.year}年{moment.month}月{moment.day}日"
+        return f"{day} {clock}" if clock else day
+    months = _MONTHS_BY_LOCALE.get(lang, _MONTHS_BY_LOCALE["en"])
+    month = months[moment.month - 1]
+    if lang in ("es", "el"):
+        day = f"{moment.day} {month} {moment.year}"
+    else:
+        day = f"{month} {moment.day}, {moment.year}"
+    return f"{day}, {clock}" if clock else day
 
 
 def allocation_term(scheduler: str | None) -> str:

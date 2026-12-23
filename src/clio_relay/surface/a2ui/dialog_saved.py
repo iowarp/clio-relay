@@ -127,31 +127,34 @@ def ssh_config_picker(
     rich: bool,
     hidden_note: str | None = None,
 ) -> dict[str, Any]:
-    """Return picker props for the Compute page's ``From ~/.ssh/config`` section."""
-    shown: dict[str, Any] = {
-        "items": [
-            {
-                "value": item.key,
-                "title": item.title,
-                **({"subtitle": item.subtitle} if item.subtitle else {}),
-                "chips": [protocol_label(item.adapter)],
-                "group": item.group,
-            }
-            for item in saved
-        ]
-    }
+    """Return picker props for the Compute page's "Found on this computer" section.
+
+    The section has its own heading, so the rows carry no group (a group would
+    name the section twice and fold only its rows). A reader that renders tables
+    gets the sortable one: clicking a row sets the host up, so it needs no
+    per-row button. Every row is an SSH host, so the table has no Protocol column.
+    """
     if rich:
-        table_props = _saved_table(saved)
-        # Keep the main-page ~/.ssh/config hosts open so Set up is immediately clickable.
-        for group in table_props.get("groups", []):
-            group.pop("collapsed", None)
-        shown = table_props
-    props: dict[str, Any] = {
-        "search": _("Search ~/.ssh/config"),
-        "help": _("Hosts found in your ~/.ssh/config that are not yet added as sites."),
-        "rowActionLabel": _("Set up"),
-        **shown,
-    }
+        table = _saved_table(saved)
+        columns = [column for column in table["columns"] if column["id"] != "protocol"]
+        items: list[dict[str, Any]] = []
+        for item in table["items"]:
+            cells = {key: value for key, value in item["cells"].items() if key != "protocol"}
+            items.append({"value": item["value"], "title": item["title"], "cells": cells})
+        shown: dict[str, Any] = {"variant": "table", "columns": columns, "items": items}
+    else:
+        shown = {
+            "items": [
+                {
+                    "value": item.key,
+                    "title": item.title,
+                    **({"subtitle": item.subtitle} if item.subtitle else {}),
+                    "chips": [protocol_label(item.adapter)],
+                }
+                for item in saved
+            ]
+        }
+    props: dict[str, Any] = {"search": _("Search hosts"), **shown}
     if hidden_note:
         props["hiddenNote"] = hidden_note
     return props
