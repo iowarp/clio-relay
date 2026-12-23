@@ -63,8 +63,38 @@ class Tree:
         )
         return component_id
 
-    def text(self, component_id: str, text: str | dict[str, Any], variant: str = "body") -> str:
-        return self.add(component_id, "Text", text=text, variant=variant)
+    def text(
+        self,
+        component_id: str,
+        text: str | dict[str, Any],
+        variant: str = "body",
+        *,
+        description: str | None = None,
+    ) -> str:
+        """Add a Text. ``description`` is A2UI's ``accessibility.description``: CLIO shows
+        it as the text's hover tooltip, so a fact can explain itself without being a button.
+        """
+        return self.add(
+            component_id,
+            "Text",
+            text=text,
+            variant=variant,
+            accessibility={"description": description} if description else None,
+        )
+
+    def icon(
+        self,
+        component_id: str,
+        name: str,
+        *,
+        label: str | None = None,
+        description: str | None = None,
+    ) -> str:
+        """Add an Icon; ``label`` names it alone, ``description`` is its hover tooltip."""
+        accessibility = {
+            key: value for key, value in (("label", label), ("description", description)) if value
+        }
+        return self.add(component_id, "Icon", name=name, accessibility=accessibility or None)
 
     def column(self, component_id: str, children: list[str], **props: Any) -> str:
         return self.add(component_id, "Column", children=children, **props)

@@ -38,6 +38,7 @@ from clio_relay.surface.a2ui.surfaces import (
     last_known_note,
     protocol_label,
     reach_declaration,
+    scheduler_name,
     security_name,
     site_label,
     spend_text,
@@ -348,6 +349,11 @@ def site_inspector(
         conn_rows.append(
             tree.fact("insp-ssh-host", _("SSH host"), f"{ssh_profile} (~/.ssh/config)")
         )
+    if sched_name := scheduler_name(scheduler):
+        conn_rows.append(tree.fact("insp-scheduler", _("Batch scheduler"), sched_name))
+    site_queues = [str(q) for q in cast(list[Any], snap.get("queues") or []) if q]
+    if site_queues:
+        conn_rows.append(tree.fact("insp-queues", _("Queues"), ", ".join(site_queues)))
     alloc_value = account or _("None, choose per job")
     if account and tested_date:
         alloc_value = _("{account} (Test, {date})", account=account, date=tested_date)
