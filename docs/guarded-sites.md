@@ -261,8 +261,16 @@ whether the job takes whole nodes (exclusive), the walltime, the most the
 job may use in node-hours, the queue and the account. A whole-node job also
 says what each node holds, in physical cores and the threads the scheduler
 counts as CPUs ("1 whole node of 20 cores (40 threads)"), and the card's
-charge carries both as `cores_per_node` and `threads_per_node`. For a package job it is
-JARVIS's own plan, made and sealed before the question is asked: the Slurm
+charge carries both as `cores_per_node` and `threads_per_node`.
+
+The card's charge lists the requested workload separately: `ranks` counts
+processes, `ranks_per_node` gives the number per node and `threads_per_rank`
+counts physical cores requested per process, not hardware threads or measured use. For a
+pipeline, `steps` lists each package's node slice and process layout in launch
+order. Unknown counts stay `null` rather than being inferred from node capacity.
+
+For a package job the question shows JARVIS's own plan, made and sealed
+before the question is asked: the Slurm
 CPUs per rank (cores per rank times the resource graph's threads per core, or
 a typed unknown with its reason), the plan's directives and packages, what
 the sealed job asks the scheduler for as written in its sealed text, that

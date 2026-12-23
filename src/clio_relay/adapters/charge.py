@@ -92,7 +92,9 @@ class Charge(BaseModel):
     nodes: int
     ranks_per_node: int | None = Field(default=None, description="None when the job leaves it out")
     ranks: int | None = Field(default=None, description="All processes, None when left out")
-    threads_per_rank: int | None = Field(default=None, description="None when left out")
+    threads_per_rank: int | None = Field(
+        default=None, description="Requested physical cores per process, None when left out"
+    )
     memory_mb: int | None = Field(default=None, description="Per node, None when left out")
     walltime_s: float | None = Field(default=None, description="None when no walltime is set")
     node_hours: float | None = Field(default=None, description="None when unknown")

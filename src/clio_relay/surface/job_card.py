@@ -297,6 +297,19 @@ def _charge_card(charge: Charge | None) -> dict[str, Any] | None:
     return {
         "nodes": charge.nodes,
         "exclusive": charge.exclusive,
+        "ranks": charge.ranks,
+        "ranks_per_node": charge.ranks_per_node,
+        "threads_per_rank": charge.threads_per_rank,
+        "steps": [
+            {
+                "package": step.package,
+                "host_slice": step.host_slice,
+                "nodes": step.nodes,
+                "ranks": step.ranks,
+                "ranks_per_node": step.ranks_per_node,
+            }
+            for step in charge.steps
+        ],
         "cores_claimed": charge.cores_claimed,
         "cores_per_node": charge.cores_per_node,
         "threads_per_node": charge.threads_per_node,

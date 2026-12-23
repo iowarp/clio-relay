@@ -13,7 +13,7 @@ from fastmcp_tasks.client import (
 )
 
 from clio_relay.adapters.hooks import ASK_META, CHOICE_META
-from clio_relay.jobs.records import OperationState
+from clio_relay.jobs.records import OperationRecord, OperationState
 from clio_relay.jobs.spec import JobSpec
 from clio_relay.surface import job_card
 from clio_relay.surface.server import RelayServer, create_server
@@ -75,13 +75,28 @@ def test_a_waiting_task_carries_its_asks_detail_and_choices(relay_paths: RelayPa
 
     async def scenario() -> None:
         service = RelayService(relay_paths)
-        record = await service.start_run("fx", JobSpec.model_validate(ECHO), confirm=True)
+        resources = {
+            "node_count": 1,
+            "exclusive_node_use": True,
+            "process_count": 4,
+            "cpu_cores_per_process": 2,
+        }
+        spec = JobSpec.model_validate(
+            {**ECHO, "resources": resources, "attributes": {"duration": 1800}}
+        )
+        record = await service.start_run("fx", spec, confirm=True)
         (ask,) = service.outstanding(record)
         status = await RelayServer(service).tasks.task_result(record)
         assert status.status == "input_required"
         assert ask.ask_id in (status.input_requests or {})
         meta = status.model_dump(by_alias=True, mode="json", exclude_none=True)["_meta"]
-        assert meta[job_card.JOB_META]["operation_id"] == record.operation_id
+        card = meta[job_card.JOB_META]
+        assert card["operation_id"] == record.operation_id
+        charge = card["charge"]
+        assert card["exclusive"] and card["cores"] is None and charge["cores_claimed"] is None
+        assert (charge["amount"], charge["unit"], charge["node_hours"]) == (0.5, "node-hours", 0.5)
+        assert (charge["ranks"], charge["ranks_per_node"], charge["threads_per_rank"]) == (4, 4, 2)
+        assert charge["steps"] == []
         own = ask.meta or {}
         assert meta[ASK_META][ask.ask_id] == own[ASK_META][ask.ask_id]
         approve = meta[CHOICE_META][ask.ask_id]["approve"]
@@ -91,6 +106,54 @@ def test_a_waiting_task_carries_its_asks_detail_and_choices(relay_paths: RelayPa
         await service.close()
 
     asyncio.run(scenario())
+
+
+def test_snapshot_keeps_partial_step_layouts(relay_paths: RelayPaths) -> None:
+    add_site(relay_paths)
+    steps: list[dict[str, Any]] = [
+        {
+            "package": "demo.solver",
+            "host_slice": "0:2",
+            "nodes": 2,
+            "ranks": 5,
+            "ranks_per_node": 3,
+        },
+        {
+            "package": "demo.viewer",
+            "host_slice": "2:",
+            "nodes": None,
+            "ranks": None,
+            "ranks_per_node": None,
+        },
+    ]
+    record = OperationRecord(
+        operation_id="op_pipeline",
+        kind="run",
+        site="fx",
+        adapter="fixture",
+        spec={"packages": [{"name": step["package"]} for step in steps]},
+        spec_digest="pipeline",
+        state=OperationState.QUEUED,
+        result={
+            "charge": {
+                "site": "fx",
+                "nodes": 3,
+                "exclusive": True,
+                "cores_per_node": 20,
+                "threads_per_node": 40,
+                "steps": steps,
+                "rationale": "not part of the snapshot",
+            }
+        },
+    )
+    card = job_card.snapshot(RelayService(relay_paths), record)
+    assert card is not None
+    charge = card["charge"]
+    assert charge["steps"] == steps
+    assert charge["ranks"] is None
+    assert charge["ranks_per_node"] is None
+    assert charge["threads_per_rank"] is None
+    assert "rationale" not in charge
 
 
 def test_the_snapshot_follows_the_job(relay_paths: RelayPaths) -> None:
